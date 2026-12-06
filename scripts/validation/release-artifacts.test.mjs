@@ -786,7 +786,7 @@ test('yt-dlp source candidate is hash-pinned and approved against its explicit r
   const runtime = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'src-tauri/resources/bin/runtime-manifest.json'), 'utf8').replace(/^\uFEFF/, ''));
   assert.equal(runtime.ytDlp.effectiveLicense, 'GPL-3.0-or-later');
   assert.equal(runtime.ytDlp.sourceCommit, entry.sourceCommit);
-  assert.match(runtime.deno.version, /^deno 2\.9\.7/);
+  assert.match(runtime.deno.version, /^deno 2\.9\.8/);
   assert.equal(byId.has('deno'), false);
   const licenses = fs.readFileSync(path.join(repositoryRoot, 'src-tauri/resources/licenses/YT-DLP-THIRD-PARTY-LICENSES.txt'), 'utf8');
   assert.match(licenses, /mutagen \| GPL-2\.0-or-later/);

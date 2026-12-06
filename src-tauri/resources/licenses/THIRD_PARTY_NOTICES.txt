@@ -5583,11 +5583,11 @@ THE SOFTWARE.
 ----- DENO-NOTICE.txt -----
 
 Clear Download Manager provides Deno in the optional Media Tools component as the JavaScript runtime used by yt-dlp EJS challenges.
-Version output: deno 2.9.7 (stable, release, x86_64-pc-windows-msvc)
-Official release asset: https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-pc-windows-msvc.zip
-Archive SHA-256: a0c3101b4158d1dfb7d6a78a7bf0f3de80c96bb423c152beec8beb22786f2238
-Executable SHA-256: e020f3e232bd16e33768dee528e5983349c962952051ced0a5d58ad42f5d9b33
-Official release metadata: https://api.github.com/repos/denoland/deno/releases/tags/v2.9.7
+Version output: deno 2.9.8 (stable, release, x86_64-pc-windows-msvc)
+Official release asset: https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip
+Archive SHA-256: cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf
+Executable SHA-256: 924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266
+Official release metadata: https://api.github.com/repos/denoland/deno/releases/tags/v2.9.8
 Deno source and license: https://github.com/denoland/deno
 
 ----- DENO-LICENSE.txt -----

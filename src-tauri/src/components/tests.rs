@@ -42,7 +42,7 @@ fn fixture_pins() -> RuntimePins {
         (
             RuntimeArtifact::Deno,
             "deno.exe",
-            "2.9.7",
+            "2.9.8",
             b"trusted deno".as_slice(),
         ),
         (
@@ -315,7 +315,7 @@ fn prepared_component_packages_install_verify_resolve_launch_and_remove() {
         (Capability::MediaExtraction, "--version", "2026.08.19"),
         (Capability::MediaMerge, "-version", "9.0.2"),
         (Capability::MediaProbe, "-version", "9.0.2"),
-        (Capability::JsRuntime, "--version", "2.9.7"),
+        (Capability::JsRuntime, "--version", "2.9.8"),
     ] {
         let executable = manager
             .resolve_capability(capability)

@@ -958,7 +958,7 @@ mod tests {
                     file(RuntimeArtifact::YtDlp, "2026.08.19"),
                     file(RuntimeArtifact::Ffmpeg, "9.0.2"),
                     file(RuntimeArtifact::Ffprobe, "9.0.2"),
-                    file(RuntimeArtifact::Deno, "2.9.7"),
+                    file(RuntimeArtifact::Deno, "2.9.8"),
                 ],
                 vec![
                     source(
