@@ -580,7 +580,7 @@ pub(crate) fn verify_persisted_catalog_snapshot(
 
 /// Verify a signed catalog only as a release-sequence predecessor. Expiry is
 /// allowed here so the maintainer release flow can recover an expired catalog;
-/// runtime installs must continue to use the runtime freshness verifier.
+/// runtime installs must continue to use `verify_component_catalog`.
 pub(crate) fn verify_component_catalog_release_base(
     bytes: &[u8],
     trusted_keys: &TrustedKeys,

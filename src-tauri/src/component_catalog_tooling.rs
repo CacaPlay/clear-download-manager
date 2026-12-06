@@ -113,7 +113,7 @@ pub fn verify_production_catalog(
 
 /// Verify a signed production catalog as the predecessor for a release
 /// sequence. This permits expiry only for maintainer release recovery; runtime
-/// installs must keep using the normal production verifier.
+/// installs must keep using `verify_production_catalog`.
 pub fn verify_production_catalog_release_base(
     bytes: &[u8],
     now: i64,
