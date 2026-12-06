@@ -16,6 +16,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 $Root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "powershell-hash-compat.ps1")
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $BinDir = Join-Path $Root "src-tauri\resources\bin"
 $LicenseDir = Join-Path $Root "src-tauri\resources\licenses"
 $FullCommitPattern = '^[a-fA-F0-9]{40}$'
@@ -183,7 +184,7 @@ $Aria2Zip = Join-Path $CacheDir "aria2-$Aria2Version-win64.zip"
 Ensure-VerifiedCache -Path $Aria2Zip -ExpectedSha256 $Aria2Expected -Download { Invoke-DownloadFile -Uri $Aria2Url -OutFile $Aria2Zip -Headers $Aria2Headers }
 $Aria2Actual = (Get-FileHash $Aria2Zip -Algorithm SHA256).Hash.ToLowerInvariant()
 $Aria2Extracted = Join-Path $Work "aria2"
-Expand-Archive -Path $Aria2Zip -DestinationPath $Aria2Extracted -Force
+[System.IO.Compression.ZipFile]::ExtractToDirectory($Aria2Zip, $Aria2Extracted)
 $Aria2Exe = Get-ChildItem $Aria2Extracted -Recurse -Filter aria2c.exe | Select-Object -First 1
 if (-not $Aria2Exe) {
   throw "The verified aria2 archive does not contain aria2c.exe."
@@ -243,7 +244,7 @@ Write-Host "Preparing Deno $DenoVersion for yt-dlp JavaScript challenges..."
 Ensure-VerifiedCache -Path $DenoZip -ExpectedSha256 $DenoExpected -Download { Invoke-DownloadFile -Uri $DenoUrl -OutFile $DenoZip -Headers $DenoHeaders }
 $DenoActual = (Get-FileHash $DenoZip -Algorithm SHA256).Hash.ToLowerInvariant()
 $DenoExtracted = Join-Path $Work "deno"
-Expand-Archive -Path $DenoZip -DestinationPath $DenoExtracted -Force
+[System.IO.Compression.ZipFile]::ExtractToDirectory($DenoZip, $DenoExtracted)
 $DenoExe = Get-ChildItem $DenoExtracted -Recurse -Filter deno.exe | Select-Object -First 1
 if (-not $DenoExe) {
   throw "The verified Deno archive does not contain deno.exe."
