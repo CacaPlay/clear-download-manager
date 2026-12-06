@@ -74,6 +74,9 @@ jobs:
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
+      - name: Prepare pinned SAFE LEAN MSYS2 toolchain
+        shell: pwsh
+        run: ./scripts/prepare-safe-lean-toolchain.ps1
       - name: Install Node dependencies
         run: npm ci --no-audit --no-fund
       - name: Prepare pinned Windows runtime files and notices
