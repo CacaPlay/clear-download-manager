@@ -48,7 +48,7 @@ jobs:
       - name: Verify the stable production catalog signature before deriving its next sequence
         shell: pwsh
         run: |
-          cargo run --locked --manifest-path src-tauri/Cargo.toml --features maintainer-tooling --example component-catalog-tool -- verify-production --input distribution/components/component-catalog-v1.json
+          cargo run --locked --manifest-path src-tauri/Cargo.toml --features maintainer-tooling --example component-catalog-tool -- verify-production-release-base --input distribution/components/component-catalog-v1.json
           if ($LASTEXITCODE -ne 0) { throw 'The stable catalog signature did not verify against Core production trust.' }
 
   build-assets:

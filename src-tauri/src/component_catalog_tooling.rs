@@ -7,7 +7,8 @@
 use crate::components::ComponentId;
 use crate::{
     components::distribution::{
-        verify_component_catalog, ComponentCatalogPayload, SignedComponentCatalog,
+        verify_component_catalog, verify_component_catalog_release_base, ComponentCatalogPayload,
+        SignedComponentCatalog,
     },
     tools::{manifest::reject_duplicate_keys, trust::TrustedKeys},
 };
@@ -107,6 +108,20 @@ pub fn verify_production_catalog(
     let verified = verify_component_catalog(bytes, &trust, now, false).map_err(|error| {
         format!("production Component Manager catalog verification failed: {error}")
     })?;
+    Ok(inspection(&verified.signed))
+}
+
+/// Verify a signed production catalog as the predecessor for a release
+/// sequence. This permits expiry only for maintainer release recovery; runtime
+/// installs must keep using the normal production verifier.
+pub fn verify_production_catalog_release_base(
+    bytes: &[u8],
+    now: i64,
+) -> Result<ComponentCatalogInspection, String> {
+    let trust = crate::components::distribution::production_trust();
+    let verified = verify_component_catalog_release_base(bytes, &trust, now, false).map_err(
+        |error| format!("production Component Manager release-base verification failed: {error}"),
+    )?;
     Ok(inspection(&verified.signed))
 }
 

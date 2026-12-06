@@ -578,8 +578,24 @@ pub(crate) fn verify_persisted_catalog_snapshot(
     verify_component_catalog_internal(bytes, trusted_keys, 0, allow_loopback_http, false)
 }
 
-fn verify_component_catalog_internal(
+/// Verify a signed catalog only as a release-sequence predecessor. Expiry is
+/// allowed here so the maintainer release flow can recover an expired catalog;
+/// runtime installs must continue to use the runtime freshness verifier.
+pub(crate) fn verify_component_catalog_release_base(
     bytes: &[u8],
+    trusted_keys: &TrustedKeys,
+    now: i64,
+    allow_loopback_http: bool,
+) -> Result<VerifiedComponentCatalog, CatalogValidationError> {
+    let verified =
+        verify_component_catalog_internal(bytes, trusted_keys, now, allow_loopback_http, false)?;
+    if verified.signed.payload.issued_at > now.saturating_add(MAX_CLOCK_SKEW_SECONDS) {
+        return Err(CatalogValidationError::Expired);
+    }
+    Ok(verified)
+}
+
+fn verify_component_catalog_internal(    bytes: &[u8],
     trusted_keys: &TrustedKeys,
     now: i64,
     allow_loopback_http: bool,
@@ -1453,6 +1469,22 @@ mod tests {
             verify_component_catalog(&bytes(future), &trust(), NOW, false).unwrap_err(),
             CatalogValidationError::InvalidComponent
         );
+    }
+
+    #[test]
+    fn expired_signed_catalog_can_only_be_verified_as_a_release_sequence_base() {
+        let mut expired = signed_catalog();
+        expired.payload.issued_at = NOW - 3600;
+        expired.payload.expires_at = NOW - 600;
+        let proof = bytes(expired);
+
+        assert_eq!(
+            verify_component_catalog(&proof, &trust(), NOW, false).unwrap_err(),
+            CatalogValidationError::Expired
+        );
+        let base = verify_component_catalog_release_base(&proof, &trust(), NOW, false)
+            .expect("valid production-signed predecessor remains usable for sequence only");
+        assert_eq!(base.signed.payload.sequence, 4);
     }
 
     #[test]

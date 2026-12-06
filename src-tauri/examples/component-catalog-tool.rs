@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use clear_download_manager_lib::component_catalog_tooling::{
     assemble_payload, inspect_catalog, sign_payload, verify_catalog, verify_production_catalog,
+    verify_production_catalog_release_base,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
@@ -55,7 +56,7 @@ fn os_random_seed() -> Result<[u8; 32], String> {
 }
 
 fn usage() -> &'static str {
-    "component-catalog-tool <assemble|sign|verify|verify-production|inspect|provision-production-key> [--input PATH] [--output PATH] [--key-file PATH] [--public-key-file PATH] [--key-id ID]"
+    "component-catalog-tool <assemble|sign|verify|verify-production|verify-production-release-base|inspect|provision-production-key> [--input PATH] [--output PATH] [--key-file PATH] [--public-key-file PATH] [--key-id ID]"
 }
 
 fn options() -> Result<(String, BTreeMap<String, String>), String> {
@@ -466,6 +467,21 @@ fn run() -> Result<(), String> {
                 "{}",
                 serde_json::to_string_pretty(&json!({"verification":"PASS","catalog":summary}))
                     .map_err(|error| error.to_string())?
+            );
+            Ok(())
+        }
+        "verify-production-release-base" => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "system clock is before Unix epoch".to_string())?
+                .as_secs() as i64;
+            let summary = verify_production_catalog_release_base(&input, now)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &json!({"verification":"PASS","purpose":"release-sequence-base","catalog":summary})
+                )
+                .map_err(|error| error.to_string())?
             );
             Ok(())
         }
