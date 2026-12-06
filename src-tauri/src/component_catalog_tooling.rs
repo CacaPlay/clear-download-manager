@@ -119,9 +119,10 @@ pub fn verify_production_catalog_release_base(
     now: i64,
 ) -> Result<ComponentCatalogInspection, String> {
     let trust = crate::components::distribution::production_trust();
-    let verified = verify_component_catalog_release_base(bytes, &trust, now, false).map_err(
-        |error| format!("production Component Manager release-base verification failed: {error}"),
-    )?;
+    let verified =
+        verify_component_catalog_release_base(bytes, &trust, now, false).map_err(|error| {
+            format!("production Component Manager release-base verification failed: {error}")
+        })?;
     Ok(inspection(&verified.signed))
 }
 
