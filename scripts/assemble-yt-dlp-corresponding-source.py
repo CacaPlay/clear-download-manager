@@ -132,6 +132,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--staging-directory", type=Path, default=STAGING)
     parser.add_argument("--output-directory", type=Path, default=ROOT / "output/release-assets")
+    parser.add_argument(
+        "--yt-dlp-notice",
+        type=Path,
+        default=ROOT / "src-tauri/resources/licenses/YT-DLP-NOTICE.txt",
+        help="Canonical notice captured before runtime preparation mutates the license directory.",
+    )
     args = parser.parse_args()
     staging = args.staging_directory.resolve()
     output_directory = args.output_directory.resolve()
@@ -187,15 +193,12 @@ def main() -> None:
         staging / "runtime-reference/yt-dlp-SHA2-256SUMS",
         package_root / "runtime-reference/yt-dlp-SHA2-256SUMS",
     )
-    for name in (
-        "YT-DLP-LICENSE.txt",
-        "YT-DLP-NOTICE.txt",
-        "YT-DLP-THIRD-PARTY-LICENSES.txt",
-    ):
+    for name in ("YT-DLP-LICENSE.txt", "YT-DLP-THIRD-PARTY-LICENSES.txt"):
         safe_copy_file(
             ROOT / "src-tauri/resources/licenses" / name,
             package_root / "notices" / name,
         )
+    safe_copy_file(args.yt_dlp_notice.resolve(), package_root / "notices/YT-DLP-NOTICE.txt")
 
     sdist_inventory = json.loads((package_root / "sdists/source-inventory.json").read_text(encoding="utf-8"))
     for package in sdist_inventory.get("packages", []):
