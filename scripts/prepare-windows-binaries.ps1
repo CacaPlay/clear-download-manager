@@ -7,8 +7,8 @@ param(
   [string]$Aria2Version = "1.37.0",
   [string]$Aria2SourceCommit = "02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a",
   [string]$Aria2Sha256 = "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",
-  [string]$DenoVersion = "2.9.7",
-  [string]$DenoSha256 = "a0c3101b4158d1dfb7d6a78a7bf0f3de80c96bb423c152beec8beb22786f2238"
+  [string]$DenoVersion = "2.9.8",
+  [string]$DenoSha256 = "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"
 )
 
 Set-StrictMode -Version 2.0
