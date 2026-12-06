@@ -32,6 +32,7 @@ test('component release is manual-only and rejects dispatches outside main', () 
   assert.match(preflight, /catalog\.payload\.sequence/);
   assert.match(preflight, /distribution\/components\/component-catalog-v1\.json/);
   assert.match(jobBlock('prepare-release'), /verify-production-release-base/);
+  assert.match(jobBlock('build-assets'), /Prepare pinned SAFE LEAN MSYS2 toolchain/);
   assert.match(distribution, /verify_component_catalog_release_base/);
 });
 
