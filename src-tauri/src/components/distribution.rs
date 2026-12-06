@@ -595,7 +595,8 @@ pub(crate) fn verify_component_catalog_release_base(
     Ok(verified)
 }
 
-fn verify_component_catalog_internal(    bytes: &[u8],
+fn verify_component_catalog_internal(
+    bytes: &[u8],
     trusted_keys: &TrustedKeys,
     now: i64,
     allow_loopback_http: bool,
