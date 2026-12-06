@@ -171,7 +171,7 @@ $payload = [ordered]@{
   sequence = $Sequence
   keyId = $KeyId
   issuedAt = $now
-  expiresAt = $now + (30 * 24 * 60 * 60)
+  expiresAt = $now + (90 * 24 * 60 * 60)
   components = @($packageRecords['media-tools'], $packageRecords['torrent-engine'])
 }
 $json = ConvertTo-Json -InputObject $payload -Depth 30
