@@ -133,6 +133,18 @@ def main() -> None:
     parser.add_argument("--staging-directory", type=Path, default=STAGING)
     parser.add_argument("--output-directory", type=Path, default=ROOT / "output/release-assets")
     parser.add_argument(
+        "--yt-dlp-license",
+        type=Path,
+        default=ROOT / "src-tauri/resources/licenses/YT-DLP-LICENSE.txt",
+        help="Canonical yt-dlp license captured before runtime preparation mutates the license directory.",
+    )
+    parser.add_argument(
+        "--yt-dlp-third-party-licenses",
+        type=Path,
+        default=ROOT / "src-tauri/resources/licenses/YT-DLP-THIRD-PARTY-LICENSES.txt",
+        help="Canonical yt-dlp third-party licenses captured before runtime preparation mutates the license directory.",
+    )
+    parser.add_argument(
         "--yt-dlp-notice",
         type=Path,
         default=ROOT / "src-tauri/resources/licenses/YT-DLP-NOTICE.txt",
@@ -193,11 +205,11 @@ def main() -> None:
         staging / "runtime-reference/yt-dlp-SHA2-256SUMS",
         package_root / "runtime-reference/yt-dlp-SHA2-256SUMS",
     )
-    for name in ("YT-DLP-LICENSE.txt", "YT-DLP-THIRD-PARTY-LICENSES.txt"):
-        safe_copy_file(
-            ROOT / "src-tauri/resources/licenses" / name,
-            package_root / "notices" / name,
-        )
+    safe_copy_file(args.yt_dlp_license.resolve(), package_root / "notices/YT-DLP-LICENSE.txt")
+    safe_copy_file(
+        args.yt_dlp_third_party_licenses.resolve(),
+        package_root / "notices/YT-DLP-THIRD-PARTY-LICENSES.txt",
+    )
     safe_copy_file(args.yt_dlp_notice.resolve(), package_root / "notices/YT-DLP-NOTICE.txt")
 
     sdist_inventory = json.loads((package_root / "sdists/source-inventory.json").read_text(encoding="utf-8"))
