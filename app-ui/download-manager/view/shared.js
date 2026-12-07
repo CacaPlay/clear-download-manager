@@ -117,6 +117,8 @@ export function fileGlyph(job, large = false) {
 
 export function progressValueLabel(job) {
   const processingProgress = job.status === 'running'
+    && job.processingProgress !== null
+    && job.processingProgress !== undefined
     && Number.isFinite(Number(job.processingProgress))
     ? Number(job.processingProgress)
     : null;
