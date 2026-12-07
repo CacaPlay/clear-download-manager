@@ -67,3 +67,27 @@ test('validation stage shows its own measured progress', () => {
   assert.match(html, /~42%/);
   assert.match(html, /Validación del archivo 42 %/);
 });
+
+
+test('unknown validation progress remains indeterminate', () => {
+  const html = downloadRowMarkup({
+    id: 44,
+    title: 'Media download',
+    status: 'running',
+    stage: 'Validando',
+    detail: 'Comprobando muestras reproducibles…',
+    processingProgress: null,
+    indeterminate: true,
+    kind: 'media',
+    category: 'Video',
+    origin: 'youtube.com',
+    progress: 99,
+    downloadedBytes: 1200,
+    totalBytes: 1200,
+    speedBps: 0,
+    etaSeconds: null
+  }, 0, null, null, null, null);
+
+  assert.match(html, /dm-progress-processing is-indeterminate/);
+  assert.match(html, />—</);
+});
