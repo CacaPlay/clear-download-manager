@@ -53,6 +53,10 @@ impl Drop for ActiveDownloadGuard {
     }
 }
 
+fn http_worker_should_mark_failed(status: &str) -> bool {
+    !matches!(status, "queued" | "paused" | "cancelled" | "completed" | "deleting")
+}
+
 pub(crate) fn run_download_worker_with_completion(
     db_path: PathBuf,
     active: Arc<Mutex<HashSet<i64>>>,
@@ -119,10 +123,7 @@ pub(crate) fn run_download_worker_with_completion(
                         .ok()
                 })
                 .unwrap_or_else(|| "failed".into());
-            if matches!(
-                current_status.as_str(),
-                "paused" | "cancelled" | "completed" | "deleting"
-            ) {
+            if !http_worker_should_mark_failed(&current_status) {
                 if current_status == "paused" {
                     shadow_mark_http_paused(id);
                 } else if current_status == "cancelled" {
@@ -891,11 +892,21 @@ fn reserve_http_destination(
 
 #[cfg(test)]
 mod destination_reservation_tests {
-    use super::{finalize_rust_http_staging, reserve_http_destination, run_download_worker_inner};
+    use super::{
+        finalize_rust_http_staging, http_worker_should_mark_failed, reserve_http_destination,
+        run_download_worker_inner,
+    };
     use crate::db::migrate;
     use rusqlite::{params, Connection};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn queued_http_handoff_does_not_report_the_stale_worker_as_failed() {
+        assert!(!http_worker_should_mark_failed("queued"));
+        assert!(!http_worker_should_mark_failed("paused"));
+        assert!(http_worker_should_mark_failed("running"));
+    }
 
     #[test]
     fn reservations_avoid_legacy_segments_and_partial_collisions() {
