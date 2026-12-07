@@ -130,6 +130,8 @@ export function progressValueLabel(job) {
 
 export function progressMarkup(job, showValue = true) {
   const processingProgress = job.status === 'running'
+    && job.processingProgress !== null
+    && job.processingProgress !== undefined
     && Number.isFinite(Number(job.processingProgress))
     ? Number(job.processingProgress)
     : null;
