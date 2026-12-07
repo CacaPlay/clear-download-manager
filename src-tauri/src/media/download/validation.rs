@@ -146,7 +146,9 @@ pub(crate) fn validate_media_packets(
         Err(if detail.is_empty() {
             "FFmpeg detectó daños al comprobar la estructura completa del archivo".into()
         } else {
-            format!("FFmpeg detectó daños al comprobar la estructura completa del archivo: {detail}")
+            format!(
+                "FFmpeg detectó daños al comprobar la estructura completa del archivo: {detail}"
+            )
         })
     }
 }
@@ -601,15 +603,20 @@ pub(crate) fn validate_downloaded_media(
     Ok(())
 }
 
-
 #[cfg(test)]
 mod validation_progress_tests {
     use super::ffmpeg_validation_progress;
 
     #[test]
     fn ffmpeg_timeline_is_mapped_to_bounded_validation_percent() {
-        assert_eq!(ffmpeg_validation_progress("out_time_us=5000000", 10.0), Some(50.0));
-        assert_eq!(ffmpeg_validation_progress("out_time_ms=12000000", 10.0), Some(99.9));
+        assert_eq!(
+            ffmpeg_validation_progress("out_time_us=5000000", 10.0),
+            Some(50.0)
+        );
+        assert_eq!(
+            ffmpeg_validation_progress("out_time_ms=12000000", 10.0),
+            Some(99.9)
+        );
         assert_eq!(ffmpeg_validation_progress("out_time_us=N/A", 10.0), None);
     }
 }
