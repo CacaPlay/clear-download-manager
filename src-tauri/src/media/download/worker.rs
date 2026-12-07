@@ -1231,7 +1231,6 @@ pub(crate) fn run_media_worker_inner(
     Ok(())
 }
 
-
 #[cfg(test)]
 mod handoff_tests {
     use super::media_worker_should_mark_failed;
