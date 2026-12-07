@@ -306,6 +306,7 @@ function liveRowSignature(job, visibleDetail, statusText, size, sizeDetail) {
     visibleDetail,
     statusText,
     Number(job.progress || 0).toFixed(3),
+    Number(job.processingProgress ?? 0).toFixed(3),
     Number(job.downloadedBytes || 0),
     Number(job.totalBytes || 0),
     job.totalBytesEstimated ? 1 : 0,
