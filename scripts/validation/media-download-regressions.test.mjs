@@ -42,3 +42,28 @@ test('failed download details are escaped before rendering', () => {
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.doesNotMatch(html, /<img src=x/);
 });
+
+
+test('validation stage shows its own measured progress', () => {
+  const html = downloadRowMarkup({
+    id: 43,
+    title: 'Media download',
+    status: 'running',
+    stage: 'Validando',
+    detail: 'Verificando la estructura completa del archivo…',
+    processingProgress: 42,
+    indeterminate: false,
+    kind: 'media',
+    category: 'Video',
+    origin: 'youtube.com',
+    progress: 99,
+    downloadedBytes: 1200,
+    totalBytes: 1200,
+    speedBps: 0,
+    etaSeconds: null
+  }, 0, null, null, null, null);
+
+  assert.match(html, /aria-valuenow="42"/);
+  assert.match(html, /~42%/);
+  assert.match(html, /Validación del archivo 42 %/);
+});
