@@ -288,7 +288,8 @@ function stableRowContentSignature(job) {
     job.destination,
     job.priority,
     job.playlistBatchId,
-    job.playlistTotal
+    job.playlistTotal,
+    job.detail
   ].join('\u001f');
   let hash = 2166136261;
   for (let index = 0; index < value.length; index += 1) {
@@ -319,6 +320,7 @@ function liveRowSignature(job, visibleDetail, statusText, size, sizeDetail) {
     job.priority,
     size,
     sizeDetail,
+    job.detail,
     Number(job.completedAtMs || 0)
   ].join('\u001f');
 }
@@ -431,6 +433,7 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
   const taskActionMarkup = /\bdata-dm-(?:job|playlist)-action=|\bdata-dm-reveal-path=|\bdata-dm-open-download-directory\b/.test(taskAction)
     ? `<div class="dm-item-actions">${taskAction}</div>` : '';
   const displayTitle = truncateDownloadTitle(job.title);
+  const errorDetail = job.status === 'failed' ? String(job.detail || '').trim() : '';
   return `<article class="dm-download-item ${isSingleSelected ? 'is-selected' : ''} ${isVisualSelected ? 'is-visually-selected' : ''} ${selectionMode ? 'has-selection' : ''} ${batchSelected ? 'is-batch-selected' : ''} is-${escapeHtml(job.status)} kind-${escapeHtml(job.kind)}" data-dm-select-job="${job.id}" data-dm-state="${escapeHtml(job.status)}" data-dm-visual-state="${escapeHtml(visualState)}" data-dm-stage="${escapeHtml(job.stage || '')}" data-dm-processing="${processing ? 'true' : 'false'}" data-dm-row-structure="${structureSignature}" data-dm-row-content="${contentSignature}" data-dm-row-live="${escapeHtml(liveSignature)}" data-dm-drag-path="${job.status === 'completed' && job.destination ? escapeHtml(job.destination) : ''}" draggable="${job.status === 'completed' && job.destination ? 'true' : 'false'}" aria-selected="${isVisualSelected ? 'true' : 'false'}" tabindex="0">
     <span class="dm-item-index" aria-hidden="true">${index + 1}</span>
     ${selectionMode ? `<label class="dm-row-select" title="Seleccionar esta descarga"><input type="checkbox" data-dm-select-checkbox="${job.id}" ${batchSelected ? 'checked' : ''} aria-label="Seleccionar ${escapeHtml(job.title)}"><i></i></label>` : ''}
@@ -438,6 +441,7 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
     <div class="dm-item-body">
       <div class="dm-item-name">
         <strong title="${escapeHtml(job.title)}">${escapeHtml(displayTitle)}</strong>
+        ${errorDetail ? `<small class="dm-item-error-detail" title="${escapeHtml(errorDetail)}">${escapeHtml(errorDetail)}</small>` : ''}
         <div class="dm-item-subline">
           <span class="dm-item-type">${rowTypeIcon(job, type)}<span>${escapeHtml(rowTypeLabel(job, type))}</span></span>
           <div class="dm-item-status status-lane" title="${escapeHtml(statusText)}" aria-label="${escapeHtml(statusText)}"><i class="status-lane-icon-slot"></i><span class="status-lane-text-stage"><span class="status-lane-current">${escapeHtml(statusText)}</span></span></div>
