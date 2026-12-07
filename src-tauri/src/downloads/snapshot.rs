@@ -31,6 +31,7 @@ pub(crate) struct JobSnapshot {
     pub(crate) total_bytes: Option<u64>,
     pub(crate) total_bytes_estimated: bool,
     pub(crate) progress_estimated: bool,
+    pub(crate) processing_progress: Option<f64>,
     pub(crate) final_size: Option<u64>,
     pub(crate) speed_bps: f64,
     pub(crate) eta_seconds: Option<u64>,
@@ -320,9 +321,12 @@ pub(crate) fn read_download_activity(
             };
             let resolution_state: String = row.get(16)?;
             let stage = download_stage_label(&status, &detail, &resolution_state);
+            let processing_progress = (status == "running" && resolution_state == "verifying")
+                .then_some(reported_progress.clamp(0.0, 99.9));
             let progress_estimated =
                 status == "running" && total_bytes.is_none() && reported_progress > 0.0;
             let indeterminate = status == "running"
+                && processing_progress.is_none()
                 && (stage.as_str() != "Descargando"
                     || (total_bytes.is_none() && !progress_estimated));
             let final_size = (status == "completed").then_some(total_bytes).flatten();
@@ -351,6 +355,7 @@ pub(crate) fn read_download_activity(
                 total_bytes,
                 total_bytes_estimated,
                 progress_estimated,
+                processing_progress,
                 final_size,
                 speed_bps,
                 eta_seconds,
