@@ -111,6 +111,7 @@ use tauri_plugin_dialog::DialogExt;
 use url::Url;
 
 const DOWNLOAD_PROGRESS_UPDATE_INTERVAL_MS: u64 = 500;
+const FFMPEG_PROGRESS_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const MEDIA_PROGRESS_DB_INTERVAL_MS: u64 = 250;
 
 const SPEED_SAMPLE_MIN_INTERVAL_MS: u64 = 450;
@@ -440,13 +441,34 @@ where
         bytes
     });
     let mut stdout_lines = Vec::new();
+    let mut last_output_at = Instant::now();
     let status = loop {
         while let Ok(line) = line_rx.try_recv() {
+            last_output_at = Instant::now();
             on_stdout_line(&line);
             stdout_lines.push(line);
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if last_output_at.elapsed() >= FFMPEG_PROGRESS_IDLE_TIMEOUT => {
+                kill_process_tree(pid);
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let stderr = stderr_reader.join().unwrap_or_default();
+                let detail = String::from_utf8_lossy(&stderr)
+                    .trim()
+                    .chars()
+                    .take(400)
+                    .collect::<String>();
+                let reason = if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Detalle: {detail}")
+                };
+                return Err(format!(
+                    "{context} dejó de informar progreso durante 3 minutos.{reason}"
+                ));
+            }
             Ok(None) => {}
             Err(error) => {
                 kill_process_tree(pid);
