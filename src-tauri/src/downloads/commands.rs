@@ -656,6 +656,9 @@ pub(crate) fn set_job_status(
             row.get(0)
         })
         .map_err(|_| "La tarea ya no existe".to_string())?;
+    if status == "running" && current_status == "running" {
+        return Ok(());
+    }
     let is_media = connection
         .query_row(
             "SELECT 1 FROM media_jobs WHERE job_id=?1",
