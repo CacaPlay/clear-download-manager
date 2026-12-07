@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { downloadRowMarkup } from '../../app-ui/download-manager/view/unified.js';
+import { downloadRowMarkup, downloadRowState } from '../../app-ui/download-manager/view/unified.js';
 
 test('failed download rows show their diagnostic detail', () => {
   const html = downloadRowMarkup({
@@ -90,4 +90,29 @@ test('unknown validation progress remains indeterminate', () => {
 
   assert.match(html, /dm-progress-processing is-indeterminate/);
   assert.match(html, />—</);
+});
+
+
+test('validation progress changes invalidate the live row signature', () => {
+  const base = {
+    id: 45,
+    title: 'Media download',
+    status: 'running',
+    stage: 'Validando',
+    detail: 'Verificando el archivo…',
+    processingProgress: 30,
+    indeterminate: false,
+    kind: 'media',
+    category: 'Video',
+    origin: 'youtube.com',
+    progress: 99,
+    downloadedBytes: 1200,
+    totalBytes: 1200,
+    speedBps: 0,
+    etaSeconds: null
+  };
+  const first = downloadRowState(base).liveSignature;
+  const second = downloadRowState({ ...base, processingProgress: 31 }).liveSignature;
+
+  assert.notEqual(first, second);
 });
