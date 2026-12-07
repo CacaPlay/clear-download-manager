@@ -54,7 +54,10 @@ impl Drop for ActiveDownloadGuard {
 }
 
 fn http_worker_should_mark_failed(status: &str) -> bool {
-    !matches!(status, "queued" | "paused" | "cancelled" | "completed" | "deleting")
+    !matches!(
+        status,
+        "queued" | "paused" | "cancelled" | "completed" | "deleting"
+    )
 }
 
 pub(crate) fn run_download_worker_with_completion(
