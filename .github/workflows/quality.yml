@@ -66,6 +66,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'prepare:windows-binaries failed.' }
           npm run verify:binaries
           if ($LASTEXITCODE -ne 0) { throw 'verify:binaries failed.' }
+          npm run check:media-e2e
+          if ($LASTEXITCODE -ne 0) { throw 'media E2E failed.' }
           cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
           if ($LASTEXITCODE -ne 0) { throw 'cargo fmt failed.' }
           cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets
