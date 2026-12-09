@@ -399,6 +399,29 @@ pub(crate) fn supervised_command_output_with_progress<F>(
     job_id: i64,
     kind: ExternalProcessKind,
     context: &str,
+    on_stdout_line: F,
+) -> Result<Output, String>
+where
+    F: FnMut(&str),
+{
+    supervised_command_output_with_progress_timeout(
+        command,
+        external_processes,
+        job_id,
+        kind,
+        context,
+        FFMPEG_PROGRESS_IDLE_TIMEOUT,
+        on_stdout_line,
+    )
+}
+
+fn supervised_command_output_with_progress_timeout<F>(
+    command: &mut Command,
+    external_processes: &ExternalProcessRegistry,
+    job_id: i64,
+    kind: ExternalProcessKind,
+    context: &str,
+    idle_timeout: Duration,
     mut on_stdout_line: F,
 ) -> Result<Output, String>
 where
@@ -450,7 +473,7 @@ where
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if last_output_at.elapsed() >= FFMPEG_PROGRESS_IDLE_TIMEOUT => {
+            Ok(None) if last_output_at.elapsed() >= idle_timeout => {
                 kill_process_tree(pid);
                 let _ = child.wait();
                 let _ = stdout_reader.join();
@@ -465,8 +488,23 @@ where
                 } else {
                     format!(" Detalle: {detail}")
                 };
+                let timeout_label = if idle_timeout.as_secs() >= 60
+                    && idle_timeout.subsec_millis() == 0
+                    && idle_timeout.as_secs() % 60 == 0
+                {
+                    let minutes = idle_timeout.as_secs() / 60;
+                    if minutes == 1 {
+                        "1 minuto".to_string()
+                    } else {
+                        format!("{minutes} minutos")
+                    }
+                } else if idle_timeout.as_secs() > 0 && idle_timeout.subsec_millis() == 0 {
+                    format!("{} segundos", idle_timeout.as_secs())
+                } else {
+                    format!("{} ms", idle_timeout.as_millis())
+                };
                 return Err(format!(
-                    "{context} dejó de informar progreso durante 3 minutos.{reason}"
+                    "{context} dejó de informar progreso durante {timeout_label}.{reason}"
                 ));
             }
             Ok(None) => {}
@@ -3695,5 +3733,28 @@ mod tests {
         let result = worker.join().expect("supervisor worker");
         assert!(result.is_ok());
         assert!(!result.expect("process output").status.success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn progress_supervisor_kills_a_command_that_stops_reporting() {
+        let registry = Arc::new(Mutex::new(HashMap::new()));
+        let mut command = background_command("cmd.exe");
+        command.args(["/C", "ping 127.0.0.1 -n 30 -w 1000 >NUL"]);
+        let started = Instant::now();
+        let result = supervised_command_output_with_progress_timeout(
+            &mut command,
+            &registry,
+            74,
+            ExternalProcessKind::Ffmpeg,
+            "validación de prueba",
+            Duration::from_millis(300),
+            |_| {},
+        );
+        assert!(result
+            .expect_err("idle process must be stopped")
+            .contains("dejó de informar progreso durante 300 ms"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(!external_processes_active(&registry, 74));
     }
 }
