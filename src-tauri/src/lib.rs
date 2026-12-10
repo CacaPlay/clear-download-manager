@@ -490,7 +490,7 @@ where
                 };
                 let timeout_label = if idle_timeout.as_secs() >= 60
                     && idle_timeout.subsec_millis() == 0
-                    && idle_timeout.as_secs() % 60 == 0
+                    && idle_timeout.as_secs().is_multiple_of(60)
                 {
                     let minutes = idle_timeout.as_secs() / 60;
                     if minutes == 1 {
