@@ -20,7 +20,7 @@ function generateFixture(output, color, frequency) {
   const width = 320;
   const height = 180;
   const framesPerSecond = 25;
-  const seconds = 2;
+  const seconds = 6;
   const frameBytes = width * height * 3;
   const video = Buffer.alloc(frameBytes * framesPerSecond * seconds);
   const palette = {
@@ -102,7 +102,7 @@ const environment = {
   ...process.env,
   CDM_MEDIA_E2E_ACCEPTANCE: '1',
   CDM_MEDIA_E2E_URLS: urls.join('|'),
-  CDM_MEDIA_E2E_DURATIONS: '2|2|2',
+  CDM_MEDIA_E2E_DURATIONS: '6|6|6',
   CDM_MEDIA_E2E_REPORT: reportPath,
   CDM_MEDIA_E2E_RUNTIME_DIR: path.join(root, 'src-tauri', 'resources', 'bin'),
   CDM_PROGRESS_ACCEPTANCE: '1',
