@@ -1035,7 +1035,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
         items,
         std::env::var("CDM_MEDIA_E2E_FORMAT")
             .ok()
-            .filter(|value| matches!(value.as_str(), "MP3 320 kbps" | "Vídeo 1080p MP4"))
+            .filter(|value| matches!(value.as_str(), "MP3 320 kbps" | "Mejor video"))
             .unwrap_or_else(|| "MP3 320 kbps".into()),
         app,
         state,
@@ -2903,8 +2903,8 @@ mod tests {
     #[test]
     fn maps_audio_and_video_modes() {
         assert_eq!(mode_from_label("Audio MP3").1, "audio_mp3");
-        assert_eq!(mode_from_label("Vídeo 1080p MP4").1, "video_mp4");
-        assert!(mode_from_label("Vídeo 1080p MP4").0.contains("1080"));
+        assert_eq!(mode_from_label("Mejor video").1, "video_mp4");
+        assert!(mode_from_label("Mejor video").0.contains("1080"));
     }
 
     #[test]
