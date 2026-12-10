@@ -104,6 +104,7 @@ const environment = {
   CDM_MEDIA_E2E_URLS: urls.join('|'),
   CDM_MEDIA_E2E_DURATIONS: '2|2|2',
   CDM_MEDIA_E2E_REPORT: reportPath,
+  CDM_MEDIA_E2E_RUNTIME_DIR: path.join(root, 'src-tauri', 'resources', 'bin'),
   CDM_PROGRESS_ACCEPTANCE: '1',
   CDM_PROGRESS_ACCEPTANCE_URL: urls[0],
   CDM_DATA_DIR: dataDir,
