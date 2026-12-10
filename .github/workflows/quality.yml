@@ -69,7 +69,7 @@ jobs:
           $env:CDM_MEDIA_E2E_FORMAT = 'MP3 320 kbps'
           npm run check:media-e2e
           if ($LASTEXITCODE -ne 0) { throw 'MP3 media E2E failed.' }
-          $env:CDM_MEDIA_E2E_FORMAT = 'Vídeo 1080p MP4'
+          $env:CDM_MEDIA_E2E_FORMAT = 'Mejor video'
           npm run check:media-e2e
           if ($LASTEXITCODE -ne 0) { throw 'MP4 media E2E failed.' }
           Remove-Item Env:CDM_MEDIA_E2E_FORMAT -ErrorAction SilentlyContinue
