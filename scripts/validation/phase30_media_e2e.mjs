@@ -184,7 +184,7 @@ server.close();
 
 if (report?.status === 'PASS') {
   const outputPaths = (report.rows || []).map((item) => item.outputPath).filter(Boolean);
-  const expectVideo = process.env.CDM_MEDIA_E2E_FORMAT === 'Vídeo 1080p MP4';
+  const expectVideo = process.env.CDM_MEDIA_E2E_FORMAT === 'Mejor video';
   const mediaChecks = outputPaths.map((file) => {
     const probe = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', file], { encoding: 'utf8' });
     let media = null;
