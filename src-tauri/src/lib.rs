@@ -562,9 +562,21 @@ fn media_e2e_runtime_paths() -> Option<MediaRuntimePaths> {
         return None;
     }
     let root = PathBuf::from(std::env::var_os("CDM_MEDIA_E2E_RUNTIME_DIR")?);
-    let yt_dlp = root.join(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" });
-    let ffmpeg = root.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
-    let ffprobe = root.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+    let yt_dlp = root.join(if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    });
+    let ffmpeg = root.join(if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    });
+    let ffprobe = root.join(if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    });
     (yt_dlp.is_file() && ffmpeg.is_file() && ffprobe.is_file()).then_some(MediaRuntimePaths {
         yt_dlp,
         ffmpeg_dir: root,
