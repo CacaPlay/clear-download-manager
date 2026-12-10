@@ -81,3 +81,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed.' }
           cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed.' }
+          cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --no-default-features --features microsoft-store
+          if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store feature check failed.' }
