@@ -47,7 +47,7 @@ function selectedPlaylistSizeSummary() {
   return label;
 }
 
-export function paintPlaylistSizeDom(itemId = '') {
+function paintPlaylistSizeDom(itemId = '') {
   const normalizedId = String(itemId || '');
   let elements = [];
   if (normalizedId && window.CSS?.escape) {
