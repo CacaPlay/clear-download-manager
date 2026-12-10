@@ -134,11 +134,20 @@ try:
 except Exception as error:
     print(json.dumps({'status': 'BUSY', 'reason': str(error)}))
 `;
+function readAcceptanceReport() {
+  try { return JSON.parse(fs.readFileSync(reportPath, 'utf8')); } catch { return null; }
+}
+
 const deadline = Date.now() + 240_000;
 let report = null;
 let nextItemObserved = false;
 let ffmpegStageObserved = false;
 while (Date.now() < deadline) {
+  const acceptanceReport = readAcceptanceReport();
+  if (acceptanceReport?.status === 'FAIL') {
+    report = { ...acceptanceReport, status: 'FAIL', source: 'app-acceptance' };
+    break;
+  }
   const snapshotProcess = spawnSync('python', ['-c', snapshotCode, path.join(dataDir, 'clear-download-manager.sqlite3')], { encoding: 'utf8' });
   let snapshot = null;
   try { snapshot = JSON.parse(snapshotProcess.stdout || 'null'); } catch { snapshot = null; }
@@ -183,7 +192,12 @@ if (report?.status === 'PASS') {
   if (!report.ffprobeValidated) report.status = 'FAIL';
 }
 if (!report) {
-  report = { status: 'FAIL', reason: 'La app no produjo un estado terminal E2E', logTail: output.join('').slice(-6000) };
+  report = {
+    status: 'FAIL',
+    reason: 'La app no produjo un estado terminal E2E',
+    acceptanceReport: readAcceptanceReport(),
+    logTail: output.join('').slice(-6000)
+  };
 }
 console.log(JSON.stringify(report, null, 2));
 for (let attempt = 0; attempt < 8; attempt += 1) {
