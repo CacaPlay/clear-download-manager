@@ -40,6 +40,10 @@ use crate::progress::adapter::{
     shadow_mark_post_processing, shadow_mark_preparing, shadow_pause_playlist, shadow_remove,
 };
 
+fn media_worker_should_mark_failed(status: &str) -> bool {
+    !matches!(status, "queued" | "paused" | "cancelled" | "completed")
+}
+
 pub(crate) fn run_media_worker_with_completion(
     db_path: PathBuf,
     runtime: MediaRuntimePaths,
@@ -116,10 +120,7 @@ pub(crate) fn run_media_worker_with_completion_options(
                         .ok()
                 })
                 .unwrap_or_else(|| "failed".into());
-            if !matches!(
-                current_status.as_str(),
-                "paused" | "cancelled" | "completed"
-            ) {
+            if media_worker_should_mark_failed(&current_status) {
                 shadow_mark_failed(id);
                 fail_media_job(&db_path, id, &error);
             }
@@ -1228,4 +1229,27 @@ pub(crate) fn run_media_worker_inner(
         params![file_name, output_path, recent_kind_from_path(&final_path)],
     ).map_err(|error| error.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::media_worker_should_mark_failed;
+
+    #[test]
+    fn a_queued_job_is_owned_by_the_replacement_worker() {
+        assert!(!media_worker_should_mark_failed("queued"));
+    }
+
+    #[test]
+    fn terminal_states_are_not_rewritten_as_failures() {
+        for status in ["paused", "cancelled", "completed"] {
+            assert!(!media_worker_should_mark_failed(status));
+        }
+    }
+
+    #[test]
+    fn unexpected_worker_errors_still_fail_the_job() {
+        assert!(media_worker_should_mark_failed("running"));
+        assert!(media_worker_should_mark_failed("failed"));
+    }
 }

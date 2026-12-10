@@ -585,6 +585,10 @@ pub(crate) fn run_torrent_worker_inner(
     }
 }
 
+fn torrent_worker_should_mark_failed(status: &str) -> bool {
+    !matches!(status, "queued" | "paused" | "cancelled" | "completed")
+}
+
 pub(crate) fn run_torrent_worker(
     db_path: PathBuf,
     aria2_path: PathBuf,
@@ -623,7 +627,7 @@ pub(crate) fn run_torrent_worker(
                         .ok()
                 })
                 .unwrap_or_else(|| "failed".into());
-            if !matches!(status.as_str(), "paused" | "cancelled" | "completed") {
+            if torrent_worker_should_mark_failed(&status) {
                 shadow_mark_aria2_failed(id);
                 fail_torrent_job(&db_path, id, &error);
             }
@@ -763,6 +767,13 @@ pub(crate) fn queued_torrent_jobs_for_recovery(
 mod priority_tests {
     use super::*;
     use crate::migrate;
+
+    #[test]
+    fn queued_torrent_handoff_is_not_marked_failed() {
+        assert!(!torrent_worker_should_mark_failed("queued"));
+        assert!(!torrent_worker_should_mark_failed("paused"));
+        assert!(torrent_worker_should_mark_failed("running"));
+    }
 
     #[test]
     fn priority_runtime_torrent_recovery_backlog_uses_priority_then_original_job_id() {

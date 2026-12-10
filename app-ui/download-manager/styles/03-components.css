@@ -2896,3 +2896,16 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
   .dm-host .dm-news-support > button,
   .dm-host .dm-news-component-update > button { justify-self: end !important; }
 }
+
+
+.dm-item-error-detail{
+  display:-webkit-box!important;
+  color:var(--dm-danger,#e66a6a)!important;
+  font-size:.75rem!important;
+  line-height:1.35!important;
+  white-space:normal!important;
+  overflow-wrap:anywhere!important;
+  overflow:hidden!important;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:2;
+}

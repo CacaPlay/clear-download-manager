@@ -111,6 +111,7 @@ use tauri_plugin_dialog::DialogExt;
 use url::Url;
 
 const DOWNLOAD_PROGRESS_UPDATE_INTERVAL_MS: u64 = 500;
+const FFMPEG_PROGRESS_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const MEDIA_PROGRESS_DB_INTERVAL_MS: u64 = 250;
 
 const SPEED_SAMPLE_MIN_INTERVAL_MS: u64 = 450;
@@ -398,6 +399,29 @@ pub(crate) fn supervised_command_output_with_progress<F>(
     job_id: i64,
     kind: ExternalProcessKind,
     context: &str,
+    on_stdout_line: F,
+) -> Result<Output, String>
+where
+    F: FnMut(&str),
+{
+    supervised_command_output_with_progress_timeout(
+        command,
+        external_processes,
+        job_id,
+        kind,
+        context,
+        FFMPEG_PROGRESS_IDLE_TIMEOUT,
+        on_stdout_line,
+    )
+}
+
+fn supervised_command_output_with_progress_timeout<F>(
+    command: &mut Command,
+    external_processes: &ExternalProcessRegistry,
+    job_id: i64,
+    kind: ExternalProcessKind,
+    context: &str,
+    idle_timeout: Duration,
     mut on_stdout_line: F,
 ) -> Result<Output, String>
 where
@@ -440,13 +464,49 @@ where
         bytes
     });
     let mut stdout_lines = Vec::new();
+    let mut last_output_at = Instant::now();
     let status = loop {
         while let Ok(line) = line_rx.try_recv() {
+            last_output_at = Instant::now();
             on_stdout_line(&line);
             stdout_lines.push(line);
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if last_output_at.elapsed() >= idle_timeout => {
+                kill_process_tree(pid);
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let stderr = stderr_reader.join().unwrap_or_default();
+                let detail = String::from_utf8_lossy(&stderr)
+                    .trim()
+                    .chars()
+                    .take(400)
+                    .collect::<String>();
+                let reason = if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Detalle: {detail}")
+                };
+                let timeout_label = if idle_timeout.as_secs() >= 60
+                    && idle_timeout.subsec_millis() == 0
+                    && idle_timeout.as_secs().is_multiple_of(60)
+                {
+                    let minutes = idle_timeout.as_secs() / 60;
+                    if minutes == 1 {
+                        "1 minuto".to_string()
+                    } else {
+                        format!("{minutes} minutos")
+                    }
+                } else if idle_timeout.as_secs() > 0 && idle_timeout.subsec_millis() == 0 {
+                    format!("{} segundos", idle_timeout.as_secs())
+                } else {
+                    format!("{} ms", idle_timeout.as_millis())
+                };
+                return Err(format!(
+                    "{context} dejó de informar progreso durante {timeout_label}.{reason}"
+                ));
+            }
             Ok(None) => {}
             Err(error) => {
                 kill_process_tree(pid);
@@ -490,8 +550,47 @@ fn runtime_status(state: State<'_, LocalState>) -> serde_json::Value {
     })
 }
 
+fn media_e2e_acceptance_enabled() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("CDM_MEDIA_E2E_ACCEPTANCE")
+            .map(|value| value.trim() == "1")
+            .unwrap_or(false)
+}
+
+fn media_e2e_runtime_paths() -> Option<MediaRuntimePaths> {
+    if !media_e2e_acceptance_enabled() {
+        return None;
+    }
+    let root = PathBuf::from(std::env::var_os("CDM_MEDIA_E2E_RUNTIME_DIR")?);
+    let yt_dlp = root.join(if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    });
+    let ffmpeg = root.join(if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    });
+    let ffprobe = root.join(if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    });
+    (yt_dlp.is_file() && ffmpeg.is_file() && ffprobe.is_file()).then_some(MediaRuntimePaths {
+        yt_dlp,
+        ffmpeg_dir: root,
+    })
+}
+
 fn resolver_binary(app: &AppHandle) -> Result<PathBuf, String> {
-    app.state::<LocalState>()
+    let state = app.state::<LocalState>();
+    if media_e2e_acceptance_enabled() {
+        if let Some(runtime) = state.media_runtime() {
+            return Ok(runtime.yt_dlp);
+        }
+    }
+    state
         .component_manager
         .resolve_capability(components::Capability::MediaExtraction)
         .map_err(|_| components::media_tools_required_error())
@@ -934,7 +1033,10 @@ fn start_media_e2e_acceptance(app: AppHandle) {
     let receipt = crate::media::queue_playlist_selection(
         "Media E2E playlist".into(),
         items,
-        "MP3 320 kbps".into(),
+        std::env::var("CDM_MEDIA_E2E_FORMAT")
+            .ok()
+            .filter(|value| matches!(value.as_str(), "MP3 320 kbps" | "Mejor video"))
+            .unwrap_or_else(|| "MP3 320 kbps".into()),
         app,
         state,
     );
@@ -1232,7 +1334,9 @@ fn run_app() {
                 components::RuntimePins::embedded().map_err(std::io::Error::other)?,
             )?);
             components::install_global(component_manager.clone());
-            let media_runtime = Arc::new(Mutex::new(component_manager.media_runtime_paths()));
+            let media_runtime = Arc::new(Mutex::new(
+                media_e2e_runtime_paths().or_else(|| component_manager.media_runtime_paths()),
+            ));
             let aria2_path = Arc::new(Mutex::new(component_manager.aria2_path()));
             let download_concurrency = read_download_concurrency_settings(&connection);
             let queued_torrent_ids: Vec<i64> = {
@@ -2799,8 +2903,10 @@ mod tests {
     #[test]
     fn maps_audio_and_video_modes() {
         assert_eq!(mode_from_label("Audio MP3").1, "audio_mp3");
-        assert_eq!(mode_from_label("Vídeo 1080p MP4").1, "video_mp4");
-        assert!(mode_from_label("Vídeo 1080p MP4").0.contains("1080"));
+        assert_eq!(
+            mode_from_label("Mejor video"),
+            ("bestvideo+bestaudio/best".into(), "video_mp4".into())
+        );
     }
 
     #[test]
@@ -3673,5 +3779,28 @@ mod tests {
         let result = worker.join().expect("supervisor worker");
         assert!(result.is_ok());
         assert!(!result.expect("process output").status.success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn progress_supervisor_kills_a_command_that_stops_reporting() {
+        let registry = Arc::new(Mutex::new(HashMap::new()));
+        let mut command = background_command("cmd.exe");
+        command.args(["/C", "ping 127.0.0.1 -n 30 -w 1000 >NUL"]);
+        let started = Instant::now();
+        let result = supervised_command_output_with_progress_timeout(
+            &mut command,
+            &registry,
+            74,
+            ExternalProcessKind::Ffmpeg,
+            "validación de prueba",
+            Duration::from_millis(300),
+            |_| {},
+        );
+        assert!(result
+            .expect_err("idle process must be stopped")
+            .contains("dejó de informar progreso durante 300 ms"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(!external_processes_active(&registry, 74));
     }
 }
