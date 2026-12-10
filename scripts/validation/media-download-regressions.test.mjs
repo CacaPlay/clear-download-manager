@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { freshPreviewCapacityMbps } from '../../app-ui/player/quality-policy.js';
+import { configurePlaylist, paintPlaylistSizeDom } from '../../app-ui/modules/playlists/index.js';
+
 import { downloadRowMarkup, downloadRowState } from '../../app-ui/download-manager/view/unified.js';
 
 test('failed download rows show their diagnostic detail', () => {
@@ -115,4 +118,84 @@ test('validation progress changes invalidate the live row signature', () => {
   const second = downloadRowState({ ...base, processingProgress: 31 }).liveSignature;
 
   assert.notEqual(first, second);
+});
+
+test('stored preview capacity is accepted only while its measurement is fresh', () => {
+  const now = 1_700_000_000_000;
+  const maxAge = 30 * 60 * 1000;
+
+  assert.equal(freshPreviewCapacityMbps({ observedMbps: 18, updatedAt: now }, now), 18);
+  assert.equal(freshPreviewCapacityMbps({ observedMbps: 18, updatedAt: now - maxAge }, now), 18);
+  assert.equal(freshPreviewCapacityMbps({ observedMbps: 18, updatedAt: now - maxAge - 1 }, now), 0);
+  assert.equal(freshPreviewCapacityMbps({ observedMbps: 18 }, now), 0);
+  assert.equal(freshPreviewCapacityMbps({ observedMbps: 18, updatedAt: now + 1 }, now), 0);
+  assert.equal(freshPreviewCapacityMbps({ observedMbps: 'not-a-number', updatedAt: now }, now), 0);
+});
+
+function playlistDomHarness(useCssEscape) {
+  const rows = [
+    { dataset: { playlistId: 'item-1' }, size: { textContent: 'old one' } },
+    { dataset: { playlistId: 'item-2' }, size: { textContent: 'old two' } }
+  ];
+  for (const row of rows) row.querySelector = (selector) => selector === '[data-playlist-size]' ? row.size : null;
+  const summary = { textContent: '' };
+  let fullListQueries = 0;
+  const cssEscape = (value) => value;
+  globalThis.window = useCssEscape ? { CSS: { escape: cssEscape } } : {};
+  globalThis.CSS = useCssEscape ? { escape: cssEscape } : undefined;
+  globalThis.document = {
+    querySelector(selector) {
+      const match = selector.match(/^\[data-playlist-id="([^"]+)"\]$/);
+      return match ? rows.find((row) => row.dataset.playlistId === match[1]) || null : null;
+    },
+    querySelectorAll(selector) {
+      if (selector === '[data-playlist-id]') {
+        fullListQueries += 1;
+        return rows;
+      }
+      return selector === '[data-playlist-size-summary]' ? [summary] : [];
+    }
+  };
+  configurePlaylist({
+    getAppState: () => ({
+      playlistItems: [
+        { id: 'item-1', selected: true, filesize: 100, filesizeEstimated: false, sizeStatus: 'known' },
+        { id: 'item-2', selected: true, filesize: 200, filesizeEstimated: false, sizeStatus: 'known' }
+      ]
+    }),
+    mediaSizeLabel: (bytes) => `${bytes} B`
+  });
+  return { rows, summary, fullListQueries: () => fullListQueries };
+}
+
+test('playlist size updates repaint only the changed row when CSS.escape is available', () => {
+  const original = { window: globalThis.window, CSS: globalThis.CSS, document: globalThis.document };
+  try {
+    const dom = playlistDomHarness(true);
+    paintPlaylistSizeDom('item-1');
+    assert.equal(dom.rows[0].size.textContent, '100 B');
+    assert.equal(dom.rows[1].size.textContent, 'old two');
+    assert.equal(dom.fullListQueries(), 0);
+    assert.equal(dom.summary.textContent, '300 B');
+  } finally {
+    if (original.window === undefined) delete globalThis.window; else globalThis.window = original.window;
+    if (original.CSS === undefined) delete globalThis.CSS; else globalThis.CSS = original.CSS;
+    if (original.document === undefined) delete globalThis.document; else globalThis.document = original.document;
+  }
+});
+
+test('playlist size update keeps the row-search fallback when CSS.escape is unavailable', () => {
+  const original = { window: globalThis.window, CSS: globalThis.CSS, document: globalThis.document };
+  try {
+    const dom = playlistDomHarness(false);
+    paintPlaylistSizeDom('item-2');
+    assert.equal(dom.rows[0].size.textContent, 'old one');
+    assert.equal(dom.rows[1].size.textContent, '200 B');
+    assert.equal(dom.fullListQueries(), 1);
+    assert.equal(dom.summary.textContent, '300 B');
+  } finally {
+    if (original.window === undefined) delete globalThis.window; else globalThis.window = original.window;
+    if (original.CSS === undefined) delete globalThis.CSS; else globalThis.CSS = original.CSS;
+    if (original.document === undefined) delete globalThis.document; else globalThis.document = original.document;
+  }
 });

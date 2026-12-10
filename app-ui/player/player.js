@@ -4,6 +4,7 @@ import { bindAppearanceSync } from '../modules/appearance/sync.js?v=0.95.0-verif
 import { applyBrandIconVariant, iconVariantForColor } from '../modules/appearance/index.js?v=0.95.0-verify-20260911-r4';
 import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { localizeDom } from '../modules/i18n/runtime.js';
+import { freshPreviewCapacityMbps } from './quality-policy.js';
 
 migrateLegacyStorageNamespace();
 
@@ -599,8 +600,7 @@ function previewQualityHeight(quality) {
 function readStoredPreviewCapacityMbps() {
   try {
     const value = JSON.parse(localStorage.getItem(PREVIEW_NETWORK_METRICS_KEY) || '{}');
-    const observed = Number(value?.observedMbps);
-    return Number.isFinite(observed) && observed > 0 ? observed : 0;
+    return freshPreviewCapacityMbps(value);
   } catch { return 0; }
 }
 
