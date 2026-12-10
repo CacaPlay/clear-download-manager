@@ -184,11 +184,23 @@ server.close();
 
 if (report?.status === 'PASS') {
   const outputPaths = (report.rows || []).map((item) => item.outputPath).filter(Boolean);
+  const expectVideo = process.env.CDM_MEDIA_E2E_FORMAT === 'Vídeo 1080p MP4';
   const mediaChecks = outputPaths.map((file) => {
-    const probe = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', file], { encoding: 'utf8' });
-    return { file, ffprobeExit: probe.status, duration: Number.parseFloat(String(probe.stdout || '').trim()) };
+    const probe = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', file], { encoding: 'utf8' });
+    let media = null;
+    try { media = JSON.parse(probe.stdout || 'null'); } catch { media = null; }
+    const streams = Array.isArray(media?.streams) ? media.streams : [];
+    return {
+      file,
+      ffprobeExit: probe.status,
+      duration: Number.parseFloat(media?.format?.duration),
+      hasAudio: streams.some((stream) => stream.codec_type === 'audio'),
+      hasVideo: streams.some((stream) => stream.codec_type === 'video')
+    };
   });
-  report.ffprobeValidated = mediaChecks.length === 3 && mediaChecks.every((check) => check.ffprobeExit === 0 && Number.isFinite(check.duration) && check.duration > 0);
+  report.expectedVideo = expectVideo;
+  report.ffprobeValidated = mediaChecks.length === 3 && mediaChecks.every((check) => check.ffprobeExit === 0
+    && Number.isFinite(check.duration) && check.duration > 0 && check.hasAudio && check.hasVideo === expectVideo);
   report.mediaChecks = mediaChecks;
   if (!report.ffprobeValidated) report.status = 'FAIL';
 }
