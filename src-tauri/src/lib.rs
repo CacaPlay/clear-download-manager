@@ -1033,7 +1033,10 @@ fn start_media_e2e_acceptance(app: AppHandle) {
     let receipt = crate::media::queue_playlist_selection(
         "Media E2E playlist".into(),
         items,
-        "MP3 320 kbps".into(),
+        std::env::var("CDM_MEDIA_E2E_FORMAT")
+            .ok()
+            .filter(|value| matches!(value.as_str(), "MP3 320 kbps" | "Vídeo 1080p MP4"))
+            .unwrap_or_else(|| "MP3 320 kbps".into()),
         app,
         state,
     );
