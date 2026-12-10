@@ -17,12 +17,45 @@ fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(downloadsDir, { recursive: true });
 
 function generateFixture(output, color, frequency) {
+  const width = 320;
+  const height = 180;
+  const framesPerSecond = 25;
+  const seconds = 2;
+  const frameBytes = width * height * 3;
+  const video = Buffer.alloc(frameBytes * framesPerSecond * seconds);
+  const palette = {
+    blue: [24, 72, 220],
+    green: [32, 190, 80],
+    red: [220, 32, 32]
+  }[color];
+  if (!palette) throw new Error(`Unsupported fixture color: ${color}`);
+  for (let offset = 0; offset < video.length; offset += 3) {
+    video[offset] = palette[0];
+    video[offset + 1] = palette[1];
+    video[offset + 2] = palette[2];
+  }
+
+  const sampleRate = 44100;
+  const samples = sampleRate * seconds;
+  const audio = Buffer.alloc(samples * 2);
+  for (let index = 0; index < samples; index += 1) {
+    const value = Math.round(Math.sin(2 * Math.PI * frequency * index / sampleRate) * 12000);
+    audio.writeInt16LE(value, index * 2);
+  }
+
+  const stem = path.parse(output).name;
+  const rawVideo = path.join(fixtureRoot, `${stem}.rgb24`);
+  const rawAudio = path.join(fixtureRoot, `${stem}.pcm`);
+  fs.writeFileSync(rawVideo, video);
+  fs.writeFileSync(rawAudio, audio);
   const result = spawnSync(ffmpeg, [
     '-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'lavfi', '-i', `color=c=${color}:s=320x180:d=2`,
-    '-f', 'lavfi', '-i', `sine=frequency=${frequency}:duration=2`,
-    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', output
-  ], { encoding: 'utf8' });
+    '-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', `${width}x${height}`,
+    '-framerate', String(framesPerSecond), '-i', rawVideo,
+    '-f', 's16le', '-ar', String(sampleRate), '-ac', '1', '-i', rawAudio,
+    '-t', String(seconds), '-c:v', 'libx264', '-preset', 'ultrafast',
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', output
+  ], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
   if (result.status !== 0) throw new Error(result.stderr || 'FFmpeg no pudo crear el fixture');
 }
 
