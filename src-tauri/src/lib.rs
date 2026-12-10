@@ -550,8 +550,35 @@ fn runtime_status(state: State<'_, LocalState>) -> serde_json::Value {
     })
 }
 
+fn media_e2e_acceptance_enabled() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("CDM_MEDIA_E2E_ACCEPTANCE")
+            .map(|value| value.trim() == "1")
+            .unwrap_or(false)
+}
+
+fn media_e2e_runtime_paths() -> Option<MediaRuntimePaths> {
+    if !media_e2e_acceptance_enabled() {
+        return None;
+    }
+    let root = PathBuf::from(std::env::var_os("CDM_MEDIA_E2E_RUNTIME_DIR")?);
+    let yt_dlp = root.join(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" });
+    let ffmpeg = root.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+    let ffprobe = root.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+    (yt_dlp.is_file() && ffmpeg.is_file() && ffprobe.is_file()).then_some(MediaRuntimePaths {
+        yt_dlp,
+        ffmpeg_dir: root,
+    })
+}
+
 fn resolver_binary(app: &AppHandle) -> Result<PathBuf, String> {
-    app.state::<LocalState>()
+    let state = app.state::<LocalState>();
+    if media_e2e_acceptance_enabled() {
+        if let Some(runtime) = state.media_runtime() {
+            return Ok(runtime.yt_dlp);
+        }
+    }
+    state
         .component_manager
         .resolve_capability(components::Capability::MediaExtraction)
         .map_err(|_| components::media_tools_required_error())
@@ -1292,7 +1319,9 @@ fn run_app() {
                 components::RuntimePins::embedded().map_err(std::io::Error::other)?,
             )?);
             components::install_global(component_manager.clone());
-            let media_runtime = Arc::new(Mutex::new(component_manager.media_runtime_paths()));
+            let media_runtime = Arc::new(Mutex::new(
+                media_e2e_runtime_paths().or_else(|| component_manager.media_runtime_paths()),
+            ));
             let aria2_path = Arc::new(Mutex::new(component_manager.aria2_path()));
             let download_concurrency = read_download_concurrency_settings(&connection);
             let queued_torrent_ids: Vec<i64> = {
