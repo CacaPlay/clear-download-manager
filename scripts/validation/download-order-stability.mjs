@@ -41,6 +41,34 @@ const withPending = normalizeJobs(snapshot(), [{
 }]);
 assert.equal(withPending.at(-1)?.title, 'Nueva');
 
+const [completedWithConfirmedSize] = normalizeJobs({
+  jobs: [{
+    id: 5,
+    title: 'Tamaño confirmado',
+    status: 'completed',
+    progress: 100,
+    downloaded_bytes: 4_500_000,
+    total_bytes: 5_000_000,
+    total_bytes_estimated: true,
+    final_size: 4_500_000
+  }]
+});
+assert.equal(completedWithConfirmedSize.finalSize, 4_500_000);
+assert.equal(completedWithConfirmedSize.totalBytesEstimated, true);
+
+const [completedWithoutConfirmedSize] = normalizeJobs({
+  jobs: [{
+    id: 6,
+    title: 'Tamaño aún aproximado',
+    status: 'completed',
+    progress: 100,
+    downloaded_bytes: 4_500_000,
+    total_bytes: 5_000_000,
+    total_bytes_estimated: true
+  }]
+});
+assert.equal(completedWithoutConfirmedSize.finalSize, null);
+
 for (const stylesheet of ['motion-tier1.css', 'motion-tier2.css']) {
   const css = fs.readFileSync(new URL(`../../app-ui/styles/${stylesheet}`, import.meta.url), 'utf8');
   assert.match(

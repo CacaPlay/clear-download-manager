@@ -32,6 +32,10 @@ El trabajo se hizo en la rama remota de GitHub. No abrí la app en el PC del usu
 
 ## Hallazgos revisados y riesgos pendientes
 
+### Alta: tamaño final oculto tras una estimación
+
+Corregido en la rama de este informe: el backend entrega `final_size` para trabajos HTTP completados, pero el modelo de la interfaz lo descartaba cuando `total_bytes_estimated` seguía marcado. Ahora se prefiere un `final_size` positivo confirmado y se usa `total_bytes` solo si no era estimado. Una regresión cubre ambos casos, incluido el caso que debe seguir sin inventar un tamaño exacto. Esto corrige los trabajos cuyo backend ya proporciona el tamaño final; no puede deducir el tamaño total de una descarga activa si el servidor no lo informa.
+
 ### Alta: repintado lento de tamaños de playlist
 
 Corregido en la rama de este informe: cuando llega un ID, paintPlaylistSizeDom actualiza solo esa fila; el recorrido general queda como respaldo si no se puede usar CSS.escape o no hay ID. También se retiró el mecanismo de pausa por desplazamiento que nunca se conectó correctamente. Se añadieron pruebas para ambas rutas. El CI está pendiente y todavía falta medir playlists grandes para cuantificar el beneficio.

@@ -495,6 +495,7 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
       && Number.isFinite(Number(rawProcessingProgress))
       ? clampNumber(rawProcessingProgress, 0, 99.9)
       : null;
+    const reportedFinalSize = Number(job.final_size ?? job.finalSize ?? 0);
     const progress = status === 'completed'
       ? 100
       : total && !totalBytesEstimated
@@ -520,8 +521,10 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
       totalBytes: total,
       totalBytesEstimated,
       progressEstimated,
-      finalSize: status === 'completed' && !totalBytesEstimated
-        ? (Number(job.final_size ?? job.finalSize ?? total ?? 0) || 0) || null
+      finalSize: status === 'completed'
+        ? Number.isFinite(reportedFinalSize) && reportedFinalSize > 0
+          ? Math.floor(reportedFinalSize)
+          : !totalBytesEstimated ? total : null
         : null,
       progressEstimated: progressEstimated || (totalBytesEstimated && status !== 'completed' && !indeterminate),
       indeterminate,
