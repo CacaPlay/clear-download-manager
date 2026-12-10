@@ -2903,8 +2903,10 @@ mod tests {
     #[test]
     fn maps_audio_and_video_modes() {
         assert_eq!(mode_from_label("Audio MP3").1, "audio_mp3");
-        assert_eq!(mode_from_label("Mejor video").1, "video_mp4");
-        assert!(mode_from_label("Mejor video").0.contains("1080"));
+        assert_eq!(
+            mode_from_label("Mejor video"),
+            ("bestvideo+bestaudio/best".into(), "video_mp4".into())
+        );
     }
 
     #[test]
