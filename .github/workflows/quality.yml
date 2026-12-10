@@ -66,8 +66,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'prepare:windows-binaries failed.' }
           npm run verify:binaries
           if ($LASTEXITCODE -ne 0) { throw 'verify:binaries failed.' }
+          $env:CDM_MEDIA_E2E_FORMAT = 'MP3 320 kbps'
           npm run check:media-e2e
-          if ($LASTEXITCODE -ne 0) { throw 'media E2E failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'MP3 media E2E failed.' }
+          $env:CDM_MEDIA_E2E_FORMAT = 'Vídeo 1080p MP4'
+          npm run check:media-e2e
+          if ($LASTEXITCODE -ne 0) { throw 'MP4 media E2E failed.' }
+          Remove-Item Env:CDM_MEDIA_E2E_FORMAT -ErrorAction SilentlyContinue
           cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
           if ($LASTEXITCODE -ne 0) { throw 'cargo fmt failed.' }
           cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets
