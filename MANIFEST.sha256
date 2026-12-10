@@ -783,4 +783,4 @@ d4457da3194e54daf19ad6f836ac803f9b1e5877e0d4391ae48d48bc8c16fbc2  tools/ffmpeg-s
 79a9d1dbce6c1588dddb877a6ba1e50b180cdbda055dcfe670d0420747758e36  tools/ffmpeg-safe-lean/verify-toolchain.py
 5be40f0b7a40d4d1b8dccd90ebc176e0a144bd4e823e47027644add06d37f6d8  TRADEMARKS.md
 1d31f442dd50dea8bb760cb0c3bf3ed342fce624e4a92f980f1d676b793370d5  scripts/validation/media-download-regressions.test.mjs
-43854b9de36f076642297c2d698c84c07cdcabdb1e1fb471149b674604dc23cf  docs/audits/2026-12-07-download-and-quality-audit.md
+f17e37f40dbbedd28767d5c49e9435bf98692e0e7656e19a0f78eadf0df064eb  docs/audits/2026-12-07-download-and-quality-audit.md

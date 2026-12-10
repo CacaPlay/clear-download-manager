@@ -1,7 +1,7 @@
 # Auditoría de fiabilidad, rendimiento y mantenibilidad
 **Actualizada:** 10 de diciembre de 2026  
-**Rama:** codex/media-resume-diagnostics  
-**PR:** [#74](https://github.com/CacaPlay/clear-download-manager/pull/74)  
+**Rama:** codex/player-playlist-performance  
+**PR:** [#76](https://github.com/CacaPlay/clear-download-manager/pull/76), que incluye los cambios previos del [#74](https://github.com/CacaPlay/clear-download-manager/pull/74)  
 **Estado:** borrador; sin merge, release ni envío a Microsoft Store.
 
 ## Alcance y límites
@@ -20,28 +20,27 @@ El trabajo se hizo en la rama remota de GitHub. No abrí la app en el PC del usu
 
 ## Verificación registrada
 
-- Windows Quality #291 sobre 068d3f85b214d5e933a755e78bdc086f5effff1a: **pasó**.
-- Security #303 sobre el mismo commit: **pasó**.
+- Windows Quality #292 sobre fcd75818e8b5ab1441fb3d17ded2aedeef2ac2e1: **pasó**.
+- Security #304 sobre el mismo commit: **pasó**.
 - Frontend gates, cargo fmt, cargo check, Clippy y pruebas Rust: **pasaron**.
 - Rust: 442 pruebas aprobadas, 0 fallidas, 1 ignorada.
 - E2E MP3: tres salidas sintéticas completadas y validadas con FFprobe.
 - E2E MP4: tres salidas sintéticas con video completadas y validadas con FFprobe.
-- En esta revisión se añadió un gate para compilar la edición Microsoft Store; su resultado debe leerse en el CI del commit más reciente.
+- La compilación `microsoft-store` pasó en Quality #292.
+- En el HEAD e960f56acdde90e94dce6c4583aab61f614bfb68, las regresiones nuevas aún esperan su CI de Windows y Security.
 - CI avisó que acciones fijadas de checkout/setup-node usan un runtime Node 20 obsoleto y que algunos scripts/dependencias emitieron avisos de deprecación de Node. No bloquearon el resultado.
 
-## Hallazgos y riesgos pendientes
+## Hallazgos revisados y riesgos pendientes
 
 ### Alta: repintado lento de tamaños de playlist
 
-En app-ui/modules/playlists/index.js, paintPlaylistSizeDom recibe un ID y localiza la fila, pero luego reemplaza esa selección por todas las filas de la playlist. Cada estimación repinta toda la lista; con N elementos cambiantes, el trabajo puede crecer aproximadamente como N². Falta medirlo con playlists grandes.
-
-La pausa por desplazamiento está definida pero nunca se invoca. Además, el pump programa una pausa y sigue procesando inmediatamente porque no retorna. Es un defecto visible en el flujo; falta medir el impacto de rendimiento real.
+Corregido en la rama de este informe: cuando llega un ID, paintPlaylistSizeDom actualiza solo esa fila; el recorrido general queda como respaldo si no se puede usar CSS.escape o no hay ID. También se retiró el mecanismo de pausa por desplazamiento que nunca se conectó correctamente. Se añadieron pruebas para ambas rutas. El CI está pendiente y todavía falta medir playlists grandes para cuantificar el beneficio.
 
 ### Alta: métrica de red vieja puede limitar calidad
 
-El reproductor persiste observedMbps junto con updatedAt, pero al leer la métrica solo usa observedMbps. Una medición antigua de una conexión lenta puede afectar la selección inicial y favorecer una resolución menor.
+Corregido en la rama de este informe: la capacidad guardada solo influye durante 30 minutos; se descartan valores vencidos, futuros o mal formados. Hay pruebas de regresión. El CI sigue pendiente y no se reprodujo la URL del usuario.
 
-Los fallbacks de progresivo a adaptativo y luego a baja calidad son intencionales ante errores o timeouts. Esto puede explicar que el usuario vea otra alternativa con menor calidad, aunque la URL observada no se reprodujo. Próximo cambio: caducar métricas antiguas, mostrar la calidad y motivo del fallback y permitir volver a probar la calidad preferida.
+Los fallbacks de progresivo a adaptativo y luego a baja calidad son intencionales ante errores o timeouts. Esto puede explicar que el usuario vea otra alternativa con menor calidad, aunque la URL observada no se reprodujo. Sigue pendiente mostrar la calidad elegida y el motivo de cada fallback, y permitir volver a probar la calidad preferida. No hay evidencia de que este hallazgo sea la causa del cambio de calidad observado.
 
 ### Alta: validación de archivos grandes
 
@@ -53,7 +52,7 @@ Cada perfil de extracción permite hasta 28 segundos, o 45 segundos para playlis
 
 ### Media: estimación de playlists
 
-El análisis de tamaño es serial (concurrencia 1), con retraso inicial e intervalos entre elementos. Evita saturar proveedores, pero listas grandes tardarán en mostrar el total. Corregir primero el repintado y después medir concurrencia limitada y caché.
+El análisis de tamaño es serial (concurrencia 1), con retraso inicial e intervalos entre elementos. Evita saturar proveedores, pero listas grandes tardarán en mostrar el total. El repintado por fila ya se corrigió en código; medir primero y después decidir si hace falta una concurrencia limitada.
 
 ### Mantenibilidad
 
@@ -74,8 +73,8 @@ Fuentes: [yt-dlp releases](https://github.com/yt-dlp/yt-dlp/releases), [Deno rel
 
 1. Revisar el nuevo gate Microsoft Store y mantener PR #74 como borrador hasta la revisión del propietario.
 2. Añadir E2E de pausa/reanudación con servidor y archivos sintéticos; medir archivos pequeños, medianos y grandes incluyendo CPU/E/S.
-3. Caducar métricas de red y visibilizar el motivo/calidad del fallback del reproductor.
-4. Repintar solo la fila modificada de playlist, conectar o eliminar la pausa muerta y luego medir concurrencia segura.
+3. Métricas antiguas: corrección añadida (30 minutos); verificar CI y reproducción con fuentes controladas. La calidad y el motivo del fallback siguen por instrumentar.
+4. Repintado por fila y pausa desconectada: corrección añadida; medir con playlists grandes y luego decidir concurrencia.
 5. Registrar duración por etapa y distinguir tamaños exactos, estimados y desconocidos.
 6. Preparar yt-dlp/FFmpeg como candidato reproducible; revisar aria2/Deno; no cambiar solo números o catálogo.
 7. Limpiar dead code de forma localizada y extraer módulos en pasos pequeños, validando ambas variantes.
