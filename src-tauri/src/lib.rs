@@ -1220,6 +1220,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                 let pause_result = crate::commands::downloads::set_job_status(
                     job_id,
                     "paused".into(),
+                    app_for_control.clone(),
                     app_for_control.state::<LocalState>(),
                 );
                 match pause_result {
@@ -1227,6 +1228,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                         let resume_result = crate::commands::downloads::set_job_status(
                             job_id,
                             "running".into(),
+                            app_for_control.clone(),
                             app_for_control.state::<LocalState>(),
                         );
                         match resume_result {
