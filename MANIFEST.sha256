@@ -734,7 +734,7 @@ b1c3d79afd17220f73924d3f1c5ed20474cf619868638be3daedf4136c6fc9da  src-tauri/src/
 01ceb3edce413392ee2cb926fca205464d0b7a2f1c40c9fcb3dac8e39e0c0951  src-tauri/src/tools/policy.rs
 605f190fa2059dcf1b2096264d89078601dc5ba4b3cecfb53122a973278d3274  src-tauri/src/tools/trust.rs
 695deeb96b1bf768c2a6f9d3950c968747b3e5d30d55100f390b1e015ad138db  src-tauri/src/tools/version.rs
-f7b9827835244ecd3c42a1d344736003612a67ae245a75f055f759dcfff4026c  src-tauri/src/torrents/mod.rs
+8016a7648769590d15a84e63e6648a5fd34df896f440c6ca3a11da05d541b4d3  src-tauri/src/torrents/mod.rs
 4381c5e6aa4f1f396a0a4dc540588d13e6a3a479e7778a3b76e1af4336c28089  src-tauri/src/update_manager.rs
 9b98d3b46b517f793e40596df328383008098154f6af21d2ef1d98454b54a09a  src-tauri/src/windows/backdrop.rs
 db5e66abaa9c0e118d7c4fb319a85b22bbcbe1bde83e668be6f93ddf54c1e86e  src-tauri/src/windows/mod.rs
