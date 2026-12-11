@@ -124,9 +124,13 @@ child.stderr.on('data', (chunk) => output.push(String(chunk)));
 const snapshotCode = String.raw`
 import json, sqlite3, sys
 db = sys.argv[1]
+expected_batch_id = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None
 try:
     connection = sqlite3.connect(db, timeout=0.25)
-    batch = connection.execute("SELECT id,status,title FROM playlist_batches WHERE title='Media E2E playlist' ORDER BY id DESC LIMIT 1").fetchone()
+    if expected_batch_id is None:
+        batch = connection.execute("SELECT id,status,title FROM playlist_batches WHERE title='Media E2E playlist' ORDER BY id DESC LIMIT 1").fetchone()
+    else:
+        batch = connection.execute("SELECT id,status,title FROM playlist_batches WHERE id=? AND title='Media E2E playlist'", (expected_batch_id,)).fetchone()
     if not batch:
         print(json.dumps({'status': 'NO_BATCH'}))
     else:
@@ -143,6 +147,8 @@ const deadline = Date.now() + 240_000;
 let report = null;
 let nextItemObserved = false;
 let ffmpegStageObserved = false;
+let lastSnapshot = null;
+let acceptanceFailureAt = null;
 const processingStartedAt = new Map();
 const processingDurationsMs = new Map();
 const processingStates = new Set(['probing', 'validating', 'verifying', 'converting', 'finalizing']);
@@ -150,12 +156,16 @@ const pauseResumeRequired = process.env.CDM_MEDIA_E2E_PAUSE_RESUME === '1';
 while (Date.now() < deadline) {
   const acceptanceReport = readAcceptanceReport();
   if (acceptanceReport?.status === 'FAIL') {
-    report = { ...acceptanceReport, status: 'FAIL', source: 'app-acceptance' };
-    break;
+    acceptanceFailureAt ??= Date.now();
   }
-  const snapshotProcess = spawnSync('python', ['-c', snapshotCode, path.join(dataDir, 'clear-download-manager.sqlite3')], { encoding: 'utf8' });
+  const snapshotProcess = spawnSync('python', [
+    '-c', snapshotCode,
+    path.join(dataDir, 'clear-download-manager.sqlite3'),
+    acceptanceReport?.batchId ? String(acceptanceReport.batchId) : ''
+  ], { encoding: 'utf8' });
   let snapshot = null;
   try { snapshot = JSON.parse(snapshotProcess.stdout || 'null'); } catch { snapshot = null; }
+  lastSnapshot = snapshot;
   if (snapshot?.status === 'OK') {
     const rows = Array.isArray(snapshot.rows) ? snapshot.rows : [];
     for (const row of rows) {
@@ -187,6 +197,7 @@ while (Date.now() < deadline) {
       report = {
         ...snapshot,
         status: snapshot.batchStatus === 'completed' && rows.length === 3 && snapshot.jobsTotal === 3 && allCompleted && nextItemObserved && ffmpegStageObserved && (!pauseResumeRequired || acceptanceReport?.pauseResumeCycleSucceeded === true) ? 'PASS' : 'FAIL',
+        acceptanceReport,
         nextItemObserved,
         ffmpegStageObserved,
         pauseResumeCycleAttempted: acceptanceReport?.pauseResumeCycleAttempted ?? null,
@@ -201,6 +212,17 @@ while (Date.now() < deadline) {
       };
       break;
     }
+  }
+  if (acceptanceFailureAt && Date.now() - acceptanceFailureAt >= 5_000) {
+    report = {
+      ...(snapshot?.status === 'OK' ? snapshot : {}),
+      status: 'FAIL',
+      source: 'app-acceptance',
+      acceptanceReport,
+      lastSnapshot,
+      logTail: output.join('').slice(-6000)
+    };
+    break;
   }
   if (child.exitCode !== null) break;
   await new Promise((resolve) => setTimeout(resolve, 400));
@@ -238,6 +260,7 @@ if (!report) {
     status: 'FAIL',
     reason: 'La app no produjo un estado terminal E2E',
     acceptanceReport: readAcceptanceReport(),
+    lastSnapshot,
     logTail: output.join('').slice(-6000)
   };
 }
