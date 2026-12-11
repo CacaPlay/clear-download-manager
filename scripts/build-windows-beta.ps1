@@ -1,6 +1,7 @@
 param(
   [ValidateSet("nsis", "msi", "both")]
   [string]$Bundle = "nsis",
+  [switch]$TestInstaller,
   [switch]$SkipMediaRuntime,
   [switch]$SkipTests,
   [switch]$SkipRustGate
@@ -196,7 +197,15 @@ Copy-Item -LiteralPath $ExtensionZip -Destination $ExtensionOutput -Force
 Write-Host "OK: synchronized extension package $($ExtensionManifest.version) ($ExtensionZipHash)." -ForegroundColor Green
 
 $BundleArgs = if ($Bundle -eq "both") { "nsis,msi" } else { $Bundle }
-Invoke-Native "npx.cmd" @("--no-install", "tauri", "build", "--bundles", $BundleArgs)
+$TauriBuildArgs = @("--no-install", "tauri", "build", "--bundles", $BundleArgs)
+if ($TestInstaller) {
+  $TestConfig = Join-Path $Root "src-tauri\tauri.test.conf.json"
+  if (-not (Test-Path -LiteralPath $TestConfig)) {
+    throw "The isolated test installer configuration is missing: $TestConfig"
+  }
+  $TauriBuildArgs += @("--config", $TestConfig)
+}
+Invoke-Native "npx.cmd" $TauriBuildArgs
 
 & (Join-Path $PSScriptRoot "report-windows-size.ps1")
 if ($LASTEXITCODE -ne 0 -or -not $?) { throw "The Windows size report could not be generated." }

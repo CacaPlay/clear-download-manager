@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Clear Download Manager Test",
+  "identifier": "lat.cacaplay.cacatools.downloadmanager.test",
+  "bundle": {
+    "createUpdaterArtifacts": false
+  }
+}

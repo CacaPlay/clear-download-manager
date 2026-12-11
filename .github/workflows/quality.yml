@@ -87,7 +87,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store feature check failed.' }
       - name: Build isolated Windows test installer
         shell: pwsh
-        run: ./scripts/build-windows-beta.ps1 -Bundle nsis -SkipTests -SkipRustGate
+        run: ./scripts/build-windows-beta.ps1 -Bundle nsis -TestInstaller -SkipTests -SkipRustGate
       - name: Upload Windows test installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
