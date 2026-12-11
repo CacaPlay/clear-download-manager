@@ -596,6 +596,26 @@ fn resolver_binary(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|_| components::media_tools_required_error())
 }
 
+fn media_search_tools(app: &AppHandle) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let state = app.state::<LocalState>();
+    if media_e2e_acceptance_enabled() {
+        if let Some(runtime) = state.media_runtime() {
+            let js_runtime = std::env::var_os("CDM_MEDIA_E2E_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .map(|root| root.join(if cfg!(windows) { "deno.exe" } else { "deno" }))
+                .filter(|path| path.is_file());
+            return Ok((runtime.yt_dlp, js_runtime));
+        }
+    }
+    state
+        .component_manager
+        .resolve_media_search_tools()
+        .map_err(|error| match error {
+            components::ComponentError::Missing(_) => components::media_tools_required_error(),
+            other => other.to_string(),
+        })
+}
+
 fn legacy_removed_provider_error() -> String {
     "Esta tarea usa una integración retirada; su registro histórico se conserva".into()
 }
@@ -720,7 +740,18 @@ fn mode_from_label(value: &str) -> (String, String) {
 }
 
 fn enable_available_js_runtime(command: &mut Command) {
-    if let Some(runtime) = available_deno_runtime().or_else(available_node_runtime) {
+    enable_js_runtime(
+        command,
+        available_deno_runtime().or_else(available_node_runtime),
+    );
+}
+
+pub(crate) fn enable_js_runtime_path(command: &mut Command, path: Option<&Path>) {
+    enable_js_runtime(command, path.map(|path| format!("deno:{}", path.display())));
+}
+
+fn enable_js_runtime(command: &mut Command, runtime: Option<String>) {
+    if let Some(runtime) = runtime {
         command.arg("--js-runtimes").arg(runtime);
     }
     // Current YouTube extractors may need the signed EJS challenge component.

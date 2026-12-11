@@ -212,29 +212,33 @@ async function drainUnifiedSuggestionRequest(request) {
   try {
     const reused = reusableUnifiedRemoteResults(query);
     const first = reused || await invokeSuggestionSearch(context, query.trim(), requestId, 10, 0);
-    let combined = Array.isArray(first) ? first : [];
-    let stale = requestId !== runtimeState.unifiedRequestId || query !== runtimeState.unifiedQuery;
+    const results = Array.isArray(first) ? first : [];
+    const stale = requestId !== runtimeState.unifiedRequestId || query !== runtimeState.unifiedQuery;
     if (!stale) {
-      runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(combined, query);
+      runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(results, query);
       firstDisplayed = true;
+      searchState.remoteQuery = query;
+      searchState.remoteResults = results;
+      searchState.remoteExpiresAt = Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS;
       const liveInput = document.querySelector('[data-dm-unified-input]');
       if (liveInput && liveInput.value === query) paintUnifiedSearch(context, liveInput);
     }
-    if (!reused && requestId === runtimeState.unifiedRequestId && query === runtimeState.unifiedQuery) {
-      let second = [];
+    if (!reused && !stale) {
+      let combined = results;
       try {
-        second = await invokeSuggestionSearch(context, query.trim(), requestId, 10, 10);
+        const second = await invokeSuggestionSearch(context, query.trim(), requestId, 10, 10);
+        if (Array.isArray(second)) combined = combined.concat(second);
       } catch (error) {
-        if (!/search_cancelled/i.test(String(error?.message || error || ''))) second = [];
+        if (/search_cancelled/i.test(String(error?.message || error || ''))) return;
       }
-      combined = combined.concat(Array.isArray(second) ? second : []);
-    }
-    stale = requestId !== runtimeState.unifiedRequestId || query !== runtimeState.unifiedQuery;
-    if (!stale) {
-      searchState.remoteQuery = query;
-      searchState.remoteResults = combined;
-      searchState.remoteExpiresAt = Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS;
-      runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(combined, query);
+      const stillCurrent = requestId === runtimeState.unifiedRequestId && query === runtimeState.unifiedQuery;
+      if (stillCurrent) {
+        searchState.remoteResults = combined;
+        searchState.remoteExpiresAt = Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS;
+        runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(combined, query);
+        const liveInput = document.querySelector('[data-dm-unified-input]');
+        if (liveInput && liveInput.value === query) paintUnifiedSearch(context, liveInput);
+      }
     }
   } catch (error) {
     const stale = requestId !== runtimeState.unifiedRequestId || query !== runtimeState.unifiedQuery;
