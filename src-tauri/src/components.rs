@@ -1768,7 +1768,10 @@ fn validate_archive_entries(
         let entry = archive
             .by_index(index)
             .map_err(|error| ComponentError::InvalidPackage(error.to_string()))?;
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .map_err(|error| ComponentError::InvalidPackage(error.to_string()))?
+            .into_owned();
         let enclosed = entry.enclosed_name().ok_or_else(|| {
             ComponentError::InvalidPackage("archive path escapes the package".into())
         })?;
@@ -1832,10 +1835,14 @@ fn extract_validated_files(
         let mut entry = archive
             .by_index(index)
             .map_err(|error| ComponentError::InvalidPackage(error.to_string()))?;
-        if entry.name() == MANIFEST_NAME {
+        let raw_name = entry
+            .name()
+            .map_err(|error| ComponentError::InvalidPackage(error.to_string()))?
+            .into_owned();
+        if raw_name == MANIFEST_NAME {
             continue;
         }
-        if !expected.contains(entry.name()) || entry.is_symlink() || entry.is_dir() {
+        if !expected.contains(raw_name.as_str()) || entry.is_symlink() || entry.is_dir() {
             return Err(ComponentError::InvalidPackage(
                 "archive entry is not in the component manifest".into(),
             ));
@@ -1843,7 +1850,7 @@ fn extract_validated_files(
         let file = manifest
             .files
             .iter()
-            .find(|file| file.name == entry.name())
+            .find(|file| file.name == raw_name)
             .ok_or_else(|| {
                 ComponentError::InvalidPackage("archive entry has no file record".into())
             })?;
