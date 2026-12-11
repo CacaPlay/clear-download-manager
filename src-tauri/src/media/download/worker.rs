@@ -17,7 +17,7 @@ use super::super::{
     recent_kind_from_path, refresh_media_info,
 };
 use super::super::{
-    build_media_download_command, cooperative_media_sleep, fail_media_job,
+    build_media_download_command, cooperative_media_sleep, fail_media_job, fail_queued_media_job,
     media_extraction_profiles, media_host_is, media_job_batch, media_partial_exists,
     media_playlist_seeds, persist_media_backoff, persist_media_intervention_required,
     sanitize_media_error_for_display, saved_media_session_for_db, should_retry_without_info_json,
@@ -39,6 +39,23 @@ use crate::progress::adapter::{
     shadow_mark_completed, shadow_mark_failed, shadow_mark_finalizing, shadow_mark_paused,
     shadow_mark_post_processing, shadow_mark_preparing, shadow_pause_playlist, shadow_remove,
 };
+
+fn resume_queued_media_job(connection: &mut Connection, id: i64) -> rusqlite::Result<bool> {
+    let transaction = connection.transaction()?;
+    let changed = transaction.execute(
+        "UPDATE jobs SET status='running',detail='Reanudando descarga multimedia…',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='queued'",
+        params![id],
+    )?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    transaction.execute(
+        "UPDATE playlist_items SET status='running' WHERE job_id=?1 AND status NOT IN ('completed','cancelled')",
+        params![id],
+    )?;
+    transaction.commit()?;
+    Ok(true)
+}
 
 pub(crate) fn run_media_worker_with_completion(
     db_path: PathBuf,
@@ -106,22 +123,14 @@ pub(crate) fn run_media_worker_with_completion_options(
                 shadow_remove(id);
                 return;
             }
-            let current_status = Connection::open(&db_path)
-                .ok()
-                .and_then(|connection| {
-                    connection
-                        .query_row("SELECT status FROM jobs WHERE id=?1", params![id], |row| {
-                            row.get::<_, String>(0)
-                        })
-                        .ok()
-                })
-                .unwrap_or_else(|| "failed".into());
-            if !matches!(
-                current_status.as_str(),
-                "paused" | "cancelled" | "completed"
-            ) {
-                shadow_mark_failed(id);
-                fail_media_job(&db_path, id, &error);
+            match fail_media_job(&db_path, id, &error) {
+                Ok(true) => shadow_mark_failed(id),
+                Ok(false) => {}
+                Err(database_error) => {
+                    eprintln!(
+                        "No se pudo guardar el error de la tarea multimedia {id}: {database_error}"
+                    );
+                }
             }
         }
         if let Some(batch_id) = batch_id {
@@ -283,26 +292,31 @@ pub(crate) fn resume_media_worker_when_idle(
                 .map(|guard| guard.contains_key(&id))
                 .unwrap_or(true);
             if !busy {
-                if let Ok(connection) = Connection::open(&db_path) {
-                    let _ = connection.execute(
-                        "UPDATE jobs SET status='running',detail='Reanudando descarga multimedia…',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status NOT IN ('completed','cancelled')",
-                        params![id],
-                    );
-                    let _ = connection.execute(
-                        "UPDATE playlist_items SET status='running' WHERE job_id=?1 AND status NOT IN ('completed','cancelled')",
-                        params![id],
-                    );
+                let resumed = (|| {
+                    let mut connection = Connection::open(&db_path)?;
+                    configure_connection(&connection)?;
+                    resume_queued_media_job(&mut connection, id)
+                })();
+                match resumed {
+                    Ok(true) => {
+                        run_media_worker(db_path, runtime, active, external_processes, id);
+                        return;
+                    }
+                    Ok(false) => return,
+                    Err(_) => thread::sleep(Duration::from_millis(50)),
                 }
-                run_media_worker(db_path, runtime, active, external_processes, id);
-                return;
             }
             thread::sleep(Duration::from_millis(50));
         }
-        fail_media_job(
+        if let Err(database_error) = fail_queued_media_job(
             &db_path,
             id,
             "No fue posible reanudar el proceso multimedia porque yt-dlp no terminó a tiempo",
-        );
+        ) {
+            eprintln!(
+                "No se pudo guardar el timeout de reanudación multimedia {id}: {database_error}"
+            );
+        }
     });
 }
 
@@ -1228,4 +1242,41 @@ pub(crate) fn run_media_worker_inner(
         params![file_name, output_path, recent_kind_from_path(&final_path)],
     ).map_err(|error| error.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod resume_handoff_tests {
+    use super::resume_queued_media_job;
+
+    #[test]
+    fn media_resume_only_claims_a_queued_job() {
+        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE jobs(id INTEGER PRIMARY KEY,status TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE playlist_items(job_id INTEGER NOT NULL,status TEXT NOT NULL);
+                 INSERT INTO jobs(id,status) VALUES(1,'queued'),(2,'paused');
+                 INSERT INTO playlist_items(job_id,status) VALUES(1,'queued'),(2,'paused');",
+            )
+            .unwrap();
+
+        assert!(resume_queued_media_job(&mut connection, 1).unwrap());
+        assert!(!resume_queued_media_job(&mut connection, 2).unwrap());
+        let states = connection
+            .prepare(
+                "SELECT j.status,pi.status FROM jobs j JOIN playlist_items pi ON pi.job_id=j.id ORDER BY j.id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            states,
+            [
+                ("running".into(), "running".into()),
+                ("paused".into(), "paused".into())
+            ]
+        );
+    }
 }

@@ -511,18 +511,22 @@ pub(crate) fn flush_persistence(force: bool) -> Result<usize, String> {
             .unchecked_transaction()
             .map_err(|error| error.to_string())?;
         for record in &records {
+            let job_id = i64::try_from(record.job_id)
+                .map_err(|_| "progress job ID exceeds SQLite integer range".to_string())?;
             let json = serde_json::to_string(record).map_err(|error| error.to_string())?;
             transaction.execute(
                 "INSERT INTO progress_v2_jobs(job_id,schema_version,attempt,phase,stage,downloaded_bytes,transfer_total,total_kind,progress_kind,final_size,updated_at_ms,resume_reused_bytes,session_transferred_bytes,snapshot_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(job_id) DO UPDATE SET schema_version=excluded.schema_version,attempt=excluded.attempt,phase=excluded.phase,stage=excluded.stage,downloaded_bytes=excluded.downloaded_bytes,transfer_total=excluded.transfer_total,total_kind=excluded.total_kind,progress_kind=excluded.progress_kind,final_size=excluded.final_size,updated_at_ms=excluded.updated_at_ms,resume_reused_bytes=excluded.resume_reused_bytes,session_transferred_bytes=excluded.session_transferred_bytes,snapshot_json=excluded.snapshot_json",
-                rusqlite::params![record.job_id, record.schema_version, record.attempt, serde_json::to_string(&record.phase).unwrap_or_default(), record.stage.as_ref().map(|stage| serde_json::to_string(stage).unwrap_or_default()), record.downloaded_bytes as i64, record.transfer_total.map(|value| value as i64), serde_json::to_string(&record.total_kind).unwrap_or_default(), serde_json::to_string(&record.progress_kind).unwrap_or_default(), record.final_size.map(|value| value as i64), record.updated_at_ms as i64, record.resume_reused_bytes as i64, record.session_transferred_bytes as i64, json],
+                rusqlite::params![job_id, record.schema_version, record.attempt, serde_json::to_string(&record.phase).unwrap_or_default(), record.stage.as_ref().map(|stage| serde_json::to_string(stage).unwrap_or_default()), record.downloaded_bytes as i64, record.transfer_total.map(|value| value as i64), serde_json::to_string(&record.total_kind).unwrap_or_default(), serde_json::to_string(&record.progress_kind).unwrap_or_default(), record.final_size.map(|value| value as i64), record.updated_at_ms as i64, record.resume_reused_bytes as i64, record.session_transferred_bytes as i64, json],
             ).map_err(|error| error.to_string())?;
         }
         for snapshot in &batches {
+            let batch_id = i64::try_from(snapshot.job_id)
+                .map_err(|_| "progress batch ID exceeds SQLite integer range".to_string())?;
             let json = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
             transaction
                 .execute(
                     "INSERT INTO progress_v2_batches(batch_id,schema_version,updated_at_ms,snapshot_json) VALUES(?1,?2,?3,?4) ON CONFLICT(batch_id) DO UPDATE SET schema_version=excluded.schema_version,updated_at_ms=excluded.updated_at_ms,snapshot_json=excluded.snapshot_json",
-                    rusqlite::params![snapshot.job_id as i64, PERSIST_SCHEMA_VERSION, now_ms() as i64, json],
+                    rusqlite::params![batch_id, PERSIST_SCHEMA_VERSION, now_ms() as i64, json],
                 )
                 .map_err(|error| error.to_string())?;
         }

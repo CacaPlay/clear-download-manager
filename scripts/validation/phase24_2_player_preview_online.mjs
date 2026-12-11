@@ -21,6 +21,7 @@ const appCss = readFrontendSource('.css');
 const playerHtml = read('app-ui/player/index.html');
 const playerJs = read('app-ui/player/player.js');
 const playerCss = read('app-ui/player/player.css');
+const appMain = read('app-ui/main.js');
 const extensionBridge = read('src-tauri/src/extension_bridge.rs');
 const csp = String(config.app?.security?.csp?.['media-src'] || '');
 
@@ -45,9 +46,10 @@ const checks = [
   ['Native Messaging conserva el ID y no expone rutas del proveedor retirado', !rust.includes('resolve_spotify_source') && extensionBridge.includes('aonppfnabjnicjjeoofkfjofolfibggp')]
 ];
 
-checks[0] = ['Preview online prioriza flujo nativo y deja YouTube externo solo mediante acción explícita', rust.includes('async fn open_online_media_player') && !rust.includes('serializer.append_pair("official", "1")') && rust.includes('window.location.replace') && /player\.js\?v=0\.30\.1-phase5-session/.test(playerHtml) && playerJs.includes('openOfficialOnlineEmbed') && playerJs.includes('fallbackFromYoutube') && playerJs.includes('showYoutubeManualFallback') && playerJs.includes("open_external_url") && !playerJs.includes('youtube-nocookie.com/embed') && !playerJs.includes('openOfficialYoutubePreview') && playerCss.includes('.player-shell[data-player-source="preview"] .player-controls') && playerCss.includes('.player-shell[data-player-source="preview"] .player-youtube{pointer-events:auto}')];
+checks[0] = ['Preview online prioriza flujo nativo y deja YouTube externo solo mediante acción explícita', rust.includes('async fn open_online_media_player') && !rust.includes('serializer.append_pair("official", "1")') && rust.includes('window.location.replace') && /player\.js\?v=/.test(playerHtml) && playerJs.includes('openOfficialOnlineEmbed') && playerJs.includes('fallbackFromYoutube') && playerJs.includes('showYoutubeManualFallback') && playerJs.includes("open_external_url") && !playerJs.includes('youtube-nocookie.com/embed') && !playerJs.includes('openOfficialYoutubePreview') && playerCss.includes('.player-shell[data-player-source="preview"] .player-controls') && playerCss.includes('.player-shell[data-player-source="preview"] .player-youtube{pointer-events:auto}')];
 checks[1] = ['Las fuentes no YouTube conservan un flujo combinado reproducible', (rust.includes('best[ext=mp4][protocol^=http][vcodec!=none][vcodec!=none]') || rust.includes('best[ext=mp4][protocol^=http][vcodec!=none][acodec!=none]')) && rust.includes('requested_formats') && rust.includes('player_preview_requested_entries')];
 checks[checks.length - 1] = ['Native Messaging conserva el ID y el SQLite legacy permanece compatible', !rust.includes('spotify_access_token') && rust.includes("ALTER TABLE playlist_items ADD COLUMN spotify_url TEXT NOT NULL DEFAULT ''") && extensionBridge.includes('aonppfnabjnicjjeoofkfjofolfibggp')];
+checks.push(['YouTube usa iframe y no ejecuta la API remota dentro del WebView privilegiado', !appMain.includes('openEmbeddedYoutubePreview') && !appMain.includes('loadYoutubeIframeApi') && !playerJs.includes('loadYoutubeIframeApi') && !String(config.app?.security?.csp?.['script-src'] || '').includes('youtube.com') && String(config.app?.security?.csp?.['frame-src'] || '').includes('youtube-nocookie.com') && playerJs.includes('youtubeFrame.src = embedUrl')]);
 const failures = checks.filter(([, ok]) => !ok).map(([label]) => label);
 const report = { phase: '0.24.2-player-preview-online', checks: checks.length, passed: failures.length === 0, failures, generatedAt: new Date().toISOString() };
 fs.mkdirSync('docs/tests', { recursive: true });

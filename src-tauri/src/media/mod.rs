@@ -151,64 +151,83 @@ fn playlist_item_phase(status: &str) -> JobPhase {
     }
 }
 
-pub(crate) fn fail_media_job(db_path: &Path, id: i64, message: &str) {
-    if let Ok(connection) = Connection::open(db_path) {
-        let display_message = sanitize_media_error_for_display(message);
-        let lower = display_message.to_ascii_lowercase();
-        let (display_detail, resolution_state) = if matches!(
-            classify_media_process_error(&display_message),
-            MediaFailureClass::Captcha
-        ) {
-            (
-                "Intervención Requerida · completa la verificación de la plataforma y vuelve a intentar".to_string(),
-                "intervention_required",
-            )
-        } else if lower.contains("geo")
-            || lower.contains("country")
-            || lower.contains("region")
-            || lower.contains("ubicación")
-        {
-            (
-                "Bloqueo Regional · la plataforma limita este contenido en tu región".to_string(),
-                "region_restricted",
-            )
-        } else if matches!(
-            classify_media_process_error(&display_message),
-            MediaFailureClass::Forbidden
-        ) {
-            (
-                "Sesión Requerida · el origen rechazó la solicitud o requiere autorización"
-                    .to_string(),
-                "session_required",
-            )
-        } else if matches!(
-            classify_media_process_error(&display_message),
-            MediaFailureClass::TooManyRequests
-        ) {
-            (
-                "Límite Temporal · el servidor recibió demasiadas solicitudes".to_string(),
-                "rate_limited",
-            )
-        } else {
-            (display_message, "failed")
-        };
-        let _ = connection.execute(
-            "UPDATE jobs SET status='failed', detail=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2",
-            params![&display_detail, id],
-        );
-        let _ = connection.execute(
-            "UPDATE media_jobs SET error=?1, updated_at=CURRENT_TIMESTAMP WHERE job_id=?2",
-            params![&display_detail, id],
-        );
-        let _ = connection.execute(
-            "UPDATE media_jobs SET resolution_state=?1 WHERE job_id=?2",
-            params![resolution_state, id],
-        );
-        let _ = connection.execute(
-            "UPDATE playlist_items SET status='failed',resolution_state=?1,last_error=?2 WHERE job_id=?3",
-            params![resolution_state, &display_detail, id],
-        );
+pub(crate) fn fail_media_job(db_path: &Path, id: i64, message: &str) -> rusqlite::Result<bool> {
+    persist_media_job_failure(db_path, id, message, "running")
+}
+
+pub(crate) fn fail_queued_media_job(
+    db_path: &Path,
+    id: i64,
+    message: &str,
+) -> rusqlite::Result<bool> {
+    persist_media_job_failure(db_path, id, message, "queued")
+}
+
+fn persist_media_job_failure(
+    db_path: &Path,
+    id: i64,
+    message: &str,
+    expected_status: &str,
+) -> rusqlite::Result<bool> {
+    let display_message = sanitize_media_error_for_display(message);
+    let lower = display_message.to_ascii_lowercase();
+    let (display_detail, resolution_state) = if matches!(
+        classify_media_process_error(&display_message),
+        MediaFailureClass::Captcha
+    ) {
+        (
+            "Intervención Requerida · completa la verificación de la plataforma y vuelve a intentar".to_string(),
+            "intervention_required",
+        )
+    } else if lower.contains("geo")
+        || lower.contains("country")
+        || lower.contains("region")
+        || lower.contains("ubicación")
+    {
+        (
+            "Bloqueo Regional · la plataforma limita este contenido en tu región".to_string(),
+            "region_restricted",
+        )
+    } else if matches!(
+        classify_media_process_error(&display_message),
+        MediaFailureClass::Forbidden
+    ) {
+        (
+            "Sesión Requerida · el origen rechazó la solicitud o requiere autorización".to_string(),
+            "session_required",
+        )
+    } else if matches!(
+        classify_media_process_error(&display_message),
+        MediaFailureClass::TooManyRequests
+    ) {
+        (
+            "Límite Temporal · el servidor recibió demasiadas solicitudes".to_string(),
+            "rate_limited",
+        )
+    } else {
+        (display_message, "failed")
+    };
+
+    let mut connection = Connection::open(db_path)?;
+    configure_connection(&connection)?;
+    let transaction = connection.transaction()?;
+    let changed = transaction.execute(
+        "UPDATE jobs SET status='failed', detail=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2 AND status=?3",
+        params![&display_detail, id, expected_status],
+    )?;
+    if changed == 0 {
+        return Ok(false);
     }
+    transaction.execute(
+        "UPDATE media_jobs SET error=?1,resolution_state=?2,updated_at=CURRENT_TIMESTAMP WHERE job_id=?3",
+        params![&display_detail, resolution_state, id],
+    )?;
+    transaction.execute(
+        "UPDATE playlist_items SET status='failed',resolution_state=?1,last_error=?2 WHERE job_id=?3",
+        params![resolution_state, &display_detail, id],
+    )?;
+    transaction.commit()?;
+    Ok(true)
 }
 
 pub(crate) fn json_number_as_u64(value: Option<&Value>) -> Option<u64> {
@@ -661,11 +680,7 @@ fn sanitize_media_error_message(raw: &str) -> String {
 }
 
 pub(crate) fn sanitize_media_error_for_display(raw: &str) -> String {
-    let sanitized = sanitize_media_error_message(raw);
-    if sanitized != raw {
-        eprintln!("CDM raw yt-dlp error: {}", raw.trim());
-    }
-    sanitized
+    sanitize_media_error_message(raw)
 }
 
 fn media_info_json_missing_error(message: &str) -> bool {
@@ -1423,6 +1438,11 @@ mod online_embed_tests {
         );
         let provider_error = "HTTP Error 403: Forbidden";
         assert_eq!(sanitize_media_error_message(provider_error), provider_error);
+
+        let traceback_with_private_url = "Traceback (most recent call last):\n  File \"extractor.py\", line 20, in run\n    source = 'https://example.com/video?token=private-value'\nRuntimeError: boom";
+        let displayed = sanitize_media_error_for_display(traceback_with_private_url);
+        assert_eq!(displayed, SANITIZED_EXTRACTOR_ERROR);
+        assert!(!displayed.contains("private-value"));
     }
 
     #[test]
@@ -1531,5 +1551,110 @@ mod online_embed_tests {
             media_format_selector(&pinterest, selected, "video_mp4", ""),
             selected
         );
+    }
+}
+
+#[cfg(test)]
+mod failure_state_tests {
+    use super::*;
+
+    fn failure_database(status: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let directory = tempfile::tempdir().expect("temporary database directory");
+        let path = directory.path().join("failure-state.sqlite3");
+        let connection = Connection::open(&path).expect("open temporary database");
+        connection
+            .execute_batch(
+                "CREATE TABLE jobs(id INTEGER PRIMARY KEY,status TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE media_jobs(job_id INTEGER PRIMARY KEY,error TEXT,resolution_state TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE playlist_items(job_id INTEGER PRIMARY KEY,status TEXT NOT NULL,resolution_state TEXT NOT NULL,last_error TEXT);
+                 INSERT INTO jobs(id,status) VALUES(1,'running');
+                 INSERT INTO media_jobs(job_id,resolution_state) VALUES(1,'verifying');
+                 INSERT INTO playlist_items(job_id,status,resolution_state) VALUES(1,'running','verifying');",
+            )
+            .expect("create test schema");
+        connection
+            .execute("UPDATE jobs SET status=?1 WHERE id=1", params![status])
+            .expect("set initial job state");
+        connection
+            .execute(
+                "UPDATE playlist_items SET status=?1 WHERE job_id=1",
+                params![status],
+            )
+            .expect("set initial playlist state");
+        (directory, path)
+    }
+
+    #[test]
+    fn stale_worker_failure_cannot_overwrite_handoff_or_terminal_states() {
+        for status in ["queued", "paused", "cancelled", "completed"] {
+            let (_directory, path) = failure_database(status);
+            assert!(!fail_media_job(&path, 1, "stale worker error").unwrap());
+            let connection = Connection::open(path).expect("reopen test database");
+            let row = connection
+                .query_row(
+                    "SELECT j.status,mj.error,mj.resolution_state,pi.status,pi.last_error FROM jobs j JOIN media_jobs mj ON mj.job_id=j.id JOIN playlist_items pi ON pi.job_id=j.id WHERE j.id=1",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                        ))
+                    },
+                )
+                .expect("read preserved job state");
+            assert_eq!(
+                row,
+                (status.into(), None, "verifying".into(), status.into(), None)
+            );
+        }
+    }
+
+    #[test]
+    fn active_worker_failure_updates_job_and_children_together() {
+        let (_directory, path) = failure_database("running");
+        assert!(fail_media_job(&path, 1, "media processing failed").unwrap());
+        let connection = Connection::open(path).expect("reopen test database");
+        let row = connection
+            .query_row(
+                "SELECT j.status,mj.error,mj.resolution_state,pi.status,pi.last_error FROM jobs j JOIN media_jobs mj ON mj.job_id=j.id JOIN playlist_items pi ON pi.job_id=j.id WHERE j.id=1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .expect("read failed job state");
+        assert_eq!(row.0, "failed");
+        assert_eq!(row.1.as_deref(), Some("media processing failed"));
+        assert_eq!(row.2, "failed");
+        assert_eq!(row.3, "failed");
+        assert_eq!(row.4.as_deref(), Some("media processing failed"));
+    }
+
+    #[test]
+    fn resume_timeout_fails_only_a_job_still_in_the_queue() {
+        let (_queued_directory, queued_path) = failure_database("queued");
+        assert!(fail_queued_media_job(&queued_path, 1, "resume timed out").unwrap());
+        let queued_connection = Connection::open(queued_path).expect("reopen queued database");
+        let queued_status: String = queued_connection
+            .query_row("SELECT status FROM jobs WHERE id=1", [], |row| row.get(0))
+            .expect("read queued job state");
+        assert_eq!(queued_status, "failed");
+
+        let (_paused_directory, paused_path) = failure_database("paused");
+        assert!(!fail_queued_media_job(&paused_path, 1, "resume timed out").unwrap());
+        let paused_connection = Connection::open(paused_path).expect("reopen paused database");
+        let paused_status: String = paused_connection
+            .query_row("SELECT status FROM jobs WHERE id=1", [], |row| row.get(0))
+            .expect("read paused job state");
+        assert_eq!(paused_status, "paused");
     }
 }

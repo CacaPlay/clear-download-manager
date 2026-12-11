@@ -50,6 +50,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'release artifact tests failed.' }
           npm run test:yt-dlp-source-fetch
           if ($LASTEXITCODE -ne 0) { throw 'yt-dlp source fetch tests failed.' }
+          npm run test:media-download-regressions
+          if ($LASTEXITCODE -ne 0) { throw 'media download regression tests failed.' }
           npm run check:quality
           if ($LASTEXITCODE -ne 0) { throw 'check:quality failed.' }
           npm run build:web
@@ -64,6 +66,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'prepare:windows-binaries failed.' }
           npm run verify:binaries
           if ($LASTEXITCODE -ne 0) { throw 'verify:binaries failed.' }
+          $env:CDM_MEDIA_E2E_PAUSE_RESUME = '1'
+          $env:CDM_MEDIA_E2E_FORMAT = 'MP3 320 kbps'
+          npm run check:media-e2e
+          if ($LASTEXITCODE -ne 0) { throw 'MP3 media E2E failed.' }
+          Remove-Item Env:CDM_MEDIA_E2E_PAUSE_RESUME -ErrorAction SilentlyContinue
+          $env:CDM_MEDIA_E2E_FORMAT = 'Mejor video'
+          npm run check:media-e2e
+          if ($LASTEXITCODE -ne 0) { throw 'MP4 media E2E failed.' }
+          Remove-Item Env:CDM_MEDIA_E2E_FORMAT -ErrorAction SilentlyContinue
           cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
           if ($LASTEXITCODE -ne 0) { throw 'cargo fmt failed.' }
           cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets
@@ -72,3 +83,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed.' }
           cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed.' }
+          cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --no-default-features --features microsoft-store
+          if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store feature check failed.' }
+      - name: Build isolated Windows test installer
+        shell: pwsh
+        run: ./scripts/build-windows-beta.ps1 -Bundle nsis -TestInstaller -SkipTests -SkipRustGate -SkipMediaRuntime
+      - name: Upload Windows test installer
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: clear-download-manager-windows-test-${{ github.sha }}
+          path: |
+            output/windows-beta/Clear_Download_Manager_*_x64-setup.exe
+            output/windows-beta/Clear_Download_Manager_*_x64-setup.exe.sha256
+            output/windows-beta/build-report.json
+            output/windows-beta/INSTALL_THIS_BUILD.txt
+          if-no-files-found: error
+          retention-days: 14

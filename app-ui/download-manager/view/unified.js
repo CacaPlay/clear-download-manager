@@ -87,14 +87,14 @@ export function unifiedSuggestionPanelMarkup(context, queryValue = context.unifi
   if (!showSuggestions) return '';
   const activeIndex = Math.max(-1, Math.min(suggestions.length - 1, Number(context.unifiedActiveIndex ?? -1)));
   return `<div class="dm-unified-suggestions" id="dm-unified-suggestion-list" role="listbox" aria-label="Sugerencias de búsqueda">
-    <header><span>RESULTADOS DE VÍDEO</span>${context.unifiedSuggestionBusy ? '<span class="dm-suggestion-refresh"><i></i> Cargando más resultados</span>' : '<small>Listos</small>'}</header>
+    <header><span>RESULTADOS DE VÍDEO</span>${context.unifiedSuggestionBusy ? '<span class="dm-suggestion-refresh"><i></i> Buscando vídeos…</span>' : '<small>Listos</small>'}</header>
     ${terminalProgress ? `<div class="dm-unified-component-state">${renderOptionalComponentProgress(componentProgress)}<button type="button" data-dm-unified-retry-component>Reintentar búsqueda</button></div>` : ''}
     ${completedProgress ? `<div class="dm-unified-component-state">${renderOptionalComponentProgress(componentProgress)}</div>` : ''}
     ${context.unifiedComponentError && !terminalProgress ? `<div class="dm-unified-component-state"><p>${escapeHtml(context.unifiedComponentError)}</p><button type="button" data-dm-unified-retry-component>Reintentar búsqueda</button></div>` : ''}
     ${context.unifiedComponentPrompt ? `<div class="dm-unified-component-state">${renderInlineOptionalComponentPrompt(context.unifiedComponentPrompt, { accepted: context.unifiedComponentPromptAccepted })}</div>` : ''}
     ${context.unifiedSuggestionBusy && componentProgress && !terminalProgress ? `<div class="dm-unified-component-state">${renderOptionalComponentProgress(componentProgress)}</div>` : ''}
-    ${context.unifiedSuggestionBusy && !componentProgress ? `<div class="dm-suggestion-skeletons" aria-label="Cargando resultados">${[0,1,2].map(() => '<i><b></b><span><em></em><em></em></span></i>').join('')}</div>` : ''}
-    ${!context.unifiedComponentPrompt && !terminalProgress && !completedProgress && !context.unifiedComponentError && !context.unifiedSuggestionBusy && suggestions.length ? suggestions.slice(0, 20).map((item, index) => `<button type="button" id="dm-suggestion-${index}" role="option" aria-selected="${index === activeIndex}" class="${index === activeIndex ? 'is-active' : ''}" data-dm-suggestion-index="${index}">
+    ${context.unifiedSuggestionBusy && !componentProgress && !suggestions.length ? `<div class="dm-suggestion-skeletons" aria-label="Cargando resultados">${[0,1,2].map(() => '<i><b></b><span><em></em><em></em></span></i>').join('')}</div>` : ''}
+    ${!context.unifiedComponentPrompt && !terminalProgress && !completedProgress && !context.unifiedComponentError && suggestions.length ? suggestions.slice(0, 20).map((item, index) => `<button type="button" id="dm-suggestion-${index}" role="option" aria-selected="${index === activeIndex}" class="${index === activeIndex ? 'is-active' : ''}" data-dm-suggestion-index="${index}">
       <span class="dm-suggestion-visual">${searchThumbnailMarkup(item, index)}${item.sourceUrl ? `<span class="dm-suggestion-play" data-dm-preview-suggestion="${escapeHtml(item.sourceUrl)}" role="button" tabindex="0" aria-label="Reproducir ${escapeHtml(item.title)}" title="Reproducir">${dmIcon('play', 20)}</span>` : ''}${item.duration ? `<small>${escapeHtml(item.duration)}</small>` : ''}</span>
       <span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.subtitle || (item.sourceUrl ? 'Vídeo encontrado' : 'Sugerencia de YouTube'))}</small></span>
       ${dmIcon('chevron', 18)}
@@ -288,7 +288,8 @@ function stableRowContentSignature(job) {
     job.destination,
     job.priority,
     job.playlistBatchId,
-    job.playlistTotal
+    job.playlistTotal,
+    job.detail
   ].join('\u001f');
   let hash = 2166136261;
   for (let index = 0; index < value.length; index += 1) {
@@ -305,6 +306,7 @@ function liveRowSignature(job, visibleDetail, statusText, size, sizeDetail) {
     visibleDetail,
     statusText,
     Number(job.progress || 0).toFixed(3),
+    Number(job.processingProgress ?? 0).toFixed(3),
     Number(job.downloadedBytes || 0),
     Number(job.totalBytes || 0),
     job.totalBytesEstimated ? 1 : 0,
@@ -319,6 +321,7 @@ function liveRowSignature(job, visibleDetail, statusText, size, sizeDetail) {
     job.priority,
     size,
     sizeDetail,
+    job.detail,
     Number(job.completedAtMs || 0)
   ].join('\u001f');
 }
@@ -356,11 +359,13 @@ export function downloadRowState(job, locale = 'es', now = new Date()) {
   const transferPrimary = completed && displayedTotal
       ? formatBytes(displayedTotal)
       : processing
-        ? 'Procesando…'
+        ? Number(job.downloadedBytes) > 0
+          ? `${formatBytes(job.downloadedBytes)}${displayedTotal ? ' /' : ''}`
+          : 'Procesando…'
       : displayedTotal
         ? `${formatBytes(job.downloadedBytes)} /`
         : formatBytes(job.downloadedBytes);
-  const transferSecondary = !processing && !completed && displayedTotal ? totalLabel : '';
+  const transferSecondary = !completed && displayedTotal ? totalLabel : '';
   const completedDate = completed
     ? completionDateParts(job.completedAtMs || (job.updatedAt ? Date.parse(job.updatedAt) : 0), locale, now)
     : null;
@@ -431,6 +436,7 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
   const taskActionMarkup = /\bdata-dm-(?:job|playlist)-action=|\bdata-dm-reveal-path=|\bdata-dm-open-download-directory\b/.test(taskAction)
     ? `<div class="dm-item-actions">${taskAction}</div>` : '';
   const displayTitle = truncateDownloadTitle(job.title);
+  const errorDetail = job.status === 'failed' ? String(job.detail || '').trim() : '';
   return `<article class="dm-download-item ${isSingleSelected ? 'is-selected' : ''} ${isVisualSelected ? 'is-visually-selected' : ''} ${selectionMode ? 'has-selection' : ''} ${batchSelected ? 'is-batch-selected' : ''} is-${escapeHtml(job.status)} kind-${escapeHtml(job.kind)}" data-dm-select-job="${job.id}" data-dm-state="${escapeHtml(job.status)}" data-dm-visual-state="${escapeHtml(visualState)}" data-dm-stage="${escapeHtml(job.stage || '')}" data-dm-processing="${processing ? 'true' : 'false'}" data-dm-row-structure="${structureSignature}" data-dm-row-content="${contentSignature}" data-dm-row-live="${escapeHtml(liveSignature)}" data-dm-drag-path="${job.status === 'completed' && job.destination ? escapeHtml(job.destination) : ''}" draggable="${job.status === 'completed' && job.destination ? 'true' : 'false'}" aria-selected="${isVisualSelected ? 'true' : 'false'}" tabindex="0">
     <span class="dm-item-index" aria-hidden="true">${index + 1}</span>
     ${selectionMode ? `<label class="dm-row-select" title="Seleccionar esta descarga"><input type="checkbox" data-dm-select-checkbox="${job.id}" ${batchSelected ? 'checked' : ''} aria-label="Seleccionar ${escapeHtml(job.title)}"><i></i></label>` : ''}
@@ -438,6 +444,7 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
     <div class="dm-item-body">
       <div class="dm-item-name">
         <strong title="${escapeHtml(job.title)}">${escapeHtml(displayTitle)}</strong>
+        ${errorDetail ? `<small class="dm-item-error-detail" title="${escapeHtml(errorDetail)}">${escapeHtml(errorDetail)}</small>` : ''}
         <div class="dm-item-subline">
           <span class="dm-item-type">${rowTypeIcon(job, type)}<span>${escapeHtml(rowTypeLabel(job, type))}</span></span>
           <div class="dm-item-status status-lane" title="${escapeHtml(statusText)}" aria-label="${escapeHtml(statusText)}"><i class="status-lane-icon-slot"></i><span class="status-lane-text-stage"><span class="status-lane-current">${escapeHtml(statusText)}</span></span></div>
@@ -448,9 +455,9 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
       </div>
       <div class="dm-item-meta"><span>${escapeHtml(job.category)}</span><small>${dmIcon('globe', 14)} ${escapeHtml(job.origin)}</small></div>
     </div>
-    <div class="dm-item-progress${processing ? ' is-processing' : ''}" data-dm-analyzing="${processing ? 'true' : 'false'}">${processing ? `<div class="dm-progress-wrap dm-progress-processing-wrap"><div class="dm-progress dm-progress-processing is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="${escapeHtml(statusText)}"><i aria-hidden="true"></i></div></div>` : progressMarkup(job)}</div>
+    <div class="dm-item-progress${processing ? ' is-processing' : ''}" data-dm-analyzing="${processing ? 'true' : 'false'}">${processing && job.processingProgress === null ? `<div class="dm-progress-wrap dm-progress-processing-wrap"><div class="dm-progress dm-progress-processing is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="${escapeHtml(statusText)}"><i aria-hidden="true"></i></div></div>` : progressMarkup(job)}</div>
     <strong class="dm-item-percentage">${escapeHtml(progressValueLabel(job))}</strong>
-     <div class="dm-item-transfer ${processing ? 'is-processing' : ''}" aria-label="${escapeHtml([transferPrimary, transferSecondary].filter(Boolean).join(' · '))}">${processing ? '' : `<strong>${escapeHtml(transferPrimary)}</strong>${transferSecondary ? `<small>${escapeHtml(transferSecondary)}</small>` : ''}`}</div>
+     <div class="dm-item-transfer ${processing ? 'is-processing' : ''}" aria-label="${escapeHtml([transferPrimary, transferSecondary].filter(Boolean).join(' · '))}"><strong>${escapeHtml(transferPrimary)}</strong>${transferSecondary ? `<small>${escapeHtml(transferSecondary)}</small>` : ''}</div>
     ${taskActionMarkup}
   </article>${alternativesMarkup(job, recovery)}`;
 }

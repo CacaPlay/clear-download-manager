@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde_json::Value;
 
 use super::progress::{ensure_media_job_running, set_media_processing_stage};
@@ -60,9 +60,23 @@ pub(crate) fn run_ffmpeg_live(
     )
 }
 
+fn ffmpeg_validation_progress(line: &str, duration_seconds: f64) -> Option<f64> {
+    let value = line
+        .strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))?
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    if !value.is_finite() || value < 0.0 || duration_seconds <= 0.0 {
+        return None;
+    }
+    Some((value / 1_000_000.0 / duration_seconds * 100.0).clamp(0.0, 99.9))
+}
+
 pub(crate) fn validate_media_packets(
     runtime: &MediaRuntimePaths,
     path: &Path,
+    duration_seconds: f64,
     connection: &Connection,
     external_processes: &ExternalProcessRegistry,
     id: i64,
@@ -75,17 +89,68 @@ pub(crate) fn validate_media_packets(
     });
     let mut command = background_command(ffmpeg);
     command
-        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "-i",
+        ])
         .arg(path)
         .args([
             "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "null", "-",
         ]);
-    run_ffmpeg_validation(
+    set_media_processing_stage(
+        connection,
+        id,
+        "verifying",
+        "Verificando la estructura completa del archivo…",
+    );
+    connection
+        .execute(
+            "UPDATE jobs SET progress=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
+            params![id],
+        )
+        .map_err(|error| error.to_string())?;
+    shadow_begin_ffmpeg(
+        id,
+        crate::progress::model::ProcessingStage::Verifying,
+        Some(duration_seconds),
+    );
+    let output = supervised_command_output_with_progress(
         &mut command,
         external_processes,
         id,
-        "la estructura completa del archivo",
-    )
+        ExternalProcessKind::Ffmpeg,
+        "la comprobación de la estructura completa del archivo con FFmpeg",
+        |line| {
+            shadow_observe_ffmpeg_line(id, line);
+            if let Some(progress) = ffmpeg_validation_progress(line, duration_seconds) {
+                let _ = connection.execute(
+                    "UPDATE jobs SET progress=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2 AND status='running'",
+                    params![progress, id],
+                );
+            }
+        },
+    )?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .chars()
+            .take(600)
+            .collect::<String>();
+        Err(if detail.is_empty() {
+            "FFmpeg detectó daños al comprobar la estructura completa del archivo".into()
+        } else {
+            format!(
+                "FFmpeg detectó daños al comprobar la estructura completa del archivo: {detail}"
+            )
+        })
+    }
 }
 
 pub(crate) fn duration_needs_normalization(
@@ -519,7 +584,13 @@ pub(crate) fn validate_downloaded_media(
         }
     }
     ensure_media_job_running(connection, id)?;
-    validate_media_packets(runtime, path, connection, external_processes, id)?;
+    validate_media_packets(runtime, path, duration, connection, external_processes, id)?;
+    set_media_processing_stage(
+        connection,
+        id,
+        "validating",
+        "Comprobando muestras reproducibles…",
+    );
     validate_decodable_samples(
         runtime,
         path,
@@ -530,4 +601,22 @@ pub(crate) fn validate_downloaded_media(
         id,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod validation_progress_tests {
+    use super::ffmpeg_validation_progress;
+
+    #[test]
+    fn ffmpeg_timeline_is_mapped_to_bounded_validation_percent() {
+        assert_eq!(
+            ffmpeg_validation_progress("out_time_us=5000000", 10.0),
+            Some(50.0)
+        );
+        assert_eq!(
+            ffmpeg_validation_progress("out_time_ms=12000000", 10.0),
+            Some(99.9)
+        );
+        assert_eq!(ffmpeg_validation_progress("out_time_us=N/A", 10.0), None);
+    }
 }

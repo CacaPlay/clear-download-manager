@@ -116,21 +116,35 @@ export function fileGlyph(job, large = false) {
 }
 
 export function progressValueLabel(job) {
-  const indeterminate = Boolean(job.indeterminate) && job.status === 'running';
-  const estimated = Boolean(job.totalBytesEstimated || job.progressEstimated) && !indeterminate;
-  const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+  const processingProgress = job.status === 'running'
+    && job.processingProgress !== null
+    && job.processingProgress !== undefined
+    && Number.isFinite(Number(job.processingProgress))
+    ? Number(job.processingProgress)
+    : null;
+  const indeterminate = Boolean(job.indeterminate) && job.status === 'running' && processingProgress === null;
+  const estimated = Boolean(job.totalBytesEstimated || job.progressEstimated || processingProgress !== null) && !indeterminate;
+  const progress = processingProgress ?? Math.max(0, Math.min(100, Number(job.progress) || 0));
   return indeterminate ? '—' : `${estimated ? '~' : ''}${Math.round(progress)}%`;
 }
 
 export function progressMarkup(job, showValue = true) {
-  const indeterminate = Boolean(job.indeterminate) && job.status === 'running';
-  const estimated = Boolean(job.totalBytesEstimated || job.progressEstimated) && !indeterminate;
-  const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+  const processingProgress = job.status === 'running'
+    && job.processingProgress !== null
+    && job.processingProgress !== undefined
+    && Number.isFinite(Number(job.processingProgress))
+    ? Number(job.processingProgress)
+    : null;
+  const indeterminate = Boolean(job.indeterminate) && job.status === 'running' && processingProgress === null;
+  const estimated = Boolean(job.totalBytesEstimated || job.progressEstimated || processingProgress !== null) && !indeterminate;
+  const progress = processingProgress ?? Math.max(0, Math.min(100, Number(job.progress) || 0));
   const ariaValue = indeterminate ? '' : ` aria-valuenow="${Math.round(progress)}"`;
   const value = progressValueLabel(job);
   const ariaLabel = indeterminate
     ? 'Progreso indeterminado'
-    : `${estimated ? 'Progreso estimado' : 'Progreso'} ${Math.round(progress)} %`;
+    : processingProgress !== null
+      ? `Validación del archivo ${Math.round(progress)} %`
+      : `${estimated ? 'Progreso estimado' : 'Progreso'} ${Math.round(progress)} %`;
   const ratio = (progress / 100).toFixed(4);
   const fillStyle = indeterminate ? '' : ` style="--dm-progress-ratio:${ratio};width:100%"`;
   return `<div class="dm-progress-wrap"><div class="dm-progress ${indeterminate ? 'is-indeterminate' : ''} ${estimated ? 'is-estimated' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${ariaValue} aria-label="${ariaLabel}"><i${fillStyle}></i></div>${showValue ? `<strong>${value}</strong>` : ''}</div>`;

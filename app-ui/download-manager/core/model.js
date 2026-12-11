@@ -488,6 +488,14 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
     if (status === 'queued' && liveEvidence) status = 'running';
     const stage = String(job.stage || status);
     const processing = status === 'running' && ['Combinando video y audio', 'Convirtiendo', 'Validando', 'Preparando', 'Procesando', 'Finalizando'].includes(stage);
+    const rawProcessingProgress = job.processing_progress ?? job.processingProgress;
+    const processingProgress = stage === 'Validando'
+      && rawProcessingProgress !== null
+      && rawProcessingProgress !== undefined
+      && Number.isFinite(Number(rawProcessingProgress))
+      ? clampNumber(rawProcessingProgress, 0, 99.9)
+      : null;
+    const reportedFinalSize = Number(job.final_size ?? job.finalSize ?? 0);
     const progress = status === 'completed'
       ? 100
       : total && !totalBytesEstimated
@@ -495,6 +503,7 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
         : reportedProgress;
     const hasUsefulProgress = Number.isFinite(Number(job.progress)) && Number(job.progress) > 0;
     const indeterminate = status === 'running'
+      && processingProgress === null
       && !hasUsefulProgress
       && (processing || Boolean(job.indeterminate) || (total == null && !progressEstimated));
     const rawExtension = jobFileExtension(job);
@@ -507,12 +516,15 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
       detail: String(job.detail || ''),
       status,
       progress,
+      processingProgress,
       downloadedBytes: exactDownloaded,
       totalBytes: total,
       totalBytesEstimated,
       progressEstimated,
-      finalSize: status === 'completed' && !totalBytesEstimated
-        ? (Number(job.final_size ?? job.finalSize ?? total ?? 0) || 0) || null
+      finalSize: status === 'completed'
+        ? Number.isFinite(reportedFinalSize) && reportedFinalSize > 0
+          ? Math.floor(reportedFinalSize)
+          : !totalBytesEstimated ? total : null
         : null,
       progressEstimated: progressEstimated || (totalBytesEstimated && status !== 'completed' && !indeterminate),
       indeterminate,

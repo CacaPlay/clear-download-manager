@@ -4,6 +4,7 @@ import { bindAppearanceSync } from '../modules/appearance/sync.js?v=0.95.0-verif
 import { applyBrandIconVariant, iconVariantForColor } from '../modules/appearance/index.js?v=0.95.0-verify-20260911-r4';
 import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { localizeDom } from '../modules/i18n/runtime.js';
+import { freshPreviewCapacityMbps } from './quality-policy.js';
 
 migrateLegacyStorageNamespace();
 
@@ -112,7 +113,7 @@ let currentSource = activePreviewUrl ? 'preview' : activePlaylistBatchId ? 'play
 let loadGeneration = 0;
 let mediaGeneration = 0;
 let refreshTimer = 0;
-let youtubeIframeApiPromise = null;
+
 let youtubePlayer = null;
 let youtubeTimelineTimer = 0;
 let youtubeFallbackTimer = 0;
@@ -260,24 +261,6 @@ function youtubeVideoId(value) {
   } catch {
     return '';
   }
-}
-
-function loadYoutubeIframeApi() {
-  if (window.YT?.Player) return Promise.resolve(window.YT);
-  if (youtubeIframeApiPromise) return youtubeIframeApiPromise;
-  youtubeIframeApiPromise = new Promise((resolve, reject) => {
-    const previous = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      previous?.();
-      window.YT?.Player ? resolve(window.YT) : reject(new Error('La API de YouTube no quedó disponible'));
-    };
-    const script = document.createElement('script');
-    script.src = 'https://www.youtube.com/iframe_api';
-    script.async = true;
-    script.onerror = () => reject(new Error('No se pudo cargar la API oficial de YouTube'));
-    document.head.append(script);
-  });
-  return youtubeIframeApiPromise;
 }
 
 function clearPlayerUiIdleTimer() {
@@ -599,8 +582,7 @@ function previewQualityHeight(quality) {
 function readStoredPreviewCapacityMbps() {
   try {
     const value = JSON.parse(localStorage.getItem(PREVIEW_NETWORK_METRICS_KEY) || '{}');
-    const observed = Number(value?.observedMbps);
-    return Number.isFinite(observed) && observed > 0 ? observed : 0;
+    return freshPreviewCapacityMbps(value);
   } catch { return 0; }
 }
 

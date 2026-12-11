@@ -70,7 +70,6 @@ const APP_VERSION = '1.0.2';
 const APP_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const storeManagedDistribution = document.querySelector('meta[name="cdm-distribution"]')?.content === 'microsoft-store';
 const initialLocale = loadLocale();
-const BUILD_ID = 'CDM-1.0.2-20261013-locale-components';
 let deferredDownloadManagerRefresh = false;
 let deferredDownloadManagerRefreshTimer = 0;
 let snapshotRefreshTimer = 0;
@@ -1147,60 +1146,6 @@ function finishClipboardPrompt(action = 'cancel', suppress = false) {
   // transient-render guard would defer forever waiting for a modal that this
   // action is explicitly closing. Render the cleared state immediately.
   render();
-}
-
-let youtubeIframeApiPromise = null;
-let youtubePreviewPlayer = null;
-
-function youtubeVideoId(value) {
-  try {
-    const parsed = new URL(String(value || '').trim());
-    if (parsed.hostname === 'youtu.be') return parsed.pathname.slice(1).split('/')[0] || '';
-    if (!/(^|\.)youtube\.com$/i.test(parsed.hostname)) return '';
-    if (parsed.pathname === '/watch') return parsed.searchParams.get('v') || '';
-    const match = parsed.pathname.match(/^\/(?:shorts|embed|live)\/([^/?]+)/i);
-    return match?.[1] || '';
-  } catch {
-    return '';
-  }
-}
-
-function loadYoutubeIframeApi() {
-  if (window.YT?.Player) return Promise.resolve(window.YT);
-  if (youtubeIframeApiPromise) return youtubeIframeApiPromise;
-  youtubeIframeApiPromise = new Promise((resolve, reject) => {
-    const previous = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      previous?.();
-      window.YT?.Player ? resolve(window.YT) : reject(new Error('La API de YouTube no quedó disponible'));
-    };
-    const script = document.createElement('script');
-    script.src = 'https://www.youtube.com/iframe_api';
-    script.async = true;
-    script.onerror = () => reject(new Error('No se pudo cargar la API oficial de YouTube'));
-    document.head.append(script);
-  });
-  return youtubeIframeApiPromise;
-}
-
-async function openEmbeddedYoutubePreview(url) {
-  const videoId = youtubeVideoId(url);
-  const shell = document.querySelector('[data-youtube-preview-shell]');
-  const target = document.querySelector('[data-youtube-preview-player]');
-  if (!videoId || !shell || !target) return false;
-  const marked = new URL(url);
-  marked.searchParams.set('cdm_preview', 'embedded');
-  await invoke('open_online_media_player', { url: marked.toString() });
-  shell.hidden = false;
-  target.replaceChildren();
-  const api = await loadYoutubeIframeApi();
-  youtubePreviewPlayer?.destroy?.();
-  youtubePreviewPlayer = new api.Player(target, {
-    videoId,
-    host: 'https://www.youtube-nocookie.com',
-    playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1, origin: window.location.origin }
-  });
-  return true;
 }
 
 function withTimeout(promise, timeoutMs, message = 'La operación tardó demasiado') {

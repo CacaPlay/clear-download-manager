@@ -1183,6 +1183,59 @@ impl ComponentManager {
         Ok(path)
     }
 
+    pub(crate) fn resolve_media_search_tools(
+        &self,
+    ) -> Result<(PathBuf, Option<PathBuf>), ComponentError> {
+        let id = ComponentId::MediaTools;
+        let installing = self
+            .installing
+            .lock()
+            .map_err(|_| ComponentError::Busy(id))?
+            .contains(&id);
+        let active_operation = self
+            .activity
+            .lock()
+            .map_err(|_| ComponentError::Busy(id))?
+            .contains_key(&id);
+        if installing || active_operation {
+            return Err(ComponentError::Busy(id));
+        }
+
+        let Some((directory, manifest, pins)) = self
+            .read_active(id)
+            .map_err(|_| ComponentError::Corrupted(id))?
+        else {
+            return Err(ComponentError::Missing(id));
+        };
+        self.verify_directory(id, &directory, &manifest, &pins)
+            .map_err(|_| ComponentError::Corrupted(id))?;
+
+        let resolve_path = |capability: Capability| -> Result<PathBuf, ComponentError> {
+            let artifact = capability.artifact();
+            let pin = pins
+                .pin(artifact)
+                .ok_or(ComponentError::CapabilityUnavailable(capability))?;
+            let file = manifest
+                .files
+                .iter()
+                .find(|file| file.artifact == artifact)
+                .ok_or(ComponentError::CapabilityUnavailable(capability))?;
+            if pin.filename != file.name || pin.version != file.version || pin.sha256 != file.sha256
+            {
+                return Err(ComponentError::Corrupted(id));
+            }
+            Ok(directory.join(&file.name))
+        };
+
+        let yt_dlp = resolve_path(Capability::MediaExtraction)?;
+        let js_runtime = manifest
+            .capabilities
+            .contains(&Capability::JsRuntime)
+            .then(|| resolve_path(Capability::JsRuntime))
+            .transpose()?;
+        Ok((yt_dlp, js_runtime))
+    }
+
     pub(crate) fn install_component_from_package(
         &self,
         package_path: &Path,
@@ -1768,7 +1821,10 @@ fn validate_archive_entries(
         let entry = archive
             .by_index(index)
             .map_err(|error| ComponentError::InvalidPackage(error.to_string()))?;
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .map_err(|error| ComponentError::InvalidPackage(error.to_string()))?
+            .into_owned();
         let enclosed = entry.enclosed_name().ok_or_else(|| {
             ComponentError::InvalidPackage("archive path escapes the package".into())
         })?;
@@ -1832,10 +1888,14 @@ fn extract_validated_files(
         let mut entry = archive
             .by_index(index)
             .map_err(|error| ComponentError::InvalidPackage(error.to_string()))?;
-        if entry.name() == MANIFEST_NAME {
+        let raw_name = entry
+            .name()
+            .map_err(|error| ComponentError::InvalidPackage(error.to_string()))?
+            .into_owned();
+        if raw_name == MANIFEST_NAME {
             continue;
         }
-        if !expected.contains(entry.name()) || entry.is_symlink() || entry.is_dir() {
+        if !expected.contains(raw_name.as_str()) || entry.is_symlink() || entry.is_dir() {
             return Err(ComponentError::InvalidPackage(
                 "archive entry is not in the component manifest".into(),
             ));
@@ -1843,7 +1903,7 @@ fn extract_validated_files(
         let file = manifest
             .files
             .iter()
-            .find(|file| file.name == entry.name())
+            .find(|file| file.name == raw_name)
             .ok_or_else(|| {
                 ComponentError::InvalidPackage("archive entry has no file record".into())
             })?;

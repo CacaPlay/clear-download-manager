@@ -88,7 +88,7 @@ const files={
  css:resolveRealCssImports('app-ui/download-manager/styles.css'),
  appCss:resolveRealCssImports('app-ui/styles.css'),
  constants:read('app-ui/download-manager/core/constants.js'), model:read('app-ui/download-manager/core/model.js'),
- index:read('app-ui/download-manager/index.js'), state:read('app-ui/download-manager/state.js'), search:read('app-ui/download-manager/search.js'), live:read('app-ui/download-manager/live.js'), events:read('app-ui/download-manager/events.js'), thumbnails:read('app-ui/download-manager/thumbnails.js'), unified:read('app-ui/download-manager/view/unified.js'), dialogs:read('app-ui/download-manager/view/dialogs.js'),
+ index:read('app-ui/download-manager/index.js'), state:read('app-ui/download-manager/state.js'), search:read('app-ui/download-manager/search.js'), live:read('app-ui/download-manager/live.js'), events:read('app-ui/download-manager/events.js'), thumbnails:read('app-ui/download-manager/thumbnails.js'), unified:read('app-ui/download-manager/view/unified.js'), dialogs:read('app-ui/download-manager/view/dialogs.js'), windowsBuild:read('scripts/build-windows-beta.ps1'),
  zen:read('app-ui/download-manager/view/zen-sidebar.js'), icons:read('app-ui/download-manager/view/icons.js'), shared:read('app-ui/download-manager/view/shared.js'), sections:read('app-ui/download-manager/view/sections.js'),
  playlist:read('src-tauri/src/media/playlist.rs'),
  subwindowCss:read('app-ui/subwindow.css'),
@@ -97,7 +97,7 @@ const files={
 };
 const assertions=[
   [`version ${expectedVersion}`,Boolean(expectedVersion)&&tauri.version===expectedVersion&&files.cargo.includes(`version = "${expectedVersion}"`)],
-  [`CDM ${expectedVersion} UI build id`,files.main.includes(`const BUILD_ID = 'CDM-${expectedVersion}-`)],
+  [`CDM ${expectedVersion} UI build id`,files.windowsBuild.includes(`"CDM-$Version-TEST-$BuildRevision"`)&&files.windowsBuild.includes(`"CDM-$Version-UI-BETA-$BuildRevision"`)],
  ['Empty download CTA opens unified workspace',files.unified.includes('data-dm-focus-unified')&&files.events.includes('context.onNewDownload?.()')&&files.events.includes("document.querySelector('#download-url')?.focus()")],
  ['Zen default and normalized scale 100',files.constants.includes("layout: 'zen-sidebar'")&&files.constants.includes('uiScale: 100')&&files.rust.includes('fn default_ui_scale() -> u8 {\n    100')],
  ['Command Center removed',!files.model.includes("value.layout === 'command-center'")&&!files.index.includes('renderCommandCenter')&&!files.shared.includes('Command Center')],
@@ -110,7 +110,7 @@ const assertions=[
  ['playlist runtime upcoming Rust',files.rust.includes('upcoming: Vec<PlaylistRuntimeItem>')&&files.rust.includes('read_playlist_runtime_items')&&files.rust.includes('LIMIT 8')&&files.rust.includes("status IN ('running','paused')")],
  ['live 500 ms snapshot polling',files.main.includes('}, 500);')&&files.main.includes('patchDownloadManagerLive')],
  ['live patch preserves search shell',files.index.includes('export function patchDownloadManagerLive')&&files.live.includes('const area = root.querySelector(\'.dm-download-area\')')&&!files.live.includes('context.workspaceActive')&&!files.live.includes("root.innerHTML = downloadAreaMarkup")],
- ['search suggestions with thumbnails',files.rust.includes('async fn search_video_suggestions')&&files.rust.includes('Result<Vec<MediaSearchResult>, String>')&&files.rust.includes('Duration::from_secs(7)')&&files.unified.includes('Cargando más resultados')],
+ ['search suggestions with thumbnails',files.rust.includes('async fn search_video_suggestions')&&files.rust.includes('Result<Vec<MediaSearchResult>, String>')&&files.rust.includes('Duration::from_secs(7)')&&files.unified.includes('Buscando vídeos…')],
  ['full media search off UI thread',files.rust.includes('tauri::async_runtime::spawn_blocking')],
  ['paced debounce and bounded in-flight cache',files.state.includes('UNIFIED_SUGGESTION_DEBOUNCE_MS = 120')&&files.state.includes('UNIFIED_SUGGESTION_TIMEOUT_MS = 7200')&&files.state.includes('UNIFIED_SUGGESTION_CACHE_LIMIT = 32')&&files.state.includes('UNIFIED_SUGGESTION_CACHE_TTL_MS')&&files.state.includes('cache: new Map()')&&files.search.includes('searchState.cache.set(cacheKey, { value: request')&&files.search.includes('searchState.cache.size > UNIFIED_SUGGESTION_CACHE_LIMIT')],
  ['stale suggestion response blocked',files.search.includes('requestId !== runtimeState.unifiedRequestId')],

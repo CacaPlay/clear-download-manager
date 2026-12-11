@@ -12,11 +12,10 @@ const thumbnailSrc = (...args) => contextValue('thumbnailSrc', (value) => value)
 const showToast = (...args) => contextValue('showToast', () => {})(...args);
 const analysisAlternativesMarkup = (...args) => contextValue('analysisAlternativesMarkup', () => '')(...args);
 const downloadDirectoryLabel = (...args) => contextValue('downloadDirectoryLabel', () => '')(...args);
-let playlistSizeRun = { generation: 0, queue: [], active: 0, format: '', timer: 0, pauseUntil: 0 };
+let playlistSizeRun = { generation: 0, queue: [], active: 0, format: '', timer: 0 };
 const PLAYLIST_SIZE_CONCURRENCY = 1;
 const PLAYLIST_SIZE_INITIAL_DELAY_MS = 900;
 const PLAYLIST_SIZE_BETWEEN_ITEMS_MS = 140;
-const PLAYLIST_SIZE_SCROLL_PAUSE_MS = 320;
 const PLAYLIST_ANALYSIS_CACHE_TTL_MS = 10 * 60 * 1000;
 const PLAYLIST_ANALYSIS_CACHE_LIMIT = 64;
 const playlistAnalysisCache = new Map();
@@ -54,6 +53,7 @@ function paintPlaylistSizeDom(itemId = '') {
   if (normalizedId && window.CSS?.escape) {
     const element = document.querySelector(`[data-playlist-id="${CSS.escape(normalizedId)}"]`);
     if (element) elements = [element];
+  } else {
     elements = [...document.querySelectorAll('[data-playlist-id]')];
   }
   elements.forEach((element) => {
@@ -122,10 +122,6 @@ function playlistFormatFromAnalysis(formats = [], label = '') {
 
 function pumpPlaylistSizeAnalysis(run) {
   if (run !== playlistSizeRun || previewMode) return;
-  const now = performance.now();
-  if (run.pauseUntil > now) {
-    schedulePlaylistSizePump(run, run.pauseUntil - now + 24);
-  }
   while (run.active < PLAYLIST_SIZE_CONCURRENCY && run.queue.length) {
     const itemId = run.queue.shift();
     const item = appState.playlistItems.find((entry) => entry.id === itemId);
@@ -176,13 +172,9 @@ function startPlaylistSizeAnalysis({ reset = true, delay = 0 } = {}) {
     }
     if (analyzable && !['known', 'analyzing'].includes(item.sizeStatus)) queue.push(item.id);
   });
-  playlistSizeRun = { generation, queue, active: 0, format, timer: 0, pauseUntil: 0 };
+  playlistSizeRun = { generation, queue, active: 0, format, timer: 0 };
   paintPlaylistSizeDom();
   schedulePlaylistSizePump(playlistSizeRun, delay);
-}
-
-function pausePlaylistSizeAnalysis() {
-  playlistSizeRun.pauseUntil = performance.now() + PLAYLIST_SIZE_SCROLL_PAUSE_MS;
 }
 
 
@@ -310,7 +302,6 @@ export {
   playlistFormatFromAnalysis,
   pumpPlaylistSizeAnalysis,
   startPlaylistSizeAnalysis,
-  pausePlaylistSizeAnalysis,
   selectedPlaylistItems,
   playlistThumbnailKey,
   stablePlaylistThumbnail,
