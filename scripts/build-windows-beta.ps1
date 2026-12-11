@@ -15,7 +15,9 @@ $Package = Get-Content (Join-Path $Root "package.json") -Raw | ConvertFrom-Json
 $Version = [string]$Package.version
 $ExtensionSourceManifest = Get-Content (Join-Path $Root "extension\manifest.json") -Raw | ConvertFrom-Json
 $ExtensionVersion = [string]$ExtensionSourceManifest.version
-$BuildId = "CDM-$Version-UI-BETA-20260910"
+$GitHubSha = [string]$env:GITHUB_SHA
+$BuildRevision = if ($GitHubSha -match '^[0-9a-fA-F]{7,40}$') { $GitHubSha.Substring(0, 7) } else { 'LOCAL' }
+$BuildId = if ($TestInstaller) { "CDM-$Version-TEST-$BuildRevision" } else { "CDM-$Version-UI-BETA-$BuildRevision" }
 $Output = Join-Path $Root "output\windows-beta"
 $CargoTargetFromConfig = $null
 $CargoConfigPath = Join-Path $Root ".cargo\config.toml"
@@ -273,14 +275,16 @@ $PreferredInstaller = $Copied | Where-Object Extension -eq '.exe' | Select-Objec
 if (-not $PreferredInstaller) { $PreferredInstaller = $Copied | Where-Object Extension -eq '.msi' | Select-Object -First 1 }
 if (-not $PreferredInstaller) { throw "No installable NSIS/MSI artifact is available after the build." }
 $InstallerKind = if ($PreferredInstaller.Extension -eq '.exe') { 'NSIS' } else { 'MSI' }
+$ExpectedWindowTitle = if ($TestInstaller) { 'Clear Download Manager Test' } else { 'Clear Download Manager' }
 @"
 INSTALL ONLY THIS FILE ($InstallerKind):
 $($PreferredInstaller.Name)
 
-Expected visible stamp inside the app:
-v$Version - $BuildId
+Expected window title: $ExpectedWindowTitle
+Expected version in Settings > Updates: v$Version
+Build ID in build-report.json: $BuildId
 
-If that stamp is absent, an older installer was opened.
+If the title or version differs, an older or different installation was opened.
 "@ | Set-Content (Join-Path $Output "INSTALL_THIS_BUILD.txt") -Encoding UTF8
 
 Write-Host "Clean beta generated in $Output" -ForegroundColor Green

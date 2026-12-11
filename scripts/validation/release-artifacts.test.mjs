@@ -547,9 +547,19 @@ test('PR test installer uses a separate app identity and skips updater signing a
   assert.equal(testConfig.productName, 'Clear Download Manager Test');
   assert.equal(testConfig.identifier, 'lat.cacaplay.cacatools.downloadmanager.test');
   assert.equal(testConfig.bundle.createUpdaterArtifacts, false);
+  assert.equal(testConfig.app.windows[0].title, 'Clear Download Manager Test');
   assert.match(windowsBuild, /\[switch\]\$TestInstaller/);
   assert.match(windowsBuild, /tauri\.test\.conf\.json/);
+  assert.match(windowsBuild, /Expected window title: \$ExpectedWindowTitle/);
+  assert.match(windowsBuild, /Build ID in build-report\.json/);
+  assert.doesNotMatch(windowsBuild, /Expected visible stamp inside the app/);
   assert.match(quality, /build-windows-beta\.ps1 -Bundle nsis -TestInstaller/);
+});
+
+test('PR Quality reuses the runtime binaries already prepared by its Rust gate', () => {
+  const quality = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/quality.yml'), 'utf8');
+  const installerStep = quality.match(/- name: Build isolated Windows test installer\n[\s\S]*?\n      - name: Upload Windows test installer/)?.[0] || '';
+  assert.match(installerStep, /build-windows-beta\.ps1[^\n]*-SkipMediaRuntime/);
 });
 
 test('PR Quality uses a source-only gate while binary release keeps GPL source readiness', () => {
