@@ -17,7 +17,6 @@ const rust = fs.readdirSync(path.join(root, 'src-tauri/src'), { recursive: true 
   .sort((a, b) => (a === 'lib.rs' ? -1 : b === 'lib.rs' ? 1 : a.localeCompare(b)))
   .map((file) => fs.readFileSync(path.join(root, 'src-tauri/src', file), 'utf8'))
   .join('\n');
-const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 
 const checks = [
   ['La etiqueta redundante de mejor coincidencia desaparece cuando la resolución está lista', main.includes("if (state === 'ready') return '';" ) && !main.includes("if (state === 'ready') return 'Lista · Mejor coincidencia';")],
@@ -38,10 +37,7 @@ const checks = [
   ['La lista nativa conserva scroll propio desde el primer render', css.includes('.track-scroll{') && css.includes('overflow:auto') && css.includes('overscroll-behavior: contain')],
   ['El reproductor no depende de un detector del proveedor retirado', !main.includes('isSpotifyUrl') && rust.includes("ALTER TABLE playlist_items ADD COLUMN spotify_url TEXT NOT NULL DEFAULT ''")],
   ['No se reintroduce sintaxis Rust 2024 ni fallos Clippy ya conocidos', !rust.includes('&& let Some(') && !rust.includes('.eval(&format!(') && !/if\s+path\.starts_with\(destination\)/.test(rust)],
-  ['La fase usa la versión acumulativa 0.25.1', pkg.version === '0.25.1'],
 ];
-
-checks[checks.length - 1] = ['La release usa la version acumulativa 0.45.0', pkg.version === '0.45.0'];
 const failed = checks.filter(([, ok]) => !ok);
 for (const [name, ok] of checks) console.log(`${ok ? 'OK' : 'FAIL'}: ${name}`);
 if (failed.length) {

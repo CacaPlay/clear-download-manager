@@ -113,7 +113,7 @@ let currentSource = activePreviewUrl ? 'preview' : activePlaylistBatchId ? 'play
 let loadGeneration = 0;
 let mediaGeneration = 0;
 let refreshTimer = 0;
-let youtubeIframeApiPromise = null;
+
 let youtubePlayer = null;
 let youtubeTimelineTimer = 0;
 let youtubeFallbackTimer = 0;
@@ -261,24 +261,6 @@ function youtubeVideoId(value) {
   } catch {
     return '';
   }
-}
-
-function loadYoutubeIframeApi() {
-  if (window.YT?.Player) return Promise.resolve(window.YT);
-  if (youtubeIframeApiPromise) return youtubeIframeApiPromise;
-  youtubeIframeApiPromise = new Promise((resolve, reject) => {
-    const previous = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      previous?.();
-      window.YT?.Player ? resolve(window.YT) : reject(new Error('La API de YouTube no quedó disponible'));
-    };
-    const script = document.createElement('script');
-    script.src = 'https://www.youtube.com/iframe_api';
-    script.async = true;
-    script.onerror = () => reject(new Error('No se pudo cargar la API oficial de YouTube'));
-    document.head.append(script);
-  });
-  return youtubeIframeApiPromise;
 }
 
 function clearPlayerUiIdleTimer() {

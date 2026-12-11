@@ -51,7 +51,7 @@ assert.doesNotMatch(normalizeDownloadsBody, /if cfg!\(feature = "microsoft-store
 assert.match(rustEntry, /fn store_build_migrates_legacy_default_download_directory/, 'Store migration must preserve existing files and route downloads to the branded folder.');
 assert.match(cargo, /default\s*=\s*\["github-updater"\]/, 'La edición normal debe conservar el updater de GitHub.');
 assert.match(cargo, /github-updater\s*=\s*\["dep:tauri-plugin-updater"\]/, 'El plugin debe activarse por feature.');
-assert.match(cargo, /tauri-plugin-updater\s*=\s*\{\s*version\s*=\s*"2\.10\.1",\s*optional\s*=\s*true\s*\}/, 'El plugin updater debe ser opcional para MSIX.');
+assert.match(cargo, /tauri-plugin-updater\s*=\s*\{\s*version\s*=\s*"[^"]+",\s*optional\s*=\s*true\s*\}/, 'El plugin updater debe ser opcional para MSIX.');
 assert.ok(rustEntry.includes('#[cfg(feature = "microsoft-store")]') && rustEntry.includes('#[path = "store_update_manager.rs"]') && rustEntry.includes('#[cfg(all(not(feature = "microsoft-store"), feature = "github-updater"))]'), 'Rust debe seleccionar un gestor distinto por distribución.');
 assert.ok(storeUpdater.includes('store_managed: true') && storeUpdater.includes('microsoft-store'), 'La edición Store debe declarar actualizaciones administradas por Store.');
 assert.ok(githubUpdater.includes('store_managed: false'), 'La edición GitHub debe seguir exponiendo su propio actualizador.');

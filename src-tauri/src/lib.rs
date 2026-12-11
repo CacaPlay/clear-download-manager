@@ -975,6 +975,10 @@ pub fn run() {
     app::bootstrap::run();
 }
 
+fn media_e2e_pause_stage(stage: &str) -> bool {
+    matches!(stage, "validating" | "verifying")
+}
+
 fn start_media_e2e_acceptance(app: AppHandle) {
     if !(cfg!(debug_assertions)
         && std::env::var("CDM_MEDIA_E2E_ACCEPTANCE")
@@ -1128,7 +1132,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                             && position == 0
                             && item_status == "running"
                             && job_status == "running"
-                            && stage == "validating"
+                            && media_e2e_pause_stage(&stage)
                         {
                             pause_resume_target = Some(job_id);
                             pause_resume_attempted = true;
@@ -1239,7 +1243,13 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                     Err(error) => pause_resume_error = Some(error),
                 }
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(
+                if pause_resume_required && !pause_resume_attempted {
+                    10
+                } else {
+                    100
+                },
+            ));
         }
         if let Ok(serialized) = serde_json::to_vec_pretty(&final_report) {
             let _ = fs::write(report_path, serialized);
@@ -1678,6 +1688,14 @@ fn run_app() {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    #[test]
+    fn media_e2e_pause_covers_packet_validation_stages() {
+        assert!(media_e2e_pause_stage("validating"));
+        assert!(media_e2e_pause_stage("verifying"));
+        assert!(!media_e2e_pause_stage("downloading"));
+        assert!(!media_e2e_pause_stage("completed"));
+    }
 
     #[test]
     fn snapshot_extension_uses_media_output_mode() {

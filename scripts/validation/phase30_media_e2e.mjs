@@ -174,13 +174,24 @@ while (Date.now() < deadline) {
       || rows.filter((row) => row.outputPath).every((row) => row.outputPath.toLowerCase().endsWith('.mp3'));
     const terminal = ['completed', 'completed_with_errors'].includes(snapshot.batchStatus);
     if (terminal) {
+      const acceptanceReportReady = !pauseResumeRequired || (
+        acceptanceReport
+        && Number(acceptanceReport.batchId) === Number(snapshot.batchId)
+        && ['PASS', 'FAIL'].includes(acceptanceReport.status)
+      );
+      if (!acceptanceReportReady) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
       const allCompleted = rows.length === 3 && rows.every((row) => row.itemStatus === 'completed' && row.jobStatus === 'completed' && !row.error && fs.existsSync(row.outputPath) && fs.statSync(row.outputPath).size > 1024);
       report = {
         ...snapshot,
         status: snapshot.batchStatus === 'completed' && rows.length === 3 && snapshot.jobsTotal === 3 && allCompleted && nextItemObserved && ffmpegStageObserved && (!pauseResumeRequired || acceptanceReport?.pauseResumeCycleSucceeded === true) ? 'PASS' : 'FAIL',
         nextItemObserved,
         ffmpegStageObserved,
+        pauseResumeCycleAttempted: acceptanceReport?.pauseResumeCycleAttempted ?? null,
         pauseResumeCycleSucceeded: pauseResumeRequired ? acceptanceReport?.pauseResumeCycleSucceeded === true : null,
+        pauseResumeError: acceptanceReport?.pauseResumeError ?? null,
         processingDurationsMs: rows.map((row) => ({
           position: row.position,
           durationMs: processingDurationsMs.get(Number(row.position)) ?? null
