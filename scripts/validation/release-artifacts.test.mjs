@@ -562,6 +562,16 @@ test('PR Quality reuses the runtime binaries already prepared by its Rust gate',
   assert.match(installerStep, /build-windows-beta\.ps1[^\n]*-SkipMediaRuntime/);
 });
 
+test('version check accepts revision-stamped Windows build IDs', () => {
+  const versionCheck = path.join(repositoryRoot, 'scripts/version-check.mjs');
+  const result = spawnSync(process.execPath, [versionCheck], {
+    cwd: repositoryRoot,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`);
+});
+
 test('PR Quality uses a source-only gate while binary release keeps GPL source readiness', () => {
   const packageJson = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'));
   const quality = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/quality.yml'), 'utf8');
