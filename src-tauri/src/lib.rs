@@ -1074,7 +1074,18 @@ fn start_media_e2e_acceptance(app: AppHandle) {
         });
         while Instant::now() < deadline {
             let connection = match Connection::open(&db_path) {
-                Ok(connection) => connection,
+                Ok(connection) => {
+                    if let Err(error) = db::configure_connection(&connection) {
+                        final_report = json!({
+                            "status": "RUNNING",
+                            "batchId": batch_id,
+                            "reason": format!("No se pudo configurar SQLite para la aceptación: {error}")
+                        });
+                        thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    connection
+                }
                 Err(error) => {
                     final_report = json!({
                         "status": "RUNNING",
@@ -1094,7 +1105,22 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                 .optional();
             let (batch_status, item_count) = match batch {
                 Ok(Some(snapshot)) => snapshot,
-                Ok(None) | Err(_) => {
+                Ok(None) => {
+                    final_report = json!({
+                        "status": "RUNNING",
+                        "batchId": batch_id,
+                        "reason": "El lote todavía no aparece en la base de datos de aceptación"
+                    });
+                    drop(connection);
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                Err(error) => {
+                    final_report = json!({
+                        "status": "RUNNING",
+                        "batchId": batch_id,
+                        "reason": format!("No se pudo leer el lote de aceptación: {error}")
+                    });
                     drop(connection);
                     thread::sleep(Duration::from_millis(100));
                     continue;
