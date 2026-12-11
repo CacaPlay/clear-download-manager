@@ -15,7 +15,7 @@ El trabajo se hizo en la rama remota de GitHub. No abrí la app en el PC del usu
 1. **Reanudación:** los workers HTTP, multimedia y torrent ya no reportan como fallido un trabajo que se puso en cola para reemplazar al worker anterior. Hay regresiones unitarias de la decisión de estado; falta una E2E runtime real de pausa/reanudación.
 2. **Procesamiento:** la validación completa de paquetes FFmpeg muestra avance aproximado y se detiene tras 180 segundos sin progreso, dejando un error legible. La interfaz refleja los cambios.
 3. **Errores:** la fila muestra el detalle guardado del fallo, escapado y limitado visualmente.
-4. **E2E:** Windows CI descarga playlists sintéticas MP3 y MP4 y valida las salidas con FFprobe.
+4. **E2E:** Windows CI descarga playlists sintéticas MP3 y MP4 y valida las salidas con FFprobe. El E2E ahora registra también el tiempo aproximado entre el primer estado de procesamiento observado y la finalización de cada elemento.
 5. **Clippy:** se corrigió la condición de módulo que el gate rechazó.
 
 ## Verificación registrada
@@ -48,7 +48,7 @@ Los fallbacks de progresivo a adaptativo y luego a baja calidad son intencionale
 
 ### Alta: validación de archivos grandes
 
-La comprobación FFmpeg recorre el archivo completo. El PR hace visible ese avance y corta un bloqueo sin progreso, pero no se midieron tiempo, CPU ni E/S por tamaño de archivo. No conviene reducir esta validación hasta medir su costo y su cobertura de integridad.
+La comprobación FFmpeg recorre el archivo completo. El PR hace visible ese avance, corta un bloqueo sin progreso y registra duración en el E2E. Esa prueba solo usa clips sintéticos cortos y no mide aún CPU, E/S ni archivos grandes; no conviene reducir esta validación hasta medir su costo y su cobertura de integridad.
 
 ### Media: espera al resolver enlaces
 
@@ -60,16 +60,23 @@ El análisis de tamaño es serial (concurrencia 1), con retraso inicial e interv
 
 ### Mantenibilidad
 
-- src-tauri/src/lib.rs tiene 3.807 líneas; media/resolver.rs, 1.398; media/download/worker.rs, 1.256; downloads/worker.rs, 1.123. Conviene extraer responsabilidades poco a poco y conservar contratos.
+- src-tauri/src/lib.rs tiene 3.806 líneas; media/resolver.rs, 1.397; media/download/worker.rs, 1.255; downloads/worker.rs, 1.122. Conviene extraer responsabilidades poco a poco y conservar contratos.
 - lib.rs aplica allow(dead_code) a todo el crate, ocultando posibles avisos de código sin uso. Retirarlo exige compilar explícitamente GitHub y Store y resolver avisos localmente.
 - package.json declara 157 scripts y 16 nombres heredados de fases. No aparecen referencias externas para algunos, pero pueden ser comandos manuales; no borrarlos sin comprobar su uso.
 - No califico código como “IA slop” por su estilo o autoría. La limpieza debe basarse en duplicación, código sin referencias demostrables, límites de módulos y pruebas ausentes.
 
 ## Componentes y distribución
 
-A 10 de diciembre, el proyecto fija yt-dlp 2026.08.19, Deno 2.9.8, FFmpeg SAFE LEAN 9.0.2 y aria2 1.37.0. Las fuentes oficiales publican yt-dlp 2026.12.06, Deno 2.9.9 y FFmpeg estable 9.1; aria2 sigue en 1.37.0. Una versión nueva requiere reconstruir binarios, verificar fuentes/licencias, hashes y pruebas, y firmar un catálogo coherente.
+A 10 de diciembre, el proyecto fija yt-dlp 2026.08.19, Deno 2.9.8, FFmpeg SAFE LEAN 9.0.2 y aria2 1.37.0. Verifiqué estas candidatas en las fuentes oficiales:
 
-No se modificó ni distribuyó ningún componente. El workflow de release necesita artefactos reproducibles y firma del catálogo protegido. PR #74 sigue en borrador; no hay actualización publicada en GitHub ni Microsoft Store.
+- **yt-dlp 2026.12.06:** digest oficial del ejecutable Windows x64 `ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5`.
+- **Deno 2.9.9:** digest oficial del ZIP Windows x64 `efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade`. Falta extraer el ejecutable en CI para registrar su hash y probarlo junto con yt-dlp/EJS.
+- **FFmpeg 9.0.3:** candidato de parche dentro de la serie 9.0; el tag oficial `n9.0.3` tiene firma válida y apunta al commit `76c070aa057b590b75343e848f8b98b03c496572`. El proyecto aún debe reconstruir SAFE LEAN y verificar sus binarios y fuentes correspondientes. Aunque 9.1 también está publicado, 9.0.3 es el primer candidato de menor salto.
+- **aria2:** la release oficial más reciente sigue siendo 1.37.0; no hay actualización que aplicar.
+
+Estos metadatos no bastan para distribuir una actualización: yt-dlp necesita comprobarse con los extractores usados, Deno necesita el hash del ejecutable extraído, y FFmpeg requiere compilar el perfil SAFE LEAN, comprobar licencias y fuentes, validar multimedia y aprobar la revisión de distribución.
+
+No se cambió ningún pin ni se modificó o distribuyó un componente. El workflow de release necesita artefactos reproducibles y firma del catálogo protegido. PR #76 sigue en borrador; no hay actualización publicada en GitHub ni Microsoft Store.
 
 Fuentes: [yt-dlp releases](https://github.com/yt-dlp/yt-dlp/releases), [Deno releases](https://github.com/denoland/deno/releases), [FFmpeg downloads](https://ffmpeg.org/download.html), [aria2 releases](https://github.com/aria2/aria2/releases).
 
@@ -80,6 +87,6 @@ Fuentes: [yt-dlp releases](https://github.com/yt-dlp/yt-dlp/releases), [Deno rel
 3. Métricas antiguas: corrección añadida (30 minutos); verificar CI y reproducción con fuentes controladas. La calidad y el motivo del fallback siguen por instrumentar.
 4. Repintado por fila y pausa desconectada: corrección añadida; medir con playlists grandes y luego decidir concurrencia.
 5. Registrar duración por etapa y distinguir tamaños exactos, estimados y desconocidos.
-6. Preparar yt-dlp/FFmpeg como candidato reproducible; revisar aria2/Deno; no cambiar solo números o catálogo.
+6. Crear un candidato reproducible de yt-dlp 2026.12.06 y Deno 2.9.9; reconstruir FFmpeg SAFE LEAN 9.0.3; comprobar fuentes, licencias, hashes, compatibilidad y CI antes de cambiar el catálogo firmado. Mantener aria2 1.37.0.
 7. Limpiar dead code de forma localizada y extraer módulos en pasos pequeños, validando ambas variantes.
 8. Considerar una app nueva solo con contratos funcionales y migración gradual, manteniendo separados GitHub y Store; no reemplazar todo de golpe.

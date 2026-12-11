@@ -143,6 +143,9 @@ const deadline = Date.now() + 240_000;
 let report = null;
 let nextItemObserved = false;
 let ffmpegStageObserved = false;
+const processingStartedAt = new Map();
+const processingDurationsMs = new Map();
+const processingStates = new Set(['probing', 'validating', 'verifying', 'converting', 'finalizing']);
 while (Date.now() < deadline) {
   const acceptanceReport = readAcceptanceReport();
   if (acceptanceReport?.status === 'FAIL') {
@@ -154,6 +157,15 @@ while (Date.now() < deadline) {
   try { snapshot = JSON.parse(snapshotProcess.stdout || 'null'); } catch { snapshot = null; }
   if (snapshot?.status === 'OK') {
     const rows = Array.isArray(snapshot.rows) ? snapshot.rows : [];
+    for (const row of rows) {
+      const position = Number(row.position);
+      if (processingStates.has(String(row.resolutionState || '')) && !processingStartedAt.has(position)) {
+        processingStartedAt.set(position, Date.now());
+      }
+      if (row.itemStatus === 'completed' && processingStartedAt.has(position) && !processingDurationsMs.has(position)) {
+        processingDurationsMs.set(position, Date.now() - processingStartedAt.get(position));
+      }
+    }
     const firstCompleted = rows.some((row) => row.position === 0 && row.itemStatus === 'completed');
     const laterStarted = rows.some((row) => row.position > 0 && ['running', 'completed'].includes(row.itemStatus));
     nextItemObserved ||= firstCompleted && laterStarted;
@@ -167,6 +179,10 @@ while (Date.now() < deadline) {
         status: snapshot.batchStatus === 'completed' && rows.length === 3 && snapshot.jobsTotal === 3 && allCompleted && nextItemObserved && ffmpegStageObserved ? 'PASS' : 'FAIL',
         nextItemObserved,
         ffmpegStageObserved,
+        processingDurationsMs: rows.map((row) => ({
+          position: row.position,
+          durationMs: processingDurationsMs.get(Number(row.position)) ?? null
+        })),
         outputFilesValid: allCompleted,
         noPhantomRows: rows.length === 3 && snapshot.jobsTotal === 3
       };
