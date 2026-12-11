@@ -1098,7 +1098,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
             };
             let batch = connection
                 .query_row(
-                    "SELECT status,COUNT(*) FROM playlist_batches pb JOIN playlist_items pi ON pi.batch_id=pb.id WHERE pb.id=?1 GROUP BY pb.status",
+                    "SELECT pb.status,COUNT(*) FROM playlist_batches pb JOIN playlist_items pi ON pi.batch_id=pb.id WHERE pb.id=?1 GROUP BY pb.status",
                     params![batch_id],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
                 )
