@@ -73,12 +73,12 @@ El análisis de tamaño es serial (concurrencia 1), con retraso inicial e interv
 
 A 10 de diciembre, el proyecto fija yt-dlp 2026.08.19, Deno 2.9.8, FFmpeg SAFE LEAN 9.0.2 y aria2 1.37.0. Verifiqué estas candidatas en las fuentes oficiales:
 
-- **yt-dlp 2026.12.06:** digest oficial del ejecutable Windows x64 `ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5`.
-- **Deno 2.9.9:** digest oficial del ZIP Windows x64 `efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade`. Falta extraer el ejecutable en CI para registrar su hash y probarlo junto con yt-dlp/EJS.
+- **yt-dlp 2026.12.06:** el ejecutable Windows x64 descargado en un área temporal coincide con el digest oficial `ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5` y devuelve la versión esperada. Con Deno 2.9.9 y `ejs:github`, resolvió formatos y ejecutó el solucionador JS en una prueba pública de YouTube sin descargar el video. Esto comprueba compatibilidad básica, no garantiza la URL del usuario ni todos los extractores.
+- **Deno 2.9.9:** el ZIP Windows x64 descargado coincide con el digest oficial `efdeb5d780faba02b4af2dddaaae6b360c188f97e0f43774df56e0240b7aeade`; el ejecutable extraído tiene SHA-256 `0c4af03c7512cd49fb3133539a75d4df13359ea4dc60fbf0029c8303ec061b88` y reporta la versión esperada. La prueba anterior lo usó con yt-dlp/EJS.
 - **FFmpeg 9.0.3:** candidato de parche dentro de la serie 9.0; el tag oficial `n9.0.3` tiene firma válida y apunta al commit `76c070aa057b590b75343e848f8b98b03c496572`. El proyecto aún debe reconstruir SAFE LEAN y verificar sus binarios y fuentes correspondientes. Aunque 9.1 también está publicado, 9.0.3 es el primer candidato de menor salto.
 - **aria2:** la release oficial más reciente sigue siendo 1.37.0; no hay actualización que aplicar.
 
-Estos metadatos no bastan para distribuir una actualización: yt-dlp necesita comprobarse con los extractores usados, Deno necesita el hash del ejecutable extraído, y FFmpeg requiere compilar el perfil SAFE LEAN, comprobar licencias y fuentes, validar multimedia y aprobar la revisión de distribución.
+Estos resultados no bastan para distribuir una actualización: yt-dlp necesita validación con los sitios y flujos usados por la app, y FFmpeg requiere compilar el perfil SAFE LEAN, comprobar licencias y fuentes, validar multimedia y aprobar la revisión de distribución. Ningún binario candidato se instaló en la app ni se publicó.
 
 No se cambió ningún pin ni se modificó o distribuyó un componente. El workflow de release necesita artefactos reproducibles y firma del catálogo protegido. PR #76 sigue en borrador; no hay actualización publicada en GitHub ni Microsoft Store.
 

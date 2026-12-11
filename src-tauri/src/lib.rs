@@ -1028,6 +1028,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
         .collect::<Vec<_>>();
     let expected_item_count = items.len();
     let app_for_state = app.clone();
+    let app_for_control = app.clone();
     let state = app_for_state.state::<LocalState>();
     let db_path = state.db_path.clone();
     let receipt = crate::media::queue_playlist_selection(
@@ -1055,6 +1056,12 @@ fn start_media_e2e_acceptance(app: AppHandle) {
         let deadline = Instant::now() + Duration::from_secs(180);
         let mut next_item_observed = false;
         let mut ffmpeg_stage_observed = false;
+        let pause_resume_required = std::env::var("CDM_MEDIA_E2E_PAUSE_RESUME")
+            .map(|value| value.trim() == "1")
+            .unwrap_or(false);
+        let mut pause_resume_attempted = false;
+        let mut pause_resume_cycle_succeeded = false;
+        let mut pause_resume_error = None::<String>;
         let mut final_report = json!({
             "status": "FAIL",
             "batchId": batch_id,
@@ -1097,23 +1104,35 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                 )
                 .unwrap_or(0);
             let mut rows = Vec::<Value>::new();
+            let mut pause_resume_target = None;
             if let Ok(mut statement) = connection.prepare(
-                "SELECT pi.position,pi.status,COALESCE(j.status,''),COALESCE(j.detail,''),COALESCE(mj.resolution_state,''),COALESCE(mj.output_path,''),COALESCE(mj.error,'') FROM playlist_items pi JOIN jobs j ON j.id=pi.job_id JOIN media_jobs mj ON mj.job_id=pi.job_id WHERE pi.batch_id=?1 ORDER BY pi.position",
+                "SELECT pi.position,pi.job_id,pi.status,COALESCE(j.status,''),COALESCE(j.detail,''),COALESCE(mj.resolution_state,''),COALESCE(mj.output_path,''),COALESCE(mj.error,'') FROM playlist_items pi JOIN jobs j ON j.id=pi.job_id JOIN media_jobs mj ON mj.job_id=pi.job_id WHERE pi.batch_id=?1 ORDER BY pi.position",
             ) {
                 if let Ok(mapped) = statement.query_map(params![batch_id], |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
                         row.get::<_, String>(5)?,
                         row.get::<_, String>(6)?,
+                        row.get::<_, String>(7)?,
                     ))
                 }) {
-                    for (position, item_status, job_status, detail, stage, output, error) in
+                    for (position, job_id, item_status, job_status, detail, stage, output, error) in
                         mapped.flatten()
                     {
+                        if pause_resume_required
+                            && !pause_resume_attempted
+                            && position == 0
+                            && item_status == "running"
+                            && job_status == "running"
+                            && stage == "validating"
+                        {
+                            pause_resume_target = Some(job_id);
+                            pause_resume_attempted = true;
+                        }
                         if position == 0
                             && item_status == "completed"
                             && rows.iter().any(|row| {
@@ -1134,6 +1153,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                         }
                         rows.push(json!({
                             "position": position,
+                            "jobId": job_id,
                             "itemStatus": item_status,
                             "jobStatus": job_status,
                             "detail": detail,
@@ -1178,7 +1198,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                             .unwrap_or(false)
                 });
             final_report = json!({
-                "status": if terminal && batch_status == "completed" && item_count == expected_item_count as i64 && jobs_total == expected_item_count as i64 && all_completed && next_item_observed && ffmpeg_stage_observed { "PASS" } else { "FAIL" },
+                "status": if terminal && batch_status == "completed" && item_count == expected_item_count as i64 && jobs_total == expected_item_count as i64 && all_completed && next_item_observed && ffmpeg_stage_observed && (!pause_resume_required || pause_resume_cycle_succeeded) { "PASS" } else { "FAIL" },
                 "batchId": batch_id,
                 "batchStatus": batch_status,
                 "itemCount": item_count,
@@ -1186,6 +1206,9 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                 "items": rows,
                 "nextItemObserved": next_item_observed,
                 "ffmpegStageObserved": ffmpeg_stage_observed,
+                "pauseResumeCycleAttempted": pause_resume_attempted,
+                "pauseResumeCycleSucceeded": pause_resume_cycle_succeeded,
+                "pauseResumeError": pause_resume_error,
                 "outputFilesValid": all_completed,
                 "noPhantomRows": rows.len() == expected_item_count && jobs_total == expected_item_count as i64
             });
@@ -1193,6 +1216,27 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                 break;
             }
             drop(connection);
+            if let Some(job_id) = pause_resume_target {
+                let pause_result = crate::commands::downloads::set_job_status(
+                    job_id,
+                    "paused".into(),
+                    app_for_control.state::<LocalState>(),
+                );
+                match pause_result {
+                    Ok(()) => {
+                        let resume_result = crate::commands::downloads::set_job_status(
+                            job_id,
+                            "running".into(),
+                            app_for_control.state::<LocalState>(),
+                        );
+                        match resume_result {
+                            Ok(()) => pause_resume_cycle_succeeded = true,
+                            Err(error) => pause_resume_error = Some(error),
+                        }
+                    }
+                    Err(error) => pause_resume_error = Some(error),
+                }
+            }
             thread::sleep(Duration::from_millis(100));
         }
         if let Ok(serialized) = serde_json::to_vec_pretty(&final_report) {

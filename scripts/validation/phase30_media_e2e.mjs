@@ -146,6 +146,7 @@ let ffmpegStageObserved = false;
 const processingStartedAt = new Map();
 const processingDurationsMs = new Map();
 const processingStates = new Set(['probing', 'validating', 'verifying', 'converting', 'finalizing']);
+const pauseResumeRequired = process.env.CDM_MEDIA_E2E_PAUSE_RESUME === '1';
 while (Date.now() < deadline) {
   const acceptanceReport = readAcceptanceReport();
   if (acceptanceReport?.status === 'FAIL') {
@@ -176,9 +177,10 @@ while (Date.now() < deadline) {
       const allCompleted = rows.length === 3 && rows.every((row) => row.itemStatus === 'completed' && row.jobStatus === 'completed' && !row.error && fs.existsSync(row.outputPath) && fs.statSync(row.outputPath).size > 1024);
       report = {
         ...snapshot,
-        status: snapshot.batchStatus === 'completed' && rows.length === 3 && snapshot.jobsTotal === 3 && allCompleted && nextItemObserved && ffmpegStageObserved ? 'PASS' : 'FAIL',
+        status: snapshot.batchStatus === 'completed' && rows.length === 3 && snapshot.jobsTotal === 3 && allCompleted && nextItemObserved && ffmpegStageObserved && (!pauseResumeRequired || acceptanceReport?.pauseResumeCycleSucceeded === true) ? 'PASS' : 'FAIL',
         nextItemObserved,
         ffmpegStageObserved,
+        pauseResumeCycleSucceeded: pauseResumeRequired ? acceptanceReport?.pauseResumeCycleSucceeded === true : null,
         processingDurationsMs: rows.map((row) => ({
           position: row.position,
           durationMs: processingDurationsMs.get(Number(row.position)) ?? null
