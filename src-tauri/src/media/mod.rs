@@ -1564,8 +1564,8 @@ mod failure_state_tests {
         let connection = Connection::open(&path).expect("open temporary database");
         connection
             .execute_batch(
-                "CREATE TABLE jobs(id INTEGER PRIMARY KEY,status TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '');
-                 CREATE TABLE media_jobs(job_id INTEGER PRIMARY KEY,error TEXT,resolution_state TEXT NOT NULL);
+                "CREATE TABLE jobs(id INTEGER PRIMARY KEY,status TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE media_jobs(job_id INTEGER PRIMARY KEY,error TEXT,resolution_state TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
                  CREATE TABLE playlist_items(job_id INTEGER PRIMARY KEY,status TEXT NOT NULL,resolution_state TEXT NOT NULL,last_error TEXT);
                  INSERT INTO jobs(id,status) VALUES(1,'running');
                  INSERT INTO media_jobs(job_id,resolution_state) VALUES(1,'verifying');

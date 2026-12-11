@@ -1253,7 +1253,7 @@ mod resume_handoff_tests {
         let mut connection = rusqlite::Connection::open_in_memory().unwrap();
         connection
             .execute_batch(
-                "CREATE TABLE jobs(id INTEGER PRIMARY KEY,status TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '');
+                "CREATE TABLE jobs(id INTEGER PRIMARY KEY,status TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
                  CREATE TABLE playlist_items(job_id INTEGER NOT NULL,status TEXT NOT NULL);
                  INSERT INTO jobs(id,status) VALUES(1,'queued'),(2,'paused');
                  INSERT INTO playlist_items(job_id,status) VALUES(1,'queued'),(2,'paused');",
