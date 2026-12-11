@@ -359,11 +359,13 @@ export function downloadRowState(job, locale = 'es', now = new Date()) {
   const transferPrimary = completed && displayedTotal
       ? formatBytes(displayedTotal)
       : processing
-        ? 'Procesando…'
+        ? Number(job.downloadedBytes) > 0
+          ? `${formatBytes(job.downloadedBytes)}${displayedTotal ? ' /' : ''}`
+          : 'Procesando…'
       : displayedTotal
         ? `${formatBytes(job.downloadedBytes)} /`
         : formatBytes(job.downloadedBytes);
-  const transferSecondary = !processing && !completed && displayedTotal ? totalLabel : '';
+  const transferSecondary = !completed && displayedTotal ? totalLabel : '';
   const completedDate = completed
     ? completionDateParts(job.completedAtMs || (job.updatedAt ? Date.parse(job.updatedAt) : 0), locale, now)
     : null;
@@ -455,7 +457,7 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
     </div>
     <div class="dm-item-progress${processing ? ' is-processing' : ''}" data-dm-analyzing="${processing ? 'true' : 'false'}">${processing && job.processingProgress === null ? `<div class="dm-progress-wrap dm-progress-processing-wrap"><div class="dm-progress dm-progress-processing is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="${escapeHtml(statusText)}"><i aria-hidden="true"></i></div></div>` : progressMarkup(job)}</div>
     <strong class="dm-item-percentage">${escapeHtml(progressValueLabel(job))}</strong>
-     <div class="dm-item-transfer ${processing ? 'is-processing' : ''}" aria-label="${escapeHtml([transferPrimary, transferSecondary].filter(Boolean).join(' · '))}">${processing ? '' : `<strong>${escapeHtml(transferPrimary)}</strong>${transferSecondary ? `<small>${escapeHtml(transferSecondary)}</small>` : ''}`}</div>
+     <div class="dm-item-transfer ${processing ? 'is-processing' : ''}" aria-label="${escapeHtml([transferPrimary, transferSecondary].filter(Boolean).join(' · '))}"><strong>${escapeHtml(transferPrimary)}</strong>${transferSecondary ? `<small>${escapeHtml(transferSecondary)}</small>` : ''}</div>
     ${taskActionMarkup}
   </article>${alternativesMarkup(job, recovery)}`;
 }

@@ -27,7 +27,7 @@ El trabajo se hizo en la rama remota de GitHub. No abrí la app en el PC del usu
 - E2E MP3: tres salidas sintéticas completadas y validadas con FFprobe.
 - E2E MP4: tres salidas sintéticas con video completadas y validadas con FFprobe.
 - La compilación `microsoft-store` pasó en Quality #292.
-- En el HEAD e960f56acdde90e94dce6c4583aab61f614bfb68, las regresiones nuevas aún esperan su CI de Windows y Security.
+- En el HEAD fe37f2cb818962998a0504e30af39cdf07400a4e, Security #308 pasó; Quality #296 sigue ejecutándose en Windows.
 - CI avisó que acciones fijadas de checkout/setup-node usan un runtime Node 20 obsoleto y que algunos scripts/dependencias emitieron avisos de deprecación de Node. No bloquearon el resultado.
 
 ## Hallazgos revisados y riesgos pendientes
@@ -35,6 +35,10 @@ El trabajo se hizo en la rama remota de GitHub. No abrí la app en el PC del usu
 ### Alta: tamaño final oculto tras una estimación
 
 Corregido en la rama de este informe: el backend entrega `final_size` para trabajos HTTP completados, pero el modelo de la interfaz lo descartaba cuando `total_bytes_estimated` seguía marcado. Ahora se prefiere un `final_size` positivo confirmado y se usa `total_bytes` solo si no era estimado. Una regresión cubre ambos casos, incluido el caso que debe seguir sin inventar un tamaño exacto. Esto corrige los trabajos cuyo backend ya proporciona el tamaño final; no puede deducir el tamaño total de una descarga activa si el servidor no lo informa.
+
+### Media: tamaño y bytes ocultos durante el procesamiento
+
+Corregido en la rama de este informe: al entrar en validación, la interfaz ocultaba el área de transferencia aunque ya tuviera los bytes recibidos y el tamaño total. Ahora mantiene visibles esos datos junto al indicador de procesamiento, para que una validación larga no parezca una descarga congelada. La prueba dirigida comprueba estado, texto visible y la regla CSS que lo escondía.
 
 ### Alta: repintado lento de tamaños de playlist
 
@@ -82,7 +86,7 @@ Fuentes: [yt-dlp releases](https://github.com/yt-dlp/yt-dlp/releases), [Deno rel
 
 ## Plan recomendado
 
-1. Revisar el nuevo gate Microsoft Store y mantener PR #74 como borrador hasta la revisión del propietario.
+1. Revisar el nuevo gate Microsoft Store y mantener PR #76 como borrador hasta la revisión del propietario.
 2. Añadir E2E de pausa/reanudación con servidor y archivos sintéticos; medir archivos pequeños, medianos y grandes incluyendo CPU/E/S.
 3. Métricas antiguas: corrección añadida (30 minutos); verificar CI y reproducción con fuentes controladas. La calidad y el motivo del fallback siguen por instrumentar.
 4. Repintado por fila y pausa desconectada: corrección añadida; medir con playlists grandes y luego decidir concurrencia.
