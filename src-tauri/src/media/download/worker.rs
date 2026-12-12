@@ -26,7 +26,9 @@ use super::super::{
     YOUTUBE_WEB_SAFARI_HLS_PROFILE, YOUTUBE_WEB_SAFARI_HLS_SELECTOR,
 };
 use super::progress::{ensure_media_job_running, set_media_processing_stage};
-use super::validation::{ensure_windows_compatible_mp4, validate_downloaded_media};
+use super::validation::{
+    ensure_windows_compatible_mp4, validate_downloaded_media, MediaValidationRequirements,
+};
 use crate::dispatcher;
 use crate::{
     configure_connection, kill_process_tree, register_external_process, unique_destination,
@@ -1195,9 +1197,11 @@ pub(crate) fn run_media_worker_inner(
     validate_downloaded_media(
         runtime,
         &compatible_path,
-        &output_mode,
-        super::super::selector_requested_fps(&selector),
-        resolved_expected_duration,
+        MediaValidationRequirements {
+            output_mode: &output_mode,
+            requested_fps: super::super::selector_requested_fps(&selector),
+            expected_duration_seconds: resolved_expected_duration,
+        },
         &connection,
         &external_processes,
         id,

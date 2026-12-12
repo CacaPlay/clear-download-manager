@@ -465,16 +465,25 @@ fn frame_rate(value: &str) -> Option<f64> {
     (rate.is_finite() && rate > 0.0).then_some(rate)
 }
 
+pub(crate) struct MediaValidationRequirements<'a> {
+    pub(crate) output_mode: &'a str,
+    pub(crate) requested_fps: Option<u32>,
+    pub(crate) expected_duration_seconds: Option<f64>,
+}
+
 pub(crate) fn validate_downloaded_media(
     runtime: &MediaRuntimePaths,
     path: &Path,
-    output_mode: &str,
-    requested_fps: Option<u32>,
-    expected_duration_seconds: Option<f64>,
+    requirements: MediaValidationRequirements<'_>,
     connection: &Connection,
     external_processes: &ExternalProcessRegistry,
     id: i64,
 ) -> Result<(), String> {
+    let MediaValidationRequirements {
+        output_mode,
+        requested_fps,
+        expected_duration_seconds,
+    } = requirements;
     ensure_media_job_running(connection, id)?;
     let extension = path
         .extension()
