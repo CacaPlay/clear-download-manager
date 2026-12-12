@@ -23,7 +23,15 @@ test('failed download rows show their diagnostic detail', () => {
   }, 0, null, null, null, null);
 
   assert.match(html, /dm-item-error-detail/);
-  assert.match(html, /HTTP Error 403: Forbidden/);
+  assert.match(html, /title="HTTP Error 403: Forbidden"/);
+  assert.match(html, /El servidor rechazó el acceso/);
+});
+
+test('recognized disk errors show a recovery instruction in the active locale', () => {
+  const html = downloadRowMarkup({ id: 43, title: 'Media', status: 'failed',
+    detail: 'ENOSPC: disk full', kind: 'media' }, 0, null, null, null, null, false, new Set(), 'en');
+  assert.match(html, /Free up space or choose another folder before retrying/);
+  assert.match(html, /title="ENOSPC: disk full"/);
 });
 
 test('failed download details are escaped before rendering', () => {

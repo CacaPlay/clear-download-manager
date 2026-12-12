@@ -139,6 +139,8 @@ fn queue_media_download_with_filename(
     let allowed_modes = [
         "video_mp4",
         "video_webm",
+        "video_mkv",
+        "audio_opus",
         "audio_mp3",
         "audio_m4a",
         "audio_flac",

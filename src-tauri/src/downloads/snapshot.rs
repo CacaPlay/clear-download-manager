@@ -206,6 +206,10 @@ pub(crate) fn snapshot_extension(output_mode: Option<&str>, destination: &str) -
             Some("mp4")
         } else if normalized.starts_with("video_webm") {
             Some("webm")
+        } else if normalized.starts_with("video_mkv") {
+            Some("mkv")
+        } else if normalized.starts_with("audio_opus") {
+            Some("opus")
         } else if normalized.starts_with("audio_mp3") {
             Some("mp3")
         } else if normalized.starts_with("audio_m4a") {

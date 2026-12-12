@@ -1,3 +1,4 @@
+import { bandwidthProfileTarget, bandwidthStorage, isValidBandwidthLimit, rememberBandwidthLimit } from './modules/settings/bandwidth-profile.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
 import { renderDownloadManager, bindDownloadManager, patchDownloadManagerAppearance, patchDownloadManagerLive, forceDownloadManagerAllView, clearDownloadManagerSearchState, setOptimisticJobStatus, isTransientUiOpen } from './download-manager/index.js?v=0.95.5-ui-redesign-20260930-r2';
 import { runtimeState } from './download-manager/state.js';
@@ -939,7 +940,7 @@ function hydrateExperienceSettings(raw = {}) {
 
 function normalizeBandwidthSettings(raw = {}) {
   const bytes = Number(raw?.bytesPerSecond);
-  if (raw?.mode !== 'limited' || !Number.isSafeInteger(bytes) || bytes < 64_000 || bytes > 10_000_000_000) {
+  if (raw?.mode !== 'limited' || !isValidBandwidthLimit(bytes)) {
     return { mode: 'unlimited' };
   }
   return { mode: 'limited', bytesPerSecond: bytes };
@@ -959,24 +960,32 @@ function hydrateBandwidthEditor(settings = appState.bandwidthSettings) {
   appState.bandwidthEditorMode = null;
 }
 
+let bandwidthSavePending = false;
+
 async function persistBandwidthSettings(settings) {
   let normalized;
   if (settings?.mode === 'unlimited') {
     normalized = { mode: 'unlimited' };
   } else {
     const bytesPerSecond = Number(settings?.bytesPerSecond);
-    if (settings?.mode !== 'limited' || !Number.isSafeInteger(bytesPerSecond) || bytesPerSecond < 64_000 || bytesPerSecond > 10_000_000_000) {
+    if (settings?.mode !== 'limited' || !isValidBandwidthLimit(bytesPerSecond)) {
       throw new Error('La velocidad debe estar entre 64 KB/s y 10 000 MB/s');
     }
     normalized = { mode: 'limited', bytesPerSecond };
   }
-  if (previewMode) {
-    hydrateBandwidthEditor(normalized);
-    return normalized;
+  if (bandwidthSavePending) throw new Error('Espera a que se guarde el límite actual.');
+  bandwidthSavePending = true;
+  const previous = appState.bandwidthSettings;
+  try {
+    const saved = previewMode ? normalized : await invoke('save_bandwidth_settings', { settings: normalized });
+    hydrateBandwidthEditor(saved);
+    const storage = bandwidthStorage();
+    rememberBandwidthLimit(previous, storage);
+    rememberBandwidthLimit(appState.bandwidthSettings, storage);
+    return appState.bandwidthSettings;
+  } finally {
+    bandwidthSavePending = false;
   }
-  const saved = await invoke('save_bandwidth_settings', { settings: normalized });
-  hydrateBandwidthEditor(saved);
-  return appState.bandwidthSettings;
 }
 
 function normalizeDownloadConcurrency(raw = {}) {
@@ -1469,6 +1478,21 @@ function bindEvents() {
     appState.settingsCategory = button.dataset.settingsCategory || 'general';
     render();
   }));
+  document.querySelector('[data-bandwidth-profile-toggle]')?.addEventListener('click', async (event) => {
+    if (bandwidthSavePending) return;
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const target = bandwidthProfileTarget(appState.bandwidthSettings, bandwidthStorage());
+      const saved = await persistBandwidthSettings(target);
+      render();
+      document.querySelector('[data-bandwidth-profile-toggle]')?.focus();
+      showToast(saved.mode === 'limited' ? 'Velocidad limitada' : 'Sin límite de velocidad', 'success');
+    } catch (error) {
+      button.disabled = false;
+      showToast(String(error), 'error');
+    }
+  });
   document.querySelector('#bandwidth-limit-select')?.addEventListener('change', async (event) => {
     const value = event.currentTarget.value;
     if (value === 'custom') {

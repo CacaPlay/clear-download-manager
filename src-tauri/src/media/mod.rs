@@ -595,13 +595,29 @@ fn windows_mp4_selector(requested: &str) -> String {
     }
 }
 
+fn selector_requested_fps(selector: &str) -> Option<u32> {
+    if selector.contains("[fps>=29][fps<=31]") {
+        Some(30)
+    } else if selector.contains("[fps>=59][fps<=61]") {
+        Some(60)
+    } else {
+        None
+    }
+}
+
+fn selector_has_explicit_fps(selector: &str) -> bool {
+    selector_requested_fps(selector).is_some()
+}
+
 fn media_format_selector(
     parsed_source: &Url,
     selector: &str,
     output_mode: &str,
     extractor_args: &str,
 ) -> String {
-    if is_youtube_web_safari_hls_attempt(parsed_source, extractor_args) {
+    if selector_has_explicit_fps(selector)
+        || is_youtube_web_safari_hls_attempt(parsed_source, extractor_args)
+    {
         selector.to_string()
     } else if media_host_is(parsed_source, "tiktok.com") && output_mode == "video_mp4" {
         tiktok_primary_format_selector(selector).unwrap_or_else(|| windows_mp4_selector(selector))
@@ -1015,9 +1031,15 @@ fn build_media_download_command(
         "audio_flac" | "audio_flac_hires" | "audio_flac_max" => {
             command.args(["--extract-audio", "--audio-format", "flac"]);
         }
+        "audio_opus" => {
+            command.args(["--extract-audio", "--audio-format", "opus"]);
+        }
         "audio_best" => {}
         "video_webm" => {
             command.args(["--merge-output-format", "webm"]);
+        }
+        "video_mkv" => {
+            command.args(["--merge-output-format", "mkv", "--remux-video", "mkv"]);
         }
         "source" => {}
         _ => {

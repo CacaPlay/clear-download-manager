@@ -1,7 +1,7 @@
 import { jobsForSection, normalizeJobs, normalizePreferences, resolveTheme, sectionForLayout, selectedJob } from './core/model.js';
 import { APPEARANCE_REVISION, DEFAULT_PROGRESS_ACTIVE_COLOR, DEFAULT_PROGRESS_COMPLETED_COLOR } from './core/constants.js';
 import { renderZenSidebar } from './view/zen-sidebar.js?v=0.95.5-ui-redesign-20260929-r1';
-import { bulkDeleteDialog, cancelDialog, clipboardPreviewDialog, deleteDialog, extensionDialog, feedbackDialog, newsDetailsDialog, newsImageDialog, recoveryDialog, renameDialog, scheduleDialog, torrentDialog, updateDialog, videoSearchDialog } from './view/dialogs.js';
+import { batchLinksDialog, bulkDeleteDialog, cancelDialog, clipboardPreviewDialog, deleteDialog, extensionDialog, feedbackDialog, newsDetailsDialog, newsImageDialog, recoveryDialog, renameDialog, scheduleDialog, torrentDialog, updateDialog, videoSearchDialog } from './view/dialogs.js';
 import { applyOptimisticJobStatuses, createVirtualizationDescriptor, runtimeState } from './state.js';
 import { patchDownloadManagerLiveCore, scheduleVirtualListUpdate } from './live.js';
 import { bindDownloadManagerEvents } from './events.js?v=0.95.5-ui-redesign-20260929-r1';
@@ -74,6 +74,7 @@ export function patchDownloadManagerAppearance(appearance = {}) {
 function renderModal(jobs, context = {}) {
   const job = jobs.find((entry) => entry.id === runtimeState.modalJobId) || null;
   if (runtimeState.modal === 'video-search') return videoSearchDialog(runtimeState);
+  if (runtimeState.modal === 'batch-links') return batchLinksDialog(runtimeState);
   if (runtimeState.modal === 'torrent') return torrentDialog(runtimeState);
   if (runtimeState.modal === 'cancel') return cancelDialog(job);
   if (runtimeState.modal === 'delete') return deleteDialog(runtimeState, job);

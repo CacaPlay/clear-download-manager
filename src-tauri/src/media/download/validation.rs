@@ -459,10 +459,17 @@ pub(crate) fn ensure_windows_compatible_mp4(
     Ok(converted)
 }
 
+fn frame_rate(value: &str) -> Option<f64> {
+    let (numerator, denominator) = value.split_once('/')?;
+    let rate = numerator.parse::<f64>().ok()? / denominator.parse::<f64>().ok()?;
+    (rate.is_finite() && rate > 0.0).then_some(rate)
+}
+
 pub(crate) fn validate_downloaded_media(
     runtime: &MediaRuntimePaths,
     path: &Path,
     output_mode: &str,
+    requested_fps: Option<u32>,
     expected_duration_seconds: Option<f64>,
     connection: &Connection,
     external_processes: &ExternalProcessRegistry,
@@ -476,6 +483,14 @@ pub(crate) fn validate_downloaded_media(
         .to_ascii_lowercase();
     if matches!(extension.as_str(), "part" | "ytdl" | "tmp" | "temp") {
         return Err("yt-dlp informó un archivo temporal en lugar del resultado final".into());
+    }
+    let expected = super::worker::expected_output_extensions(output_mode);
+    if matches!(
+        output_mode,
+        "video_mkv" | "video_webm" | "audio_opus" | "audio_flac"
+    ) && !expected.contains(&extension.as_str())
+    {
+        return Err("El archivo final no tiene el formato solicitado".into());
     }
     let size = wait_for_stable_file(path)?;
     let minimum_size = if expected_duration_seconds.unwrap_or(0.0) >= 30.0 {
@@ -498,7 +513,7 @@ pub(crate) fn validate_downloaded_media(
             "-v",
             "error",
             "-show_entries",
-            "format=duration,format_name,size:stream=codec_type,codec_name,duration",
+            "format=duration,format_name,size:stream=codec_type,codec_name,duration,avg_frame_rate",
             "-of",
             "json",
         ])
@@ -572,6 +587,17 @@ pub(crate) fn validate_downloaded_media(
     if output_mode.starts_with("video_") && (!has_video || !has_audio) {
         return Err("El archivo final no contiene las pistas de vídeo y audio solicitadas".into());
     }
+    if let Some(requested) = requested_fps {
+        let rate = streams
+            .iter()
+            .find(|stream| stream.get("codec_type").and_then(Value::as_str) == Some("video"))
+            .and_then(|stream| stream.get("avg_frame_rate"))
+            .and_then(Value::as_str)
+            .and_then(frame_rate);
+        if !rate.is_some_and(|fps| (fps - f64::from(requested)).abs() <= 1.0) {
+            return Err(format!("El archivo final no se pudo verificar a {requested} FPS. Prueba Original u otra calidad."));
+        }
+    }
     if output_mode == "source" && !has_audio && !has_video {
         return Err("El archivo final no contiene pistas multimedia".into());
     }
@@ -605,7 +631,15 @@ pub(crate) fn validate_downloaded_media(
 
 #[cfg(test)]
 mod validation_progress_tests {
-    use super::ffmpeg_validation_progress;
+    use super::{ffmpeg_validation_progress, frame_rate};
+
+    #[test]
+    fn probe_rate_accepts_fractional_fps_and_rejects_unknown() {
+        assert_eq!(frame_rate("60/1"), Some(60.0));
+        assert!((frame_rate("30000/1001").unwrap() - 29.97).abs() < 0.001);
+        assert_eq!(frame_rate("0/0"), None);
+        assert_eq!(frame_rate("N/A"), None);
+    }
 
     #[test]
     fn ffmpeg_timeline_is_mapped_to_bounded_validation_percent() {

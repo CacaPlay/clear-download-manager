@@ -4,6 +4,8 @@ export const runtimeState = {
   preferences: loadDownloadManagerPreferences(),
   locale: 'es',
   modal: '',
+  batchLinkText: '',
+  batchLinkReview: null,
   modalJobId: null,
   modalNewsId: '',
   modalNewsImage: '',
@@ -74,10 +76,7 @@ export const searchState = {
   timer: 0,
   inFlight: false,
   queued: null,
-  cache: new Map(),
-  remoteQuery: '',
-  remoteResults: [],
-  remoteExpiresAt: 0
+  cache: new Map()
 };
 
 export const thumbnailState = {

@@ -20,6 +20,12 @@
     ]
   },
   "bundle": {
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "windows": {
+      "nsis": {
+        "installerHooks": null,
+        "startMenuFolder": "Clear Download Manager Test"
+      }
+    }
   }
 }

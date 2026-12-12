@@ -162,6 +162,9 @@ fn startup_command_line() -> Result<String, String> {
 /// The setting is deliberately kept in the per-user Run key so no elevation
 /// or service is required and uninstallers can remove it safely.
 pub fn startup_status() -> Value {
+    if crate::is_test_edition() {
+        return json!({ "supported": false, "enabled": false, "mode": "background" });
+    }
     #[cfg(windows)]
     {
         let enabled = hidden_command("reg.exe")
@@ -185,6 +188,9 @@ pub fn startup_status() -> Value {
 /// Enables or disables the per-user Windows startup entry. The command is
 /// idempotent and never opens a console window.
 pub fn set_startup_enabled(enabled: bool) -> Result<Value, String> {
+    if crate::is_test_edition() {
+        return Err("El inicio automático está desactivado en la edición Test".to_string());
+    }
     #[cfg(windows)]
     {
         let output = if enabled {
@@ -558,6 +564,11 @@ fn bridge_root() -> PathBuf {
     let root = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir);
+    if crate::is_test_edition() {
+        return root
+            .join("ClearDownloadManager-Test")
+            .join("ExtensionBridge");
+    }
     #[cfg(feature = "qa-component-manager")]
     {
         return root.join("CDM-QA").join("ExtensionBridge");
@@ -609,6 +620,9 @@ fn read_extension_state() -> Value {
 
 #[tauri::command]
 pub fn publish_extension_state(state: Value) -> Result<Value, String> {
+    if crate::is_test_edition() {
+        return Ok(json!({ "published": false }));
+    }
     let mut state = state;
     if !state.is_object() {
         return Err("El estado de la extensión debe ser un objeto".to_string());
@@ -690,6 +704,9 @@ pub fn initialize_app_bridge() -> Result<(), String> {
 
 #[cfg(any(not(feature = "qa-component-manager"), feature = "qa-extension-bridge"))]
 pub fn initialize_app_bridge() -> Result<(), String> {
+    if crate::is_test_edition() {
+        return Ok(());
+    }
     fs::create_dir_all(inbox_dir()).map_err(|error| error.to_string())?;
     let _ = ensure_extension_host_registration();
     if APP_LOCK.get().is_none() && !claim_primary_app_instance()? {
@@ -1031,6 +1048,9 @@ fn write_message(writer: &mut impl Write, value: &Value) -> io::Result<()> {
 }
 
 pub fn run_native_messaging_host() {
+    if crate::is_test_edition() {
+        return;
+    }
     configure_binary_stdio();
     let origin = native_origin_from_args();
     let stdin = io::stdin();
@@ -1058,6 +1078,9 @@ pub fn run_native_messaging_host() {
 
 #[tauri::command]
 pub fn extension_bridge_status() -> Value {
+    if crate::is_test_edition() {
+        return json!({ "prepared": false, "configured": false, "registered": false, "automaticRegistration": false, "supportedBrowsers": [] });
+    }
     let config = extension_config();
     let chromium_ids = clean_chromium_extension_ids(&config);
     let firefox_ids = clean_firefox_extension_ids(&config);

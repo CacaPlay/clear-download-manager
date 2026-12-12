@@ -124,8 +124,12 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10,
   const cached = searchState.cache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
   if (cached) searchState.cache.delete(cacheKey);
-  const timeout = new Promise((_, reject) => window.setTimeout(() => reject(new Error('suggestion-timeout')), UNIFIED_SUGGESTION_TIMEOUT_MS));
-  const isCurrent = () => requestId === runtimeState.unifiedRequestId && query === runtimeState.unifiedQuery;
+  let timeoutId;
+  const timeout = new Promise((_, reject) => {
+    timeoutId = window.setTimeout(() => reject(new Error('suggestion-timeout')), UNIFIED_SUGGESTION_TIMEOUT_MS);
+  });
+  // The query passed to the provider is trimmed; the input retains whitespace.
+  const isCurrent = () => requestId === runtimeState.unifiedRequestId;
   const invokePage = () => invokeWithOptionalComponent(
     (command, args) => context.invoke?.(command, args),
     'search_video_suggestions_page',
@@ -171,38 +175,18 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10,
       }
     }
   );
-  const request = Promise.race([
-    Promise.resolve(invokePage()).then(result => result || []),
-    timeout
-  ]);
-  searchState.cache.set(cacheKey, { value: request, expiresAt: Date.now() + UNIFIED_SUGGESTION_TIMEOUT_MS });
-  let result;
   try {
-    result = await request;
-  } catch (error) {
-    if (searchState.cache.get(cacheKey)?.value === request) searchState.cache.delete(cacheKey);
-    throw error;
+    // Native search deduplicates equivalent in-flight calls. Keep UI callbacks
+    // (notably installation prompts) bound to this specific input request.
+    const result = await Promise.race([Promise.resolve(invokePage()), timeout]) || [];
+    if (isCurrent()) {
+      searchState.cache.set(cacheKey, { value: result, expiresAt: Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS });
+      while (searchState.cache.size > UNIFIED_SUGGESTION_CACHE_LIMIT) searchState.cache.delete(searchState.cache.keys().next().value);
+    }
+    return result;
+  } finally {
+    window.clearTimeout(timeoutId);
   }
-  searchState.cache.delete(cacheKey);
-  searchState.cache.set(cacheKey, { value: result, expiresAt: Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS });
-  while (searchState.cache.size > UNIFIED_SUGGESTION_CACHE_LIMIT) searchState.cache.delete(searchState.cache.keys().next().value);
-  return result;
-}
-
-function normalizedUnifiedQuery(value = '') {
-  return String(value || '').trim().toLocaleLowerCase('es');
-}
-
-function reusableUnifiedRemoteResults(query) {
-  const target = normalizedUnifiedQuery(query);
-  const base = normalizedUnifiedQuery(searchState.remoteQuery);
-  if (!target || !base || !searchState.remoteResults.length || searchState.remoteExpiresAt <= Date.now()) return null;
-  if (!target.startsWith(base) && !base.startsWith(target)) return null;
-  const filtered = searchState.remoteResults.filter((item) => {
-    const text = [item?.title, item?.creator, item?.uploader].filter(Boolean).join(' ').toLocaleLowerCase('es');
-    return text.includes(target);
-  });
-  return filtered.length ? filtered : null;
 }
 
 async function drainUnifiedSuggestionRequest(request) {
@@ -210,20 +194,16 @@ async function drainUnifiedSuggestionRequest(request) {
   if (requestId !== runtimeState.unifiedRequestId || query !== runtimeState.unifiedQuery) return;
   let firstDisplayed = false;
   try {
-    const reused = reusableUnifiedRemoteResults(query);
-    const first = reused || await invokeSuggestionSearch(context, query.trim(), requestId, 10, 0);
+    const first = await invokeSuggestionSearch(context, query.trim(), requestId, 10, 0);
     const results = Array.isArray(first) ? first : [];
     const stale = requestId !== runtimeState.unifiedRequestId || query !== runtimeState.unifiedQuery;
     if (!stale) {
       runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(results, query);
       firstDisplayed = true;
-      searchState.remoteQuery = query;
-      searchState.remoteResults = results;
-      searchState.remoteExpiresAt = Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS;
       const liveInput = document.querySelector('[data-dm-unified-input]');
       if (liveInput && liveInput.value === query) paintUnifiedSearch(context, liveInput);
     }
-    if (!reused && !stale) {
+    if (!stale) {
       let combined = results;
       try {
         const second = await invokeSuggestionSearch(context, query.trim(), requestId, 10, 10);
@@ -233,8 +213,6 @@ async function drainUnifiedSuggestionRequest(request) {
       }
       const stillCurrent = requestId === runtimeState.unifiedRequestId && query === runtimeState.unifiedQuery;
       if (stillCurrent) {
-        searchState.remoteResults = combined;
-        searchState.remoteExpiresAt = Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS;
         runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(combined, query);
         const liveInput = document.querySelector('[data-dm-unified-input]');
         if (liveInput && liveInput.value === query) paintUnifiedSearch(context, liveInput);
@@ -289,12 +267,7 @@ export function scheduleUnifiedSuggestions(context, input) {
   // empty, validated Search request is an existing IPC path and never spawns
   // yt-dlp; it only advances cancellation for work no longer relevant.
   void Promise.resolve(context.invoke?.('search_video_suggestions', { query: '', limit: 1 })).catch(() => {});
-  if (!runtimeState.unifiedSuggestionBusy) {
-    // Avanza el token nativo para detener un yt-dlp que siga resolviendo la
-    // consulta anterior al borrar el texto o cambiar a una URL.
-    void Promise.resolve(context.invoke?.('search_video_suggestions', { query: '', limit: 1 })).catch(() => {});
-    return;
-  }
+  if (!runtimeState.unifiedSuggestionBusy) return;
   searchState.timer = window.setTimeout(() => {
     void drainUnifiedSuggestionRequest({ context, query, requestId });
   }, UNIFIED_SUGGESTION_DEBOUNCE_MS);

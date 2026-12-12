@@ -746,7 +746,8 @@ fn download_artifact_compatible(
     selector: &str,
     output_mode: &str,
 ) -> bool {
-    if artifact.provider != media_provider_key(parsed)
+    if super::selector_has_explicit_fps(selector)
+        || artifact.provider != media_provider_key(parsed)
         || artifact.request_url != parsed.as_str()
         || artifact.session_fingerprint != expected_session
         || !matches!(
@@ -799,10 +800,10 @@ fn download_artifact_compatible(
     }
 
     match output_mode {
-        "audio_best" | "audio_mp3" | "audio_m4a" | "audio_flac" | "audio_flac_hires"
-        | "audio_flac_max" => has_audio,
+        "audio_best" | "audio_mp3" | "audio_m4a" | "audio_opus" | "audio_flac"
+        | "audio_flac_hires" | "audio_flac_max" => has_audio,
         "source" => has_audio || has_video,
-        "video_mp4" | "video_webm" => has_video && has_audio,
+        "video_mp4" | "video_webm" | "video_mkv" => has_video && has_audio,
         _ => false,
     }
 }

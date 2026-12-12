@@ -1,3 +1,4 @@
+import { MAX_BATCH_TEXT } from '../batch-links.js';
 import { escapeHtml } from '../core/model.js';
 import { dmFileAsset, dmIcon, dmPlaylistLogo } from './icons.js';
 import { dialogShell, updateProgressMarkup } from './shared.js';
@@ -41,6 +42,15 @@ export function videoSearchDialog(state) {
   const body = `<section class="dm-video-search-box"><label>${dmIcon('search')}<input id="dm-video-query" value="${escapeHtml(state.videoSearchQuery || '')}" placeholder="Título, artista, canal o descripción"><button data-dm-run-video-search>Buscar</button></label><p>La búsqueda se realiza mediante el resolvedor local. Nada se envía fuera del dispositivo.</p></section>
     <section class="dm-search-results">${searchResults}</section>`;
   return dialogShell('video-search', 'Buscar vídeos', body);
+}
+
+export function batchLinksDialog(state) {
+  const reviewed = state.batchLinkReview;
+  const list = (reviewed?.links || []).map((url, index) => `<button type="button" class="dm-secondary-button" data-dm-batch-prepare="${index}" title="${escapeHtml(url)}">Preparar: ${escapeHtml(url.length > 90 ? url.slice(0, 90) + '…' : url)}</button>`).join('');
+  const summary = reviewed ? `<p role="status" data-dm-batch-status>${reviewed.links.length} listos para revisar · ${reviewed.duplicates} repetidos · ${reviewed.invalid} no válidos · ${reviewed.skipped} sobre el límite</p>` : '';
+  return dialogShell('batch-links', 'Revisar varios enlaces',
+    `<label>Un enlace HTTP o HTTPS por línea <textarea class="dm-input" rows="6" maxlength="${MAX_BATCH_TEXT}" data-dm-batch-text>${escapeHtml(state.batchLinkText || '')}</textarea></label><p>La revisión no descarga nada. Prepara cada enlace para elegir qué hacer con él.</p>${summary}${list ? `<div class="dm-modal-form">${list}</div>` : ''}`,
+    '<button type="button" data-dm-modal-close>Cerrar</button><button type="button" class="dm-primary-button" data-dm-batch-review>Revisar enlaces</button>');
 }
 
 export function torrentDialog(state) {

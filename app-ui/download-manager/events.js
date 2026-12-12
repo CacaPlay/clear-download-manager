@@ -1,3 +1,4 @@
+import { reviewBatchLinks } from './batch-links.js';
 import { isPlayableJob, isVisuallySelected, jobsForSection, normalizeJobs, normalizePreferences, playlistJobId, resolveTheme, sectionForLayout } from './core/model.js';
 import { bindDownloadManagerActions, changeDownloadPriority } from './actions.js';
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
@@ -1047,6 +1048,33 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     if (!value) { context.onToast?.('El portapapeles no contiene un enlace compatible.', 'error'); return; }
     runtimeState.unifiedQuery = value;
     await submitUnifiedInput(context, value, rerender);
+  }));
+  root.querySelector('[data-dm-batch-open]')?.addEventListener('click', () => {
+    runtimeState.addMenuOpen = false;
+    runtimeState.modal = 'batch-links';
+    rerenderNow();
+  });
+  root.querySelector('[data-dm-batch-text]')?.addEventListener('input', (event) => {
+    runtimeState.batchLinkText = event.currentTarget.value;
+    runtimeState.batchLinkReview = null;
+    root.querySelectorAll('[data-dm-batch-prepare]').forEach((button) => { button.disabled = true; });
+    const summary = root.querySelector('[data-dm-batch-status]');
+    if (summary) summary.textContent = 'Revisa de nuevo los enlaces editados.';
+  });
+  root.querySelector('[data-dm-batch-review]')?.addEventListener('click', () => {
+    runtimeState.batchLinkText = root.querySelector('[data-dm-batch-text]')?.value || '';
+    runtimeState.batchLinkReview = reviewBatchLinks(runtimeState.batchLinkText);
+    rerenderNow();
+  });
+  root.querySelectorAll('[data-dm-batch-prepare]').forEach((button) => button.addEventListener('click', () => {
+    if (runtimeState.unifiedBusy) return;
+    const index = Number(button.dataset.dmBatchPrepare);
+    const url = runtimeState.batchLinkReview?.links[index];
+    if (!url) return;
+    runtimeState.modal = '';
+    runtimeState.unifiedQuery = url;
+    // Existing resolver decides whether to open media, torrent or direct prep.
+    void submitUnifiedInput(context, url, rerender);
   }));
   root.querySelectorAll('[data-dm-add-torrent]').forEach((button) => button.addEventListener('click', () => { runtimeState.addMenuOpen = false; runtimeState.modal = 'torrent'; runtimeState.torrentSource = ''; runtimeState.torrentBusy = false; rerenderNow(); }));
   root.querySelectorAll('[data-dm-video-search]').forEach((button) => button.addEventListener('click', () => { runtimeState.addMenuOpen = false; runtimeState.modal = 'video-search'; runtimeState.videoSearchResults = []; runtimeState.videoSearchComponentPrompt = null; runtimeState.videoSearchPhase = ''; rerenderNow(); }));

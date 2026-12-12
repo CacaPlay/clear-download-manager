@@ -16,7 +16,7 @@ use crate::{
 
 pub(crate) fn output_mode_conversion_state(output_mode: &str) -> Option<bool> {
     match output_mode {
-        "audio_mp3" | "audio_m4a" => Some(true),
+        "audio_mp3" | "audio_m4a" | "audio_opus" | "audio_flac" => Some(true),
         "audio_best" | "source" => Some(false),
         _ => None,
     }

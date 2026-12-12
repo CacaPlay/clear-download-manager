@@ -724,8 +724,13 @@ fn mode_from_label(value: &str) -> (String, String) {
             "bestaudio[ext=m4a]/bestaudio/best".into(),
             "audio_m4a".into(),
         )
+    } else if lower.contains("opus") {
+        ("bestaudio/best".into(), "audio_opus".into())
     } else if lower.contains("webm") {
-        ("bestvideo+bestaudio/best".into(), "video_webm".into())
+        (
+            "bv[ext=webm]+ba[ext=webm]/b[ext=webm]".into(),
+            "video_webm".into(),
+        )
     } else {
         let height = [2160, 1440, 1080, 720, 480, 360, 240, 144]
             .into_iter()
@@ -1314,7 +1319,18 @@ fn start_media_e2e_acceptance(app: AppHandle) {
     });
 }
 
+pub(crate) fn is_test_edition() -> bool {
+    option_env!("CDM_TEST_EDITION") == Some("1")
+}
+
 fn run_app() {
+    let context = tauri::generate_context!();
+    if (context.config().identifier == "lat.cacaplay.cacatools.downloadmanager.test")
+        != is_test_edition()
+    {
+        eprintln!("La configuración de instalación y el modo Test no coinciden");
+        return;
+    }
     match extension_bridge::claim_primary_app_instance() {
         Ok(true) => {}
         Ok(false) => return,
@@ -1333,7 +1349,7 @@ fn run_app() {
     // the owner configures a signed release endpoint. Some updater plugin
     // versions abort at startup when loaded without their required public key.
     #[cfg(feature = "github-updater")]
-    if update_manager::updater_plugin_is_configured() {
+    if !is_test_edition() && update_manager::updater_plugin_is_configured() {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
 
@@ -1354,7 +1370,7 @@ fn run_app() {
                 }
             }
             extension_bridge::initialize_app_bridge().map_err(std::io::Error::other)?;
-            let data_dir = if cfg!(feature = "qa-component-manager") {
+            let data_dir = if is_test_edition() || cfg!(feature = "qa-component-manager") {
                 app.path().app_data_dir()?
             } else {
                 match cdm_environment_path_override("CDM_DATA_DIR", "CACATOOLS_DATA_DIR") {
@@ -1369,7 +1385,7 @@ fn run_app() {
             // a one-time default and never overrides a user's later choice in
             // the settings panel.
             #[cfg(all(windows, not(feature = "qa-component-manager")))]
-            {
+            if !is_test_edition() {
                 let startup_marker = data_dir.join("startup-default-v1");
                 if !startup_marker.exists()
                     && extension_bridge::set_startup_enabled(true).is_ok()
@@ -1410,7 +1426,7 @@ fn run_app() {
                         .download_dir()
                         .unwrap_or_else(|_| data_dir.join("Downloads"));
                     normalize_saved_downloads_directory(&saved_path, &downloads_root)?
-                } else if cfg!(feature = "qa-component-manager") {
+                } else if is_test_edition() || cfg!(feature = "qa-component-manager") {
                     (data_dir.join("Downloads"), false)
                 } else if let Some(path) =
                     cdm_environment_path_override("CDM_DOWNLOADS_DIR", "CACATOOLS_DOWNLOADS_DIR")
@@ -1730,7 +1746,7 @@ fn run_app() {
             extension_bridge::drain_extension_bridge_requests
         ]);
     let application = builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Clear Download Manager");
     application.run(|app_handle, event| {
         if let RunEvent::ExitRequested { .. } = event {

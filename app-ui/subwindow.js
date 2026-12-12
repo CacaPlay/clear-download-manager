@@ -1,3 +1,4 @@
+import { MEDIA_OUTPUT_OPTIONS, VIDEO_FRAME_RATES, constrainedVideoSelector } from './modules/media/output-options.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
 import { lucideIcon, playlistPrepLogo } from './assets/icons/lucide.js';
 import { applyAppearance, iconVariantForColor, loadStoredAppearance, storeAppearanceLocally } from './modules/appearance/index.js?v=0.95.0-verify-20260911-r4';
@@ -97,7 +98,7 @@ function applySubwindowLayoutTokens() {
   rootStyle.setProperty('--multimedia-grid-rows', mediaUsesNaturalHeight ? 'auto auto' : 'minmax(0,1.16fr) minmax(0,.94fr)');
 }
 const MEDIA_DOWNLOAD_PREFERENCES_KEY = 'cdm.media-download-preferences.v1';
-const MEDIA_OUTPUT_MODES = new Set(['video_mp4', 'video_webm', 'audio_best', 'audio_mp3', 'audio_m4a']);
+const MEDIA_OUTPUT_MODES = new Set(MEDIA_OUTPUT_OPTIONS.map(([mode]) => mode));
 const VIDEO_QUALITY_VALUES = new Set(['best', '2160', '1440', '1080', '720', '480', '360', '240', '144']);
 const PLAYLIST_FORMAT_OPTIONS = [
   ['MP3 320 kbps', 'MP3 320 kbps'],
@@ -186,6 +187,7 @@ const state = {
   phase: 'Preparando enlace…',
   error: '',
   outputMode: handoffMediaPreferences.outputMode,
+  videoFrameRate: 'auto',
   selectedFormat: handoffHasMediaPreference ? '' : storedMediaDownloadPreferences.formatSelector,
   videoQuality: handoffMediaPreferences.videoQuality,
   sessionConsent: false,
@@ -394,7 +396,7 @@ function formatLabel(format = {}) {
 }
 
 function formatCompatibilityMessage() {
-  return state.formatError ? 'Selecciona un formato y calidad compatibles.' : '';
+  return state.formatError || '';
 }
 
 function persistMediaDownloadPreferences() {
@@ -512,6 +514,8 @@ function mediaMarkup() {
   const formats = formatsForOutputMode();
   const formatOptions = formats.map((format) => `<option value="${escapeHtml(format.id || '')}" ${String(format.id || '') === state.selectedFormat ? 'selected' : ''}>${escapeHtml(formatLabel(format))}</option>`).join('');
   const formatError = formatCompatibilityMessage();
+  const outputOptions = MEDIA_OUTPUT_OPTIONS.map(([mode, label]) => `<option value="${mode}" ${state.outputMode === mode ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+  const frameRateOptions = VIDEO_FRAME_RATES.map(([rate, label]) => `<option value="${rate}" ${state.videoFrameRate === rate ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
   const destinationLabel = displayWindowsPath(state.destination);
   const destination = `<div class="control split"><span data-role="destination-path" title="${escapeHtml(destinationLabel)}">${escapeHtml(destinationLabel)}</span><button type="button" class="btn" data-action="change-folder">Cambiar</button></div>`;
   return `<div class="multimedia-grid">
@@ -521,8 +525,9 @@ function mediaMarkup() {
     </article>
     <section class="media-options">
       <article class="panel"><div class="panel-head"><div class="icon-box media-art-icon" data-role="panel-icon-format">${mediaReferenceIcon('format')}</div><div><div class="panel-kicker">1. PREPARACIÓN</div><h2>Formato y calidad</h2></div></div>
-        <label class="field-group"><span class="field-label">Formato de salida</span><div class="control"><select data-role="output"><option value="video_mp4" ${state.outputMode === 'video_mp4' ? 'selected' : ''}>MP4 · vídeo</option><option value="video_webm" ${state.outputMode === 'video_webm' ? 'selected' : ''}>WebM · vídeo</option><option value="audio_best" ${state.outputMode === 'audio_best' ? 'selected' : ''}>Mejor audio disponible</option><option value="audio_mp3" ${state.outputMode === 'audio_mp3' ? 'selected' : ''}>MP3 320 kbps</option><option value="audio_m4a" ${state.outputMode === 'audio_m4a' ? 'selected' : ''}>M4A</option></select>${icon('chevron-down')}</div></label>
+        <label class="field-group"><span class="field-label">Formato de salida</span><div class="control"><select data-role="output">${outputOptions}</select>${icon('chevron-down')}</div></label>
          <label class="field-group"><span class="field-label">Calidad / formato</span><div class="control"><select data-role="quality">${formatOptions}</select>${icon('chevron-down')}</div>${formatError ? `<span class="inline-note" role="alert">${escapeHtml(formatError)}</span>` : ''}</label>
+        ${outputModeIsAudio() ? '' : `<label class="field-group"><span class="field-label">Fotogramas por segundo</span><div class="control"><select data-role="fps">${frameRateOptions}</select>${icon('chevron-down')}</div><small class="inline-note">30 y 60 FPS requieren una pista original compatible; no se convierten.</small></label>`}
       </article>
       <article class="panel"><div class="panel-head"><div class="icon-box media-art-icon" data-role="panel-icon-destination">${mediaReferenceIcon('destination')}</div><div><div class="panel-kicker">2. DESTINO</div><h2>Destino y archivo</h2></div></div>
         <label class="field-group"><span class="field-label">Guardar en</span>${destination}</label>
@@ -931,14 +936,6 @@ function showError(error) {
 async function confirmDownload() {
   const isPlaylist = state.kind === 'playlist' || state.analysis?.kind === 'playlist';
   if (state.busy || state.submitted || state.error || (!state.analysis && !state.direct) || (isPlaylist && !selectedItems().length)) return;
-  if (!isPlaylist && !state.direct && state.selectedFormat) {
-    const requested = mediaFormats().find((candidate) => String(candidate.id || '') === String(state.selectedFormat));
-    if (!requested || outputModeIsAudio() !== Boolean(requested.audio_only)) {
-      state.formatError = 'Selecciona un formato y calidad compatibles.';
-      render();
-      return;
-    }
-  }
   state.formatError = '';
   const format = !isPlaylist && !state.direct ? chooseFormat() : null;
   if (!isPlaylist && !state.direct && (!format || outputModeIsAudio() !== Boolean(format.audio_only))) {
@@ -958,7 +955,7 @@ async function confirmDownload() {
       const selectedSelector = state.videoQuality !== 'best' && selectorHasUnsafeBestFallback(state.selectedFormat, state.videoQuality)
         ? videoSelectorForQuality(state.videoQuality)
         : (state.selectedFormat || format?.id || videoSelectorForQuality(state.videoQuality));
-      await invokeWithOptionalComponent(invoke, 'queue_media_download_secure', { url: state.source, title: state.analysis?.title || 'Contenido multimedia', thumbnail: state.analysis?.thumbnail || null, formatSelector: selectedSelector, outputMode: state.outputMode, expectedDurationSeconds: Number(state.analysis?.duration_seconds || 0) || null, filename: state.filenameTouched && state.filename.trim() ? state.filename.trim() : null, useBraveCookies: Boolean(state.sessionConsent), cookiesPath: state.cookiesPath || null }, { onProgress: updateComponentInstallProgress });
+      await invokeWithOptionalComponent(invoke, 'queue_media_download_secure', { url: state.source, title: state.analysis?.title || 'Contenido multimedia', thumbnail: state.analysis?.thumbnail || null, formatSelector: constrainedVideoSelector(state.outputMode, state.videoQuality, state.videoFrameRate) || selectedSelector, outputMode: state.outputMode, expectedDurationSeconds: Number(state.analysis?.duration_seconds || 0) || null, filename: state.filenameTouched && state.filename.trim() ? state.filename.trim() : null, useBraveCookies: Boolean(state.sessionConsent), cookiesPath: state.cookiesPath || null }, { onProgress: updateComponentInstallProgress });
     }
     state.busy = false;
     // The preparation surface is only for choosing options. Once confirmed,
@@ -1049,6 +1046,10 @@ document.addEventListener('change', (event) => {
     if (item) { item.selected = event.target.checked; paintRow(item.id); paintSummary(); if (item.selected) startSizeAnalysis(); }
   }
   if (event.target.matches('[data-role="output"]')) { state.outputMode = event.target.value; state.selectedFormat = ''; state.formatError = ''; if (outputModeIsAudio()) state.videoQuality = 'best'; chooseFormat(); persistMediaDownloadPreferences(); render(); }
+  if (event.target.matches('[data-role="fps"]')) {
+    state.videoFrameRate = VIDEO_FRAME_RATES.some(([rate]) => rate === event.target.value) ? event.target.value : 'auto';
+    state.formatError = '';
+  }
   if (event.target.matches('[data-role="quality"]')) {
     const formats = formatsForOutputMode();
     const candidate = formats.find((format) => String(format.id || '') === String(event.target.value || ''));
@@ -1057,8 +1058,8 @@ document.addEventListener('change', (event) => {
     state.selectedFormat = String(candidate.id || '');
     const option = event.target.selectedOptions?.[0];
     const selectedQuality = qualityFromText(`${option?.textContent || ''} ${event.target.value}`);
+    state.videoQuality = selectedQuality;
     if (selectedQuality !== 'best') {
-      state.videoQuality = selectedQuality;
       if (!selectorMatchesQuality(state.selectedFormat, selectedQuality)) state.selectedFormat = videoSelectorForQuality(selectedQuality);
     }
     persistMediaDownloadPreferences();

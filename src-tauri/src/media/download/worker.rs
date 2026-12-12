@@ -377,6 +377,8 @@ pub(crate) fn expected_output_extensions(output_mode: &str) -> &'static [&'stati
         "audio_flac" | "audio_flac_hires" | "audio_flac_max" => &["flac"],
         "audio_best" => &["m4a", "webm", "opus", "ogg", "aac", "flac", "wav", "mp3"],
         "video_webm" => &["webm"],
+        "video_mkv" => &["mkv"],
+        "audio_opus" => &["opus"],
         "video_mp4" => &["mp4", "m4v"],
         _ => &[
             "mp4", "webm", "mkv", "m4a", "mp3", "opus", "ogg", "aac", "flac", "wav",
@@ -622,7 +624,11 @@ pub(crate) fn run_media_worker_inner(
                 String::new(),
                 embed_source,
                 embed_parsed,
-                "best".into(),
+                if super::super::selector_has_explicit_fps(&selector) {
+                    selector.clone()
+                } else {
+                    "best".into()
+                },
                 None,
             ));
         }
@@ -963,6 +969,7 @@ pub(crate) fn run_media_worker_inner(
             }
             if media_host_is(&attempt_parsed, "tiktok.com")
                 && output_mode == "video_mp4"
+                && !super::super::selector_has_explicit_fps(&attempt_selector)
                 && !tiktok_format_retry_queued
             {
                 if let Some(fallback_selector) =
@@ -988,6 +995,7 @@ pub(crate) fn run_media_worker_inner(
             }
             let failure_class = classify_media_process_error(&last_download_error);
             if matches!(failure_class, MediaFailureClass::Forbidden)
+                && !super::super::selector_has_explicit_fps(&attempt_selector)
                 && (media_host_is(&attempt_parsed, "youtube.com")
                     || media_host_is(&attempt_parsed, "youtu.be"))
                 && !download_attempts
@@ -1119,6 +1127,20 @@ pub(crate) fn run_media_worker_inner(
         } else {
             last_download_error
         };
+        if raw_error
+            .to_ascii_lowercase()
+            .contains("requested format is not available")
+        {
+            if let Some(fps) = super::super::selector_requested_fps(&selector) {
+                return Err(format!("La fuente no ofreció {fps} FPS para ese formato y resolución. Prueba Original u otro formato."));
+            }
+            if output_mode == "video_webm" {
+                return Err(
+                    "La fuente no ofreció WebM compatible para esa resolución. Prueba MKV o MP4."
+                        .into(),
+                );
+            }
+        }
         return Err(sanitize_media_error_for_display(&raw_error));
     }
     shadow_mark_post_processing(id);
@@ -1174,6 +1196,7 @@ pub(crate) fn run_media_worker_inner(
         runtime,
         &compatible_path,
         &output_mode,
+        super::super::selector_requested_fps(&selector),
         resolved_expected_duration,
         &connection,
         &external_processes,

@@ -207,7 +207,13 @@ if ($TestInstaller) {
   }
   $TauriBuildArgs += @("--config", $TestConfig)
 }
-Invoke-Native "npx.cmd" $TauriBuildArgs
+$PreviousTestEdition = $env:CDM_TEST_EDITION
+try {
+  $env:CDM_TEST_EDITION = if ($TestInstaller) { "1" } else { "0" }
+  Invoke-Native "npx.cmd" $TauriBuildArgs
+} finally {
+  $env:CDM_TEST_EDITION = $PreviousTestEdition
+}
 
 & (Join-Path $PSScriptRoot "report-windows-size.ps1")
 if ($LASTEXITCODE -ne 0 -or -not $?) { throw "The Windows size report could not be generated." }
