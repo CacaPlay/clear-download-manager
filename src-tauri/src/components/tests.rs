@@ -920,22 +920,39 @@ fn signed_remote_component_catalog_downloads_verifies_installs_and_activates_ato
 
     assert_eq!(installed.state, ComponentState::Installed);
     assert_eq!(installed.version.as_deref(), Some("1.0.0"));
+    assert_eq!(progress[0].phase, ComponentInstallPhase::Preparing);
+    assert_eq!(progress[0].total_bytes, None);
+    assert_eq!(progress[0].progress_ratio, None);
+    assert_eq!(progress[1].phase, ComponentInstallPhase::Download);
+    let total = progress[1].total_bytes.expect("signed package size");
+    assert!(total > 0);
+    // Initial progress is immediate. Periodic download samples are optional for
+    // this fast fixture; the separate stalled-body test verifies their cadence.
+    let verify_index = progress
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, event)| event.phase != ComponentInstallPhase::Download)
+        .map(|(index, _)| index)
+        .expect("download entered verification");
+    assert!(progress[1..verify_index]
+        .iter()
+        .all(|event| event.total_bytes == Some(total) && event.bytes_downloaded <= total));
     assert_eq!(
-        progress.iter().map(|event| event.phase).collect::<Vec<_>>(),
+        progress[verify_index..]
+            .iter()
+            .map(|event| event.phase)
+            .collect::<Vec<_>>(),
         [
-            ComponentInstallPhase::Preparing,
-            ComponentInstallPhase::Download,
-            ComponentInstallPhase::Download,
             ComponentInstallPhase::Verify,
             ComponentInstallPhase::Install,
             ComponentInstallPhase::Activate,
             ComponentInstallPhase::Done,
         ]
     );
-    assert_eq!(progress[0].total_bytes, None);
-    assert_eq!(progress[0].progress_ratio, None);
-    assert!(progress[1].total_bytes.is_some_and(|total| total > 0));
-    assert_eq!(progress[2].progress_ratio, Some(1.0));
+    assert_eq!(progress[verify_index].bytes_downloaded, total);
+    assert_eq!(progress[verify_index].total_bytes, Some(total));
+    assert_eq!(progress[verify_index].progress_ratio, Some(1.0));
     assert_eq!(
         fs::read(
             manager
