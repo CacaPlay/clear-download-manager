@@ -9,7 +9,7 @@ test('review preserves order, rejects non-HTTP and embedded credentials, and rem
     'HTTPS://EXAMPLE.COM/',
     'https://example.com/?quality=60',
     'https://example.com/?quality=30',
-    'https://name:pass@example.com',
+    Object.assign(new URL('https://example.com'), { username: 'fixture-user', password: 'fixture-password' }).href,
     'http:example.com',
     'file:///tmp/video.mp4',
     'magnet:?xt=urn:btih:abc'
