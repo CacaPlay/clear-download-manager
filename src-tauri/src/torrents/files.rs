@@ -58,6 +58,7 @@ impl<'a> Value<'a> {
 struct Decoder<'a> {
     remaining: &'a [u8],
     nodes: usize,
+    raw_info: Option<&'a [u8]>,
 }
 
 fn number(bytes: &[u8], signed: bool) -> ParseResult<i64> {
@@ -123,7 +124,12 @@ impl<'a> Decoder<'a> {
                     if entries.last().is_some_and(|last| last.0 >= key) {
                         return Err(INVALID);
                     }
-                    entries.push((key, self.value(depth + 1)?));
+                    let before = self.remaining;
+                    let value = self.value(depth + 1)?;
+                    if depth == 0 && key == b"info" {
+                        self.raw_info = Some(&before[..before.len() - self.remaining.len()]);
+                    }
+                    entries.push((key, value));
                 }
                 self.remaining = &self.remaining[1..];
                 Ok(Value::Dictionary(entries))
@@ -136,7 +142,7 @@ impl<'a> Decoder<'a> {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TorrentFileEntry {
-    index: u32,
+    pub(super) index: u32,
     path: String,
     bytes: u64,
 }
@@ -197,9 +203,46 @@ fn unsupported_file_entry(entry: &Value<'_>) -> bool {
 }
 
 fn parse_metadata(bytes: &[u8]) -> ParseResult<Vec<TorrentFileEntry>> {
+    Ok(validated_metadata(bytes)?.files)
+}
+
+pub(super) struct ValidatedMetadata<'a> {
+    pub(super) files: Vec<TorrentFileEntry>,
+    pub(super) raw_info: &'a [u8],
+    root: Value<'a>,
+}
+
+impl<'a> ValidatedMetadata<'a> {
+    pub(super) fn announce_tiers(&self) -> impl Iterator<Item = (usize, &'a [u8])> + '_ {
+        let tiers = self
+            .root
+            .key(b"announce-list")
+            .and_then(|value| value.list().ok());
+        let fallback = if tiers.is_none() {
+            self.root
+                .key(b"announce")
+                .and_then(|value| value.bytes().ok())
+        } else {
+            None
+        };
+        tiers
+            .into_iter()
+            .flat_map(|tiers| tiers.iter().filter_map(|value| value.list().ok()))
+            .filter(|tier| tier.iter().any(|value| value.bytes().is_ok()))
+            .enumerate()
+            .flat_map(|(index, tier)| {
+                tier.iter()
+                    .filter_map(move |value| value.bytes().ok().map(|url| (index + 1, url)))
+            })
+            .chain(fallback.map(|url| (1, url)))
+    }
+}
+
+pub(super) fn validated_metadata(bytes: &[u8]) -> ParseResult<ValidatedMetadata<'_>> {
     let mut decoder = Decoder {
         remaining: bytes,
         nodes: 0,
+        raw_info: None,
     };
     let root = decoder.value(0)?;
     if !decoder.remaining.is_empty() {
@@ -280,10 +323,14 @@ fn parse_metadata(bytes: &[u8]) -> ParseResult<Vec<TorrentFileEntry>> {
     {
         return Err(INVALID);
     }
-    Ok(files)
+    Ok(ValidatedMetadata {
+        files,
+        raw_info: decoder.raw_info.ok_or(INVALID)?,
+        root,
+    })
 }
 
-fn read_metadata(source: &str) -> Result<Vec<u8>, String> {
+pub(super) fn read_metadata(source: impl AsRef<Path>) -> Result<Vec<u8>, String> {
     let file = File::open(source).map_err(|_| "torrent_preview_unreadable")?;
     if !file
         .metadata()
@@ -371,6 +418,10 @@ impl StoredTorrentSelection {
         }
         let chosen = select_indexes(&parse_metadata(&metadata)?, indexes)?;
         Ok(Self { metadata, chosen })
+    }
+
+    pub(super) fn manifest_data(&self) -> (&[u8], &[u32]) {
+        (&self.metadata, &self.chosen.indexes)
     }
 
     pub(super) fn bytes(&self) -> u64 {

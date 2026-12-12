@@ -1,0 +1,36 @@
+.dm-host .is-torrent-surface .dm-zen-main {grid-template-rows:auto minmax(0,1fr)!important;grid-column:2/-1!important;min-width:0}
+.dm-host .is-torrent-surface .dm-zen-content {display:block!important;min-height:0;height:100%;overflow:auto}
+.dm-torrent-heading,.dm-torrent-inspector>header {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}
+.dm-torrent-heading h1,.dm-torrent-workspace h2 {padding:0;margin:0;line-height:1.2}
+.dm-torrent-heading h1 {margin-inline-end:auto;font-size:1.35rem}
+.dm-torrent-heading button,.dm-torrent-inspector header button {display:inline-flex;align-items:center;gap:.35rem}
+.dm-host .is-torrent-surface :is(.dm-torrent-heading [data-dm-open-complements],[data-dm-torrent-open-limits]) {background:var(--dm-surface-2);border:1px solid var(--dm-border);border-radius:.5rem;padding:.42rem .68rem}
+.dm-host .is-torrent-surface :is(.dm-torrent-heading [data-dm-open-complements],[data-dm-torrent-open-limits]):hover {background:var(--dm-surface-3)}
+.dm-torrent-workspace {display:grid;grid-template-columns:minmax(12rem, 3fr) minmax(0,5fr);gap:.9rem;align-items:start;padding:2px}
+.dm-torrent-jobs,.dm-torrent-inspector {display:grid;gap:.7rem;border:1px solid var(--dm-border-soft);border-radius:.75rem;padding:.85rem;background:var(--dm-surface);min-width:0}
+.dm-torrent-inspector[hidden],.dm-torrent-jobs [hidden] {display:none!important}
+.dm-torrent-workspace h2 {font-size:1rem;overflow-wrap:anywhere}
+.dm-torrent-inspector header h2 {flex:1 1 12ch}
+.dm-torrent-jobs ul {display:grid;gap:.3rem;list-style:none;margin:0;padding:2px}
+.dm-torrent-jobs li {min-width:0}
+.dm-host .dm-torrent-jobs button {display:grid;grid-template-columns:1fr auto;text-align:start;width:100%;gap:.2rem .5rem;min-width:0;padding:.5rem .65rem;border:1px solid transparent;border-radius:.5rem;background:transparent}
+.dm-host .dm-torrent-jobs button:not([aria-pressed=true]):hover {background:var(--dm-surface-2)}
+.dm-torrent-jobs button strong {grid-column:1/-1;overflow-wrap:anywhere}
+.dm-torrent-jobs button span,.dm-torrent-jobs button small,.dm-torrent-message,.dm-torrent-jobs p {color:var(--dm-muted);font-size:.85rem}
+.dm-torrent-jobs p,.dm-torrent-message {margin:0}
+.dm-host .dm-torrent-jobs button[aria-pressed=true] {background:var(--dm-surface-2);border-color:var(--dm-accent-detail)}
+.dm-torrent-tabs {display:flex;flex-wrap:wrap;gap:.3rem;padding:2px;border-bottom:1px solid var(--dm-border-soft)}
+.dm-host .dm-torrent-tabs button {padding:.42rem .63rem;border-bottom:2px solid transparent;border-radius:.35rem;background:transparent}
+.dm-host .dm-torrent-tabs button:hover {background:var(--dm-surface-2)}
+.dm-host .dm-torrent-tabs button[aria-selected=true] {border-bottom-color:var(--dm-accent-detail);background:var(--dm-surface-2)}
+.dm-host .is-torrent-surface :is(button,[role=tabpanel]):focus-visible {outline:2px solid var(--dm-accent-detail);outline-offset:1px}
+.dm-torrent-panel {padding:2px;overflow-wrap:anywhere;overflow:auto;max-height:55vh}
+.dm-torrent-panel table {border-collapse:collapse;width:100%;font-size:.85rem;text-align:start}
+.dm-torrent-panel :is(th,td) {border-bottom:1px solid var(--dm-border-soft);padding:.45rem .5rem;text-align:start}
+.dm-torrent-panel td:not(:first-child) {white-space:nowrap}
+.dm-torrent-panel .dm-torrent-message:has(+table) {margin-bottom:.4rem}
+.dm-torrent-metrics {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;margin:.1rem 0 .6rem}
+.dm-torrent-metrics > div {padding:.5rem;border-radius:.45rem;background:var(--dm-surface-2)}
+.dm-torrent-metrics dt {font-size:.83rem;color:var(--dm-muted)}
+.dm-torrent-metrics dd {margin:.18rem 0 0;font-weight:600}
+@media(max-width:620px) {.dm-torrent-workspace{grid-template-columns:minmax(0,1fr)}.dm-host .is-torrent-surface .dm-zen-main{grid-column:1/-1!important}}

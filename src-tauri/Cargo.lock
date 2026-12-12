@@ -518,6 +518,7 @@ dependencies = [
  "ed25519-dalek",
  "fs2",
  "reqwest 0.12.28",
+ "ring",
  "rusqlite",
  "semver",
  "serde",

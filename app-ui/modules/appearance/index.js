@@ -332,6 +332,13 @@ export function applyAccentVariables(root, appearance) {
   root.style.setProperty('--accent', effectiveAccent);
   root.style.setProperty('--accent-strong', accentVisual.detail);
   root.style.setProperty('--accent-soft', `color-mix(in srgb, ${effectiveAccent} ${theme === 'light' ? 12 : 18}%, ${accentSurface})`);
+  // Keep the chosen hue/intensity on light primary fills. Text and the edge
+  // have independent contrast, so even white and black customs remain usable.
+  const primaryInk = ['#07111d', '#000000', '#ffffff']
+    .find((candidate) => colorContrast(effectiveAccent, candidate) >= 4.5);
+  root.style.setProperty('--primary-fill', effectiveAccent);
+  root.style.setProperty('--primary-ink', primaryInk);
+  root.style.setProperty('--primary-edge', accentVisual.detail);
   root.style.setProperty('--accent-glow', `color-mix(in srgb, ${appearance.accent} 22%, transparent)`);
   root.style.setProperty('--accent-border', `color-mix(in srgb, ${accentVisual.detail} 48%, ${accentBorderBase})`);
   root.style.setProperty('--accent-button-fill', theme === 'light' ? accentVisual.detail : effectiveAccent);

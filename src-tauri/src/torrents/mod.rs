@@ -1,9 +1,11 @@
 #![allow(clippy::invisible_characters)]
 
 mod files;
+mod manifest;
 mod swarm;
 
 pub(crate) use files::{inspect_torrent_files, RequestedTorrentFiles, TorrentFilesPreview};
+pub(crate) use manifest::{manifest_input, TorrentManifestDetails};
 
 use super::*;
 use crate::progress::adapter::{

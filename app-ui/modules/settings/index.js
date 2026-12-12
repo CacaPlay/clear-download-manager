@@ -87,7 +87,7 @@ export function patchComponentDownloadProgress(root, componentId, operation = {}
 
   const downloaded = formatComponentBytes(operation.bytesDownloaded);
   const total = formatComponentBytes(operation.totalBytes);
-  const speed = Number.isFinite(operation.bytesPerSecond) && operation.bytesPerSecond > 0
+  const speed = Number.isFinite(operation.bytesPerSecond) && operation.bytesPerSecond >= 0
     ? ` · ${formatComponentBytes(Math.round(operation.bytesPerSecond))}/s` : '';
   metrics.textContent = `${downloaded || '—'}${total ? ` / ${total}` : ''}${ratio === null ? '' : ` · ${ratio}%`}${speed}`;
   return true;
@@ -299,7 +299,7 @@ function componentManagerSection() {
       ? Math.round(operation.progressRatio * 100) : null;
     const downloaded = formatComponentBytes(operation?.bytesDownloaded);
     const total = formatComponentBytes(operation?.totalBytes);
-    const speed = Number.isFinite(operation?.bytesPerSecond) && operation.bytesPerSecond > 0
+    const speed = Number.isFinite(operation?.bytesPerSecond) && operation.bytesPerSecond >= 0
       ? ` · ${formatComponentBytes(Math.round(operation.bytesPerSecond))}/s` : '';
     const phaseText = runtimeCopy(componentPhaseLabels[phase] || stateLabels[state] || 'Estado no disponible');
     const metrics = `<small class="settings-component-metrics" data-component-metrics="${id}"${phase === 'download' ? '' : ' hidden'}>${downloaded || '—'}${total ? ` / ${total}` : ''}${ratio === null ? '' : ` · ${ratio}%`}${speed}</small>`;

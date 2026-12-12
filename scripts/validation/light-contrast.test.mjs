@@ -29,6 +29,10 @@ test('light theme body copy, status text, control outlines, and accent CTA meet 
         sample('--border-control', surface, 3);
       }
       sample('--accent-ink', '--accent-button-fill', 4.5);
+      assert.equal(styles.get('--primary-fill'), blendColor('#ffffff', accent, intensity / 100), 'primary fill follows chosen accent');
+      sample('--primary-ink', '--primary-fill', 4.5);
+      sample('--primary-edge', '--bg-app', 3);
+      sample('--primary-edge', '--bg-surface-raised', 3);
       const coloredSurface = blendColor('#e4eaf1', blendColor('#ffffff', accent, intensity / 100), .22);
       assert.ok(colorContrast(styles.get('--accent-detail'), coloredSurface) >= 4.5, `${accent}: selected accent against tinted surface`);
       assert.equal(accentPresentation(blendColor('#ffffff', accent, intensity / 100), 'light').detail, styles.get('--accent-detail'));

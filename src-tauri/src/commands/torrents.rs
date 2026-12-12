@@ -53,3 +53,20 @@ pub(crate) fn set_torrent_transfer_limits(
         .map_err(|_| "torrent_storage_unavailable")?;
     crate::torrents::save_transfer_limits(&connection, id, settings)
 }
+
+#[tauri::command]
+pub(crate) async fn torrent_manifest_details(
+    id: i64,
+    state: State<'_, LocalState>,
+) -> Result<TorrentManifestDetails, String> {
+    let db_path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let connection =
+            Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|_| "torrent_storage_unavailable")?;
+        let input = crate::torrents::manifest_input(&connection, id)?;
+        Ok(input.details())
+    })
+    .await
+    .map_err(|_| "torrent_preview_unavailable".to_string())?
+}

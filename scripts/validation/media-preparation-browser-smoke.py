@@ -75,6 +75,11 @@ with sync_playwright() as p:
  audio_grid=page.locator('.media-audio-formats')
  assert audio_grid.get_by_role('radio').count()==4
  assert audio_grid.evaluate("e=>getComputedStyle(e).gridTemplateColumns.split(' ').length")==2
+ original_size=page.locator('.media-audio-original label > span').bounding_box()
+ grid_size=audio_grid.bounding_box()
+ mp3_size=audio_grid.locator('label > span').first.bounding_box()
+ assert abs(original_size['width'] - grid_size['width']) < 2, (original_size, grid_size)
+ assert abs(original_size['height'] - mp3_size['height']) < 2, (original_size, mp3_size)
  original=page.get_by_role('radio',name='Original',exact=True)
  original.focus()
  original.press('Space')

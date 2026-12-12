@@ -2967,15 +2967,17 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
   #app .dm-host .dm-zen-nav :is(nav,footer) button:focus-visible {outline-color:Highlight !important}
 }
 
-/* Keep pastel custom accents for decoration, not for actionable text or focus. */
-#app .dm-host[data-dm-theme="light"] {
-  --dm-accent-fill: var(--dm-accent-detail);
-}
+/* Light primaries use the same theme tokens as the standalone windows. */
 #app .dm-host[data-dm-theme="light"] :is(.dm-add-menu-toggle, .dm-primary-button, .dm-action-primary, .dm-modal-primary,
-  .dm-video-search-box button, .dm-news-actions button:first-child, .dm-news-filters button.is-active,
-  .dm-news-support button, .dm-playlist-stack > b, .optional-component-inline-actions button.primary) {
-  border-color: var(--dm-accent-fill) !important;
-  background: var(--dm-accent-fill) !important;
+  .dm-video-search-box button, .dm-news-actions button:first-child, .dm-news-support button,
+  .optional-component-inline-actions button.primary):not(:disabled) {
+  border-color: var(--primary-edge) !important;
+  background: var(--primary-fill) !important;
+  color: var(--primary-ink) !important;
+}
+#app .dm-host[data-dm-theme="light"] :is(.dm-news-filters button.is-active, .dm-playlist-stack > b) {
+  border-color: var(--dm-accent-detail) !important;
+  background: var(--dm-accent-detail) !important;
   color: var(--dm-accent-ink) !important;
 }
 #app .dm-host[data-dm-theme="light"] :is(.dm-search-card em, .optional-component-inline-copy > span) {
@@ -2990,7 +2992,8 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
   outline: 2px solid var(--dm-accent-detail) !important;
   outline-offset: 2px;
 }
-#app .dm-host[data-dm-theme="light"] .dm-add-menu-toggle:focus-visible { filter: none; }
+#app .dm-host[data-dm-theme="light"] .dm-add-menu-toggle:is(:hover,:focus-visible) { filter: none; }
+#app .dm-host[data-dm-theme="light"] .dm-add-menu-toggle:hover:not(:focus-visible) { outline: none; }
 @media (forced-colors: active) {
   #app .dm-host[data-dm-theme="light"] .dm-unified-input-wrap:has(input:focus-visible),
   #app .dm-host[data-dm-theme="light"] :is(.dm-zen-top, .dm-zen-toolbar-actions, .dm-add-split, .dm-modal, .dm-video-search-box)

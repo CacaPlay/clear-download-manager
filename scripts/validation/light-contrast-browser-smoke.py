@@ -1,4 +1,4 @@
-"""Sample actual Main and Settings light-mode contrast in Chromium.
+"""Sample actual Main, Multimedia and Settings light-mode contrast in Chromium.
 
 Run npm run build:web first; optionally set CDM_PW_BINARY.
 Uses synthetic preview data, not a Windows desktop or live download.
@@ -46,6 +46,10 @@ def contrast(locator, foreground="color", background_selector=None, pseudo=None)
     })
 
 
+def background_color(locator):
+    return locator.evaluate("e => getComputedStyle(e).backgroundColor")
+
+
 def main():
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=ROOT / "dist")) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -55,9 +59,27 @@ def main():
                 executable_path=os.environ.get("CDM_PW_BINARY"),
                 args=[] if os.name == "nt" else ["--no-sandbox", "--disable-gpu", "--single-process"],
             )
-            page = browser.new_page(color_scheme="light", locale="fr-FR", viewport={"width": 1280, "height": 800})
-            page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base) else route.abort())
+            context = browser.new_context(color_scheme="light", locale="fr-FR", viewport={"width": 1280, "height": 800})
+            page = context.new_page()
+            context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base) else route.abort())
             page.set_default_timeout(8000)
+            media = context.new_page()
+            media.add_init_script("""
+              window.__TAURI__ = { event: { listen: async () => () => {} },
+                core: { invoke: async (cmd) => {
+                  if (cmd === 'get_appearance_settings') return JSON.parse(sessionStorage.getItem('test-appearance'));
+                  if (cmd === 'inspect_download_url') return { kind: 'media' };
+                  if (cmd === 'analyze_media_url_with_session_for_window') return {
+                    kind: 'video', title: 'Fixture', duration_seconds: 5, formats: [
+                      { id: 'bestvideo*+bestaudio/best', label: 'Best available', audio_only: false },
+                      { id: 'bestaudio/best', label: 'Best audio', audio_only: true }
+                    ]
+                  };
+                  return {};
+                } }
+              };
+            """)
+            media.goto(base + "/app-ui/subwindow.html?preview=1")
             primary_ratios = []
             focus_ratios = []
             for palette in [
@@ -83,6 +105,36 @@ def main():
                 ratio = contrast(primary, "outlineColor", ".dm-host")
                 assert ratio >= 3, (palette, "Main focus", ratio)
                 focus_ratios.append(ratio)
+                appearance = page.evaluate("""async () => {
+                  const { appearancePresets, defaultAppearance } = await import('/app-ui/modules/appearance/index.js');
+                  const preset = new URL(location.href).searchParams.get('preset');
+                  const { intensity } = appearancePresets.find(({ id }) => id === preset) || defaultAppearance;
+                  const accent = document.documentElement.style.getPropertyValue('--accent-base');
+                  return { theme: 'light', accent, preset: preset || 'custom', intensity };
+                }""")
+                media.evaluate("appearance => sessionStorage.setItem('test-appearance', JSON.stringify(appearance))", appearance)
+                media.goto(base + "/app-ui/subwindow.html?preview=1&source=https%3A%2F%2Fexample.org%2Ffixture")
+                analyze = media.locator('[data-action=analyze]')
+                analyze.wait_for()
+                download = media.locator('[data-action=download]:enabled')
+                download.wait_for()
+                neutral = media.locator('.actions [data-action=close]')
+                assert background_color(primary) == background_color(analyze) == background_color(download), (palette, background_color(primary), background_color(analyze), background_color(download))
+                assert background_color(neutral) != background_color(primary), (palette, "Cancel is neutral")
+                for button in (analyze, download):
+                    ratio = contrast(button)
+                    assert ratio >= 4.5, (palette, button.get_attribute("data-action"), ratio)
+                    primary_ratios.append(ratio)
+                    ratio = contrast(button, "borderTopColor", ".app-window")
+                    assert ratio >= 3, (palette, "Multimedia primary boundary", ratio)
+                    button.hover()
+                    assert background_color(button) == background_color(primary), (palette, "hover fill")
+                    media.keyboard.press("Tab")
+                    button.focus()
+                    assert button.evaluate("e => e.matches(':focus-visible') && getComputedStyle(e).outlineWidth === '2px'")
+                    ratio = contrast(button, "outlineColor", ".app-window")
+                    assert ratio >= 3, (palette, "Multimedia focus", ratio)
+                    focus_ratios.append(ratio)
                 settings.press("Enter")
                 page.wait_for_selector(".settings-page-general")
                 select = page.locator("[data-experience-field=locale]")

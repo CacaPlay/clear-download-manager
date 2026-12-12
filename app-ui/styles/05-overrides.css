@@ -59,6 +59,15 @@
   background:var(--accent-button)!important;
 }
 
+/* Floating workspace actions share the light primary fill, including on hover. */
+:root[data-theme="light"] :is(.analyze-button,.confirm-download,.dialog-primary,.playlist-start-download,
+  .playlist-use-best,.settings-save,.module-primary,.download-new,.new-download-top):not(:disabled) {
+  color:var(--primary-ink)!important;
+  border-color:var(--primary-edge)!important;
+  background:var(--primary-fill)!important;
+  filter:none!important;
+}
+
 :is(.progress span,.current-progress i,.playlist-overall>div i,.storage span i){
   background:var(--accent-gradient)!important;
 }

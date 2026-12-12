@@ -153,7 +153,7 @@ export function normalizePreferences(value = {}) {
   const hex = /^#[0-9a-f]{6}$/i;
   const layout = 'zen-sidebar';
   const theme = ['dark', 'light', 'system'].includes(value.theme) ? value.theme : 'dark';
-  const validSections = new Set(['downloads', 'queue', 'history', 'categories', 'scheduler', 'running', 'completed', 'settings', 'news']);
+  const validSections = new Set(['downloads', 'queue', 'history', 'categories', 'scheduler', 'running', 'completed', 'settings', 'news', 'torrents']);
   const section = validSections.has(String(value.section || '')) ? String(value.section) : 'downloads';
   return {
     ...DEFAULT_DOWNLOAD_MANAGER_PREFERENCES,
@@ -602,6 +602,7 @@ export function filteredJobs(jobs, preferences) {
 export function jobsForSection(jobs, preferences, section = preferences.section) {
   const terminal = new Set(['completed', 'failed', 'cancelled']);
   let scoped = jobs;
+  if (section === 'torrents') return jobs.filter((job) => job.kind === 'torrent');
   if (section === 'news') scoped = [];
   else if (section === 'queue') scoped = jobs.filter((job) => ['queued', 'paused'].includes(job.status));
   else if (section === 'running') scoped = jobs.filter((job) => job.status === 'running');
@@ -626,7 +627,7 @@ export function longListVirtualizationPolicy(section, count) {
 }
 
 export function sectionForLayout(preferences) {
-  const sections = new Set(['downloads', 'queue', 'running', 'completed', 'history', 'categories', 'scheduler', 'settings', 'news']);
+  const sections = new Set(['downloads', 'queue', 'running', 'completed', 'history', 'categories', 'scheduler', 'settings', 'news', 'torrents']);
   return sections.has(preferences.section) ? preferences.section : 'downloads';
 }
 

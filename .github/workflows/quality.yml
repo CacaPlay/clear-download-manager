@@ -70,6 +70,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'light contrast browser smoke failed.' }
           python scripts/validation/http-preparation-recovery.py
           if ($LASTEXITCODE -ne 0) { throw 'direct-file recovery browser smoke failed.' }
+          python scripts/validation/torrent-workspace-smoke.py
+          if ($LASTEXITCODE -ne 0) { throw 'torrent workspace browser smoke failed.' }
       - name: Prepare pinned SAFE LEAN MSYS2 toolchain
         shell: pwsh
         run: ./scripts/prepare-safe-lean-toolchain.ps1

@@ -621,6 +621,21 @@ html[data-theme="light"] #subwindow-root .http-file-sheet-image {
   background:var(--sp-accent);color:var(--accent-ink,var(--sp-text));
 }
 
+/* Share the main window's light action colors, without recoloring secondary controls. */
+html[data-theme="light"] #subwindow-root :is(.url-row [data-action="analyze"], .footer .btn.primary.strong,
+  .http-compact-actions .btn.primary.strong, .http-compact-state form .btn.primary.strong,
+  .optional-component-inline-actions button.primary):not(:disabled) {
+  border-color:var(--primary-edge);
+  background:var(--primary-fill);
+  color:var(--primary-ink);
+}
+html[data-theme="light"] #subwindow-root :is(button,input,select,textarea):focus-visible {
+  outline-color:var(--focus-ring);
+}
+@media (forced-colors:active) {
+  html[data-theme="light"] #subwindow-root :is(button,input,select,textarea):focus-visible {outline-color:Highlight}
+}
+
 /* Multimedia only: the reviewed Playlist composition keeps its own layout. */
 #subwindow-root [data-window-type="multimedia"] .media-settings {display:grid;gap:var(--space-sm);min-width:0}
 #subwindow-root .media-settings.is-audio {
@@ -690,20 +705,19 @@ html[data-theme="light"] #subwindow-root .http-file-sheet-image {
   align-content:start;padding:var(--space-sm) var(--space);gap:var(--space-sm);
 }
 #subwindow-root .media-settings.is-audio .media-option-card {padding:var(--space-sm) var(--space)}
-#subwindow-root .media-fields .media-audio-output>.media-audio-formats {
+#subwindow-root .media-fields .media-audio-output {
   --control-h:calc(36px * var(--ui-scale));
+}
+#subwindow-root .media-fields .media-audio-output>.media-audio-formats {
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;border:0;background:transparent;
 }
-#subwindow-root .media-fields .media-audio-formats label>span {
+#subwindow-root .media-fields .media-audio-output label>span {
   border-color:var(--line-strong);background:var(--sp-panel-2);
 }
 #subwindow-root .media-fields .media-audio-output>.media-audio-original {
-  --control-h:calc(29px * var(--ui-scale));
-  display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;
+  display:grid;grid-template-columns:minmax(0,1fr);margin-top:5px;
   border:0;background:transparent;
 }
-#subwindow-root .media-fields .media-audio-original label {flex:0 1 auto;min-width:78px}
-#subwindow-root .media-fields .media-audio-original label>span {color:var(--sp-muted);padding-inline:8px;font-size:var(--font-sm)}
 #subwindow-root [data-window-type="multimedia"] .media-fields .choice-chips input:checked+span {
   border-color:var(--accent-detail,var(--sp-accent));
   background:color-mix(in srgb,var(--sp-accent) 18%,var(--sp-panel));color:var(--sp-text);

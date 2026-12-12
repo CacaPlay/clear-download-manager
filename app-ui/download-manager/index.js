@@ -146,6 +146,7 @@ export function renderDownloadManager(context = {}) {
   const sharedContext = {
     ...context,
     jobs,
+    locale: runtimeState.locale,
     preferences: runtimeState.preferences,
     brandIconVariant,
     rowMenuJobId: runtimeState.rowMenuJobId,

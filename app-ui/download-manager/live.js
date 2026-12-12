@@ -1,3 +1,4 @@
+import { updateTorrentWorkspace } from './view/torrent-workspace.js';
 import { formatSpeed, isVisuallySelected, jobsForSection, normalizeJobs, sectionForLayout, statusCounts, totalSpeed } from './core/model.js';
 import { applyOptimisticJobStatuses, createVirtualizationDescriptor, runtimeState, VIRTUAL_DEFAULT_VIEWPORT_HEIGHT, virtualListRange } from './state.js';
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
@@ -501,6 +502,7 @@ export function patchDownloadManagerLiveCore(context = {}, rerenderFn = null) {
   }
   const jobs = applyOptimisticJobStatuses(normalizeJobs(context.snapshot || {}, context.pendingJobs || []));
   runtimeState.liveJobs = jobs;
+  updateTorrentWorkspace(root, jobs, runtimeState);
   const visibleJobKeys = new Set(jobs.map((job) => String(job.id)));
   runtimeState.progressCadenceByJobId.forEach((_value, key) => {
     if (!visibleJobKeys.has(key)) runtimeState.progressCadenceByJobId.delete(key);

@@ -19,7 +19,11 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[path = "download_rate.rs"]
+mod download_rate;
+use download_rate::{DownloadRate, DOWNLOAD_REPORT_PERIOD};
 use url::Url;
 
 #[cfg(not(feature = "qa-component-manager"))]
@@ -207,13 +211,18 @@ pub(crate) struct AssetDownloadRequest<'a> {
     pub(crate) allow_loopback_http: bool,
 }
 
+pub(crate) enum AssetDownloadUpdate {
+    Bytes(u64),
+    Sample { bytes: u64, bytes_per_second: f64 },
+}
+
 pub(crate) fn download_asset_to_path<F>(
     request: &AssetDownloadRequest<'_>,
     progress: F,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), AssetDownloadError>
 where
-    F: FnMut(u64),
+    F: FnMut(AssetDownloadUpdate),
 {
     if !package_url_allowed(
         request.url,
@@ -291,27 +300,43 @@ async fn download_asset_async<F>(
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), AssetDownloadError>
 where
-    F: FnMut(u64),
+    F: FnMut(AssetDownloadUpdate),
 {
     let client = build_package_client(request.allow_loopback_http)
         .map_err(|_| AssetDownloadError::Network)?;
-    let response_result = tokio::select! {
-        response = tokio::time::timeout(
-            PACKAGE_READ_TIMEOUT,
-            client
+    let mut total = 0_u64;
+    let mut rate = DownloadRate::new(Instant::now());
+    let tick = tokio::time::sleep(DOWNLOAD_REPORT_PERIOD);
+    let cancellation = wait_for_cancellation(cancelled);
+    let request_send = tokio::time::timeout(
+        PACKAGE_READ_TIMEOUT,
+        client
             .get(request.url)
             .header(USER_AGENT, "ClearDownloadManager/component-manager")
             .send(),
-        ) => response
-            .map_err(|_| AssetDownloadError::Network)?
-            .map_err(|error| {
-        if error.is_redirect() {
-            AssetDownloadError::RedirectRejected
-        } else {
-            AssetDownloadError::Network
+    );
+    tokio::pin!(tick, cancellation, request_send);
+    let response_result = loop {
+        tokio::select! {
+            biased;
+            _ = &mut cancellation => return Err(AssetDownloadError::Cancelled),
+            _ = &mut tick => {
+                progress(AssetDownloadUpdate::Sample {
+                    bytes: total,
+                    bytes_per_second: rate.sample(Instant::now(), total),
+                });
+                tick.as_mut().reset(tokio::time::Instant::now() + DOWNLOAD_REPORT_PERIOD);
+            }
+            response = &mut request_send => break response
+                .map_err(|_| AssetDownloadError::Network)?
+                .map_err(|error| {
+                    if error.is_redirect() {
+                        AssetDownloadError::RedirectRejected
+                    } else {
+                        AssetDownloadError::Network
+                    }
+                }),
         }
-        }),
-        _ = wait_for_cancellation(cancelled.clone()) => Err(AssetDownloadError::Cancelled),
     };
     let mut response = response_result?;
     if !response.status().is_success() {
@@ -339,15 +364,28 @@ where
         .open(&partial)
         .map_err(|_| AssetDownloadError::Filesystem)?;
     let mut digest = Sha256::new();
-    let mut total = 0_u64;
     loop {
-        let chunk_result = tokio::select! {
-            chunk = tokio::time::timeout(PACKAGE_READ_TIMEOUT, response.chunk()) => chunk
-                .map_err(|_| AssetDownloadError::Network)?
-                .map_err(|_| AssetDownloadError::Network),
-            _ = wait_for_cancellation(cancelled.clone()) => Err(AssetDownloadError::Cancelled),
+        let chunk = {
+            // Keep the same read timeout in flight across progress ticks.
+            let next_chunk = tokio::time::timeout(PACKAGE_READ_TIMEOUT, response.chunk());
+            tokio::pin!(next_chunk);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut cancellation => return Err(AssetDownloadError::Cancelled),
+                    _ = &mut tick => {
+                        progress(AssetDownloadUpdate::Sample {
+                            bytes: total,
+                            bytes_per_second: rate.sample(Instant::now(), total),
+                        });
+                        tick.as_mut().reset(tokio::time::Instant::now() + DOWNLOAD_REPORT_PERIOD);
+                    }
+                    chunk = &mut next_chunk => break chunk
+                        .map_err(|_| AssetDownloadError::Network)?
+                        .map_err(|_| AssetDownloadError::Network)?,
+                }
+            }
         };
-        let chunk = chunk_result?;
         let Some(chunk) = chunk else { break };
         total = total.saturating_add(chunk.len() as u64);
         if total > request.maximum_size {
@@ -360,7 +398,7 @@ where
         output
             .write_all(&chunk)
             .map_err(|_| AssetDownloadError::Filesystem)?;
-        progress(total);
+        progress(AssetDownloadUpdate::Bytes(total));
     }
     if total != request.expected_size {
         return Err(AssetDownloadError::SizeMismatch);
@@ -1621,7 +1659,11 @@ mod tests {
         };
         download_asset_to_path(
             &request,
-            |received| progress.push(received),
+            |update| {
+                if let AssetDownloadUpdate::Bytes(bytes) = update {
+                    progress.push(bytes);
+                }
+            },
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
         .expect("valid local fixture transfer");
@@ -1756,8 +1798,8 @@ mod tests {
         let started = std::time::Instant::now();
         let result = download_asset_to_path(
             &request,
-            move |received| {
-                if received > 0 {
+            move |update| {
+                if matches!(update, AssetDownloadUpdate::Bytes(bytes) if bytes > 0) {
                     progress_token.store(true, std::sync::atomic::Ordering::Release);
                 }
             },
@@ -1768,6 +1810,67 @@ mod tests {
         assert!(!target.exists());
         assert!(!temp.path().join("fixture.cdmcomponent.part").exists());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn package_progress_samples_continue_without_new_chunks_and_stop_on_cancel() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (release_server, wait_for_release) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 2048];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\npart",
+                )
+                .unwrap();
+            let _ = wait_for_release.recv_timeout(Duration::from_secs(5));
+        });
+
+        let url = format!("http://{address}/fixture.cdmcomponent");
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("fixture.cdmcomponent");
+        let token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut samples = Vec::new();
+        let started = Instant::now();
+        let result = download_asset_to_path(
+            &AssetDownloadRequest {
+                url: &url,
+                release_tag: "v0.95.5",
+                asset_name: "fixture.cdmcomponent",
+                destination: &target,
+                expected_size: 16,
+                expected_sha256: &"0".repeat(64),
+                maximum_size: 1024,
+                allow_loopback_http: true,
+            },
+            |update| {
+                if let AssetDownloadUpdate::Sample {
+                    bytes,
+                    bytes_per_second,
+                } = update
+                {
+                    samples.push((started.elapsed(), bytes, bytes_per_second));
+                    if samples.len() == 2 {
+                        token.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                }
+            },
+            token.clone(),
+        );
+        release_server.send(()).ok();
+        server.join().unwrap();
+        assert_eq!(result, Err(AssetDownloadError::Cancelled));
+        assert_eq!(samples.len(), 2);
+        assert!(samples[0].0 >= Duration::from_millis(950));
+        assert!(samples[1].0 - samples[0].0 >= Duration::from_millis(950));
+        assert_eq!(samples[0].1, 4);
+        assert_eq!(samples[1].1, 4);
+        assert!(samples[0].2 > samples[1].2 && samples[1].2 > 0.0);
+        assert!(!target.exists());
+        assert!(!temp.path().join("fixture.cdmcomponent.part").exists());
     }
 
     #[test]

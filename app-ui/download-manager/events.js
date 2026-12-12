@@ -1,4 +1,5 @@
 import { resetTorrentReview, setTorrentSource } from './view/torrent-files.js';
+import { bindTorrentWorkspace } from './view/torrent-workspace.js';
 import { bindTorrentDetails } from './view/torrent-details.js';
 import { reviewBatchLinks } from './batch-links.js';
 import { isPlayableJob, isVisuallySelected, jobsForSection, normalizeJobs, normalizePreferences, playlistJobId, resolveTheme, sectionForLayout } from './core/model.js';
@@ -197,6 +198,16 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   const jobs = normalizeJobs(context.snapshot || {}, context.pendingJobs || []);
   runtimeState.liveJobs = jobs;
   const rerenderNow = () => rerender(context);
+  bindTorrentWorkspace(root, context, runtimeState, (id) => {
+    runtimeState.torrentWorkspaceReturnFocus = true;
+    runtimeState.modalJobId = id;
+    runtimeState.modal = 'torrent-details';
+    rerenderNow();
+  });
+  if (!runtimeState.modal && runtimeState.torrentWorkspaceReturnFocus) {
+    runtimeState.torrentWorkspaceReturnFocus = false;
+    root.querySelector('[data-dm-torrent-open-limits]')?.focus({ preventScroll: true });
+  }
   const openAdvancedDetails = (id) => {
     syncPreferences({ selectedJobId: id, inspectorTab: 'connections', inspectorCollapsed: false });
     const job = (runtimeState.liveJobs || []).find((entry) => Number(entry.id) === id);
@@ -1439,19 +1450,24 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   root.querySelectorAll('[data-dm-section]').forEach((button) => button.addEventListener('click', () => {
     const section = button.dataset.dmSection;
     const previousSection = sectionForLayout(runtimeState.preferences);
-    const primaryRouteChanged = (previousSection === 'downloads' && section === 'news')
-      || (previousSection === 'news' && section === 'downloads');
+    const primaryRouteChanged = previousSection !== section
+      && [previousSection, section].every((entry) => ['downloads', 'news', 'torrents'].includes(entry));
     const patch = { section, query: '' };
     if (section === 'running') patch.filter = 'running';
     else if (section === 'completed') patch.filter = 'completed';
-    else if (['downloads', 'queue', 'history', 'categories', 'scheduler', 'settings', 'news'].includes(section)) patch.filter = 'all';
+    else if (['downloads', 'queue', 'history', 'categories', 'scheduler', 'settings', 'news', 'torrents'].includes(section)) patch.filter = 'all';
     syncPreferences(patch);
     runtimeState.mobileSidebarOpen = false;
     runtimeState.rowMenuJobId = null;
     if (section === 'news') context.onNewsOpened?.();
     if (context.onSection?.(section) === true) return;
-    if (primaryRouteChanged) void runDocumentTransition(rerenderNow);
-    else rerenderNow();
+    const renderSection = () => {
+      const keepFocus = document.activeElement === button;
+      rerenderNow();
+      if (keepFocus) document.querySelector(`.dm-zen-nav [data-dm-section="${section}"]`)?.focus({ preventScroll: true });
+    };
+    if (primaryRouteChanged) void runDocumentTransition(renderSection);
+    else renderSection();
   }));
   root.querySelectorAll('[data-dm-category-jump]').forEach((button) => button.addEventListener('click', () => {
     syncPreferences({ category: button.dataset.dmCategoryJump, filter: 'all', section: 'downloads' });

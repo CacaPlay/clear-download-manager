@@ -134,10 +134,10 @@ export function renderOptionalComponentProgress(progress = {}) {
       : `${formatProgressBytes(downloaded)} descargados`;
   const roundedSpeed = typeof progress?.bytesPerSecond === 'number'
     && Number.isFinite(progress.bytesPerSecond)
-    && progress.bytesPerSecond > 0
+    && progress.bytesPerSecond >= 0
     ? Math.round(progress.bytesPerSecond)
     : null;
-  const speedText = Number.isSafeInteger(roundedSpeed) && roundedSpeed > 0
+  const speedText = Number.isSafeInteger(roundedSpeed) && roundedSpeed >= 0
     ? `${formatProgressBytes(roundedSpeed)}/s`
     : '';
   const percentText = showBar ? `${Math.round(ratio * 100)}%` : '';

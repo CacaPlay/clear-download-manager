@@ -947,32 +947,31 @@ impl ComponentManager {
                 maximum_size: MAX_PACKAGE_BYTES,
                 allow_loopback_http,
             };
-            let started = std::time::Instant::now();
-            let mut previous_bytes = 0_u64;
-            let mut previous_at = started;
             distribution::download_asset_to_path(
                 &download_request,
-                |received| {
-                    last_downloaded = received;
-                    let percent = received
-                        .saturating_mul(100)
-                        .checked_div(component.package_bytes)
-                        .unwrap_or(0)
-                        .min(100) as u8;
-                    self.set_activity(id, ComponentState::Downloading, Some(percent));
-                    let now = std::time::Instant::now();
-                    let elapsed = now.duration_since(previous_at).as_secs_f64();
-                    let speed = (elapsed > 0.0)
-                        .then_some(received.saturating_sub(previous_bytes) as f64 / elapsed);
-                    previous_bytes = received;
-                    previous_at = now;
-                    emit(
-                        ComponentInstallPhase::Download,
-                        received,
-                        Some(component.package_bytes),
-                        speed,
-                        None,
-                    );
+                |update| match update {
+                    distribution::AssetDownloadUpdate::Bytes(received) => {
+                        // Retain exact bytes for terminal events even between ticks.
+                        last_downloaded = received;
+                    }
+                    distribution::AssetDownloadUpdate::Sample {
+                        bytes: received,
+                        bytes_per_second,
+                    } => {
+                        let percent = received
+                            .saturating_mul(100)
+                            .checked_div(component.package_bytes)
+                            .unwrap_or(0)
+                            .min(100) as u8;
+                        self.set_activity(id, ComponentState::Downloading, Some(percent));
+                        emit(
+                            ComponentInstallPhase::Download,
+                            received,
+                            Some(component.package_bytes),
+                            Some(bytes_per_second),
+                            None,
+                        );
+                    }
                 },
                 control.cancellation_token(),
             )

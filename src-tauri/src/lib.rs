@@ -1673,6 +1673,7 @@ fn run_app() {
             commands::torrents::queue_torrent_download,
             commands::torrents::preview_torrent_files,
             commands::torrents::torrent_transfer_details,
+            commands::torrents::torrent_manifest_details,
             commands::torrents::set_torrent_transfer_limits,
             commands::downloads::set_job_status,
             commands::downloads::set_download_priority,
