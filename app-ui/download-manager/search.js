@@ -1,5 +1,5 @@
-import { setTorrentSource } from './view/torrent-files.js';
-import { runtimeState, searchState, UNIFIED_SUGGESTION_CACHE_LIMIT, UNIFIED_SUGGESTION_CACHE_TTL_MS, UNIFIED_SUGGESTION_DEBOUNCE_MS, UNIFIED_SUGGESTION_TIMEOUT_MS } from './state.js';
+import { setTorrentSource, torrentSourceKind } from './view/torrent-files.js';
+import { runtimeState, searchState, syncPreferences, UNIFIED_SUGGESTION_CACHE_LIMIT, UNIFIED_SUGGESTION_CACHE_TTL_MS, UNIFIED_SUGGESTION_DEBOUNCE_MS, UNIFIED_SUGGESTION_TIMEOUT_MS } from './state.js';
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
 import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { localizeDom } from '../modules/i18n/runtime.js';
@@ -339,7 +339,8 @@ export async function submitUnifiedInput(context, rawValue = runtimeState.unifie
   searchState.timer = 0;
   runtimeState.unifiedRequestId += 1;
   runtimeState.unifiedSuggestionBusy = false;
-  if (/^magnet:/i.test(value) || /\.torrent(?:$|[?#])/i.test(value)) {
+  if (torrentSourceKind(value)) {
+    syncPreferences({ section: 'torrents' });
     runtimeState.modal = 'torrent';
     setTorrentSource(runtimeState, value);
     runtimeState.torrentBusy = false;

@@ -1,5 +1,5 @@
 import { updateTorrentWorkspace } from './view/torrent-workspace.js';
-import { formatSpeed, isVisuallySelected, jobsForSection, normalizeJobs, sectionForLayout, statusCounts, totalSpeed } from './core/model.js';
+import { formatSpeed, isVisuallySelected, jobsForSection, normalizeJobs, regularDownloadJobs, sectionForLayout, statusCounts, totalSpeed } from './core/model.js';
 import { applyOptimisticJobStatuses, createVirtualizationDescriptor, runtimeState, VIRTUAL_DEFAULT_VIEWPORT_HEIGHT, virtualListRange } from './state.js';
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
 import { downloadAreaMarkup, downloadRowMarkup, downloadRowState, downloadVisualState } from './view/unified.js?v=0.45.1-runtime-20260903';
@@ -507,8 +507,9 @@ export function patchDownloadManagerLiveCore(context = {}, rerenderFn = null) {
   runtimeState.progressCadenceByJobId.forEach((_value, key) => {
     if (!visibleJobKeys.has(key)) runtimeState.progressCadenceByJobId.delete(key);
   });
-  const counts = statusCounts(jobs);
-  const statValues = { running: counts.running, completed: counts.completed, speed: formatSpeed(totalSpeed(jobs)) };
+  const downloads = regularDownloadJobs(jobs);
+  const counts = statusCounts(downloads);
+  const statValues = { running: counts.running, completed: counts.completed, speed: formatSpeed(totalSpeed(downloads)) };
   Object.entries(statValues).forEach(([key, value]) => {
     const node = root.querySelector(`[data-dm-stat="${key}"] strong`);
     if (node && node.textContent !== String(value)) node.textContent = String(value);
@@ -519,8 +520,8 @@ export function patchDownloadManagerLiveCore(context = {}, rerenderFn = null) {
     });
   });
   const footerSpeed = root.querySelector('.dm-minimal-footer > strong');
-  const runningCount = jobs.filter((job) => job.status === 'running' && Number(job.speedBps || 0) > 0).length;
-  const aggregateSpeed = formatSpeed(totalSpeed(jobs));
+  const runningCount = downloads.filter((job) => job.status === 'running' && Number(job.speedBps || 0) > 0).length;
+  const aggregateSpeed = formatSpeed(totalSpeed(downloads));
   const totalSpeedLabel = runningCount > 1 ? `Total · ${aggregateSpeed}` : aggregateSpeed;
   if (footerSpeed && footerSpeed.textContent !== totalSpeedLabel) footerSpeed.textContent = totalSpeedLabel;
   const area = root.querySelector('.dm-download-area');

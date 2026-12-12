@@ -1,6 +1,6 @@
 import { torrentWorkspaceHeading, torrentWorkspaceMarkup } from './torrent-workspace.js';
 import { ZEN_NAV_ITEMS } from '../core/constants.js';
-import { escapeHtml, jobsForSection, sectionForLayout, selectedJob, statusCounts } from '../core/model.js';
+import { escapeHtml, jobsForSection, regularDownloadJobs, sectionForLayout, selectedJob, statusCounts } from '../core/model.js';
 import { dmIcon, dmNavIcon } from './icons.js';
 import { categoryOptions, selectedInspector, settingsPopover } from './shared.js?v=0.95.0-verify-20260911-r4';
 import { sectionHeading, specialSectionPanel } from './sections.js';
@@ -16,7 +16,7 @@ function zenSidebar(jobs, preferences, activeSection, context = {}) {
   const t = (key, fallback) => context.translate?.(key) || fallback;
   return `<aside class="dm-zen-nav ${preferences.sidebarCollapsed ? 'is-collapsed' : ''}">
     <header><img class="dm-brand-logo dm-brand-mark" data-cdm-brand-logo data-brand-icon-base="./app-ui/assets/brand" src="./app-ui/assets/brand/clear-download-manager-${brandIconVariant}.webp" alt="Clear Download Manager"><div><strong>Clear Download</strong><small>Manager</small></div><button data-dm-toggle="sidebar" aria-label="Alternar barra lateral">${dmIcon('collapse')}</button></header>
-    <nav aria-label="Navegación principal">${ZEN_NAV_ITEMS.map(([id, label, icon]) => `<button title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" class="${id === activeSection ? 'is-active' : ''}"${id === activeSection ? ' style="appearance:none!important;background:transparent!important;background-color:transparent!important;background-image:none!important"' : ''} data-dm-section="${id}"${id === activeSection ? ' aria-current="page"' : ''}>${id === 'downloads' ? dmNavIcon('downloads') : dmIcon(icon)}<span>${label}</span>${id === 'running' && counts.running ? `<b>${counts.running}</b>` : id === 'queue' && counts.queued ? `<b>${counts.queued}</b>` : id === 'completed' && counts.completed ? `<b>${counts.completed}</b>` : ''}</button>`).join('')}<button type="button" title="Complementos" aria-label="Complementos" data-dm-open-complements>${dmNavIcon('components')}<span>Complementos</span></button></nav>
+    <nav aria-label="Navegación principal">${ZEN_NAV_ITEMS.map(([id, label, icon]) => `<button title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" class="${id === activeSection ? 'is-active' : ''}"${id === activeSection ? ' style="appearance:none!important;background:transparent!important;background-color:transparent!important;background-image:none!important"' : ''} data-dm-section="${id}"${id === activeSection ? ' aria-current="page"' : ''}>${dmNavIcon(id) || dmIcon(icon)}<span>${label}</span>${id === 'running' && counts.running ? `<b>${counts.running}</b>` : id === 'queue' && counts.queued ? `<b>${counts.queued}</b>` : id === 'completed' && counts.completed ? `<b>${counts.completed}</b>` : ''}</button>`).join('')}<button type="button" title="Complementos" aria-label="Complementos" data-dm-open-complements>${dmNavIcon('components')}<span>Complementos</span></button></nav>
     <footer><button data-dm-section="news" title="${t('news', 'Novedades')}" class="dm-news-entry ${activeSection === 'news' ? 'is-active' : ''} ${context.newsUpdateAvailable ? 'has-app-update' : ''} ${context.componentUpdates?.length ? 'has-component-update' : ''} ${context.componentUpdates?.length ? 'has-component-update' : ''}">${dmNavIcon('news')}${newsUnread ? `<i class="dm-news-dot" aria-label="${t('unreadNews', 'Hay novedades sin leer')}"></i>` : ''}</button><button data-dm-open-settings title="${t('settings', 'Ajustes')}" class="dm-settings-entry">${dmNavIcon('settings')}</button><button type="button" data-dm-theme-toggle title="${t('themeToggle', 'Cambiar tema')}" aria-label="${t('themeToggle', 'Cambiar tema')}"><span class="dm-theme-toggle-icons">${dmNavIcon('sun')}${dmNavIcon('moon')}</span></button></footer>
   </aside>`;
 }
@@ -73,17 +73,18 @@ function zenDownloads(context, visible, visualSelectedId) {
 export function renderZenSidebar(context) {
   const { jobs, preferences, mobileSidebarOpen, mobileInspectorOpen, settingsOpen = false, schedules = [] } = context;
   const activeSection = sectionForLayout(preferences);
+  const downloads = regularDownloadJobs(jobs);
   const visible = jobsForSection(jobs, preferences, activeSection);
-  const selected = context.inspectorJob || selectedJob(visible.length ? visible : jobs, preferences);
-  const special = specialSectionPanel(activeSection, { ...context, schedules });
+  const selected = context.inspectorJob || selectedJob(visible.length ? visible : downloads, preferences);
+  const special = specialSectionPanel(activeSection, { ...context, jobs: downloads, schedules });
   const isTorrents = activeSection === 'torrents';
   const isNews = activeSection === 'news';
   const content = isTorrents ? torrentWorkspaceMarkup(context.locale)
     : special || zenDownloads(context, visible, context.visualSelectedId ?? null);
   return `<section class="dm-root dm-zen-sidebar ${isNews ? 'is-news-surface' : ''} ${isTorrents ? 'is-torrent-surface' : ''} ${preferences.sidebarCollapsed ? 'has-collapsed-sidebar' : ''} ${preferences.inspectorCollapsed ? 'has-collapsed-inspector' : ''} ${preferences.compactRows ? 'is-compact' : ''} ${mobileSidebarOpen ? 'dm-mobile-sidebar-open' : ''} ${mobileInspectorOpen ? 'dm-mobile-inspector-open' : ''}">
-    ${zenSidebar(jobs, preferences, activeSection, context)}
+    ${zenSidebar(downloads, preferences, activeSection, context)}
     <main class="dm-zen-main">
-       ${isTorrents ? torrentWorkspaceHeading(context.locale) : isNews ? '' : `<header class="dm-zen-top"><button class="dm-mobile-menu" data-dm-toggle="sidebar" aria-label="Abrir navegación">${dmIcon('queue')}</button>${unifiedSearchMarkup(context, 'zen')}<div class="dm-zen-head-actions">${compactStatsMarkup(jobs)}</div>${downloadToolbarMarkup({ ...context, visible })}</header>`}
+       ${isTorrents ? torrentWorkspaceHeading(context.locale) : isNews ? '' : `<header class="dm-zen-top"><button class="dm-mobile-menu" data-dm-toggle="sidebar" aria-label="Abrir navegación">${dmIcon('queue')}</button>${unifiedSearchMarkup(context, 'zen')}<div class="dm-zen-head-actions">${compactStatsMarkup(downloads)}</div>${downloadToolbarMarkup({ ...context, jobs: downloads, visible })}</header>`}
       <div class="dm-zen-content ${isNews ? 'dm-news-content' : ''}">${activeSection === 'downloads' || activeSection === 'queue' || activeSection === 'running' || activeSection === 'completed' || activeSection === 'history' || isNews || isTorrents ? '' : sectionHeading(activeSection, visible.length)}${content}</div>
     </main>
     ${isTorrents || (preferences.inspectorCollapsed && !mobileInspectorOpen) ? '' : selectedInspector(selected, preferences)}

@@ -277,14 +277,14 @@
       "id": "clear-supplied-navigation-icons",
       "category": "OWNER_SUPPLIED_PRODUCT_ART",
       "status": "CLEAR",
-      "assetCount": 8,
+      "assetCount": 10,
       "pathPrefixes": [
         "app-ui/assets/icons/navigation/"
       ],
       "clearanceScope": "DISTRIBUTION_RIGHTS_ONLY",
       "licenseTreatment": "OWNER_SUPPLIED_ART_SEPARATE_FROM_GPL",
       "ownerAttestationStatus": "CONFIRMED",
-      "evidence": "The project owner supplied the original navbar/theme PNG artwork and directly authorized adapting and distributing these eight lossless mask assets in the v1.0.0 interface on 2026-09-30. The source images remain outside the application bundle; the masks remove baked backgrounds and retain only the white glyph and designated recolorable cyan regions."
+      "evidence": "The project owner supplied the original navbar/theme PNG artwork and directly authorized adapting and distributing these eight lossless mask assets in the v1.0.0 interface on 2026-09-30. The source images remain outside the application bundle; the masks remove baked backgrounds and retain only the neutral glyph and designated recolorable cyan regions. On 2026-12-12 the owner supplied the Torrents navbar reference and requested its background-free adaptation with recolorable pole tips; the two new SVG masks use traced geometry and do not bundle the source PNG."
     }
   ],
   "unknownProvenance": {
@@ -297,7 +297,7 @@
       "generated-tauri-platform-icons",
       "clear-product-art"
     ],
-    "rule": "The approved owner statement covers the retained legacy family union including its lossless generated derivatives; the eight owner-supplied navbar masks have a separate confirmed clearance group and are not part of this historical cross-cut.",
+    "rule": "The approved owner statement covers the retained legacy family union including its lossless generated derivatives; the owner-supplied navbar masks have a separate confirmed clearance group and are not part of this historical cross-cut.",
     "dispositions": {
       "unused": "REMOVE",
       "replaceable": "REPLACE_WITH_KNOWN_LICENSE_OR_CLEAR_ASSET",

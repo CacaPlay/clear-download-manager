@@ -126,6 +126,9 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             job_id INTEGER PRIMARY KEY,
             max_peers INTEGER CHECK(max_peers BETWEEN 1 AND 256),
             upload_bytes_per_second INTEGER CHECK(upload_bytes_per_second BETWEEN 1024 AND 1073741824 AND upload_bytes_per_second % 1024 = 0),
+            download_bytes_per_second INTEGER CHECK(download_bytes_per_second BETWEEN 1024 AND 1073741824 AND download_bytes_per_second % 1024 = 0),
+            seed_minutes INTEGER CHECK(seed_minutes BETWEEN 1 AND 1440),
+            seed_started_at INTEGER CHECK(seed_started_at >= 0),
             FOREIGN KEY(job_id) REFERENCES torrent_jobs(job_id) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS recent_files (
@@ -317,6 +320,9 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE media_jobs ADD COLUMN disc_number INTEGER",
         "ALTER TABLE media_jobs ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE media_jobs ADD COLUMN artist TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE torrent_transfer_limits ADD COLUMN download_bytes_per_second INTEGER CHECK(download_bytes_per_second BETWEEN 1024 AND 1073741824 AND download_bytes_per_second % 1024 = 0)",
+        "ALTER TABLE torrent_transfer_limits ADD COLUMN seed_minutes INTEGER CHECK(seed_minutes BETWEEN 1 AND 1440)",
+        "ALTER TABLE torrent_transfer_limits ADD COLUMN seed_started_at INTEGER CHECK(seed_started_at >= 0)",
         "ALTER TABLE jobs ADD COLUMN cancel_cleanup INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE jobs ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('high','normal','low'))",
         "ALTER TABLE playlist_batches ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('high','normal','low'))",

@@ -408,6 +408,18 @@ impl StoredTorrentSelection {
         Self::from_snapshot(metadata, &request.fingerprint, request.indexes)
     }
 
+    pub(super) fn prepare_all(source: &str) -> Result<Self, String> {
+        let metadata = read_metadata(source)?;
+        let files = parse_metadata(&metadata)?;
+        let indexes = files.iter().map(|file| file.index).collect();
+        let chosen = select_indexes(&files, indexes)?;
+        Ok(Self { metadata, chosen })
+    }
+
+    pub(super) fn fingerprint(&self) -> String {
+        fingerprint(&self.metadata)
+    }
+
     fn from_snapshot(
         metadata: Vec<u8>,
         expected_fingerprint: &str,
@@ -481,6 +493,127 @@ impl StoredTorrentSelection {
     }
 }
 
+// Only change pinned metadata on a stopped job. Resume re-verifies the
+// selected pieces; the counters do not claim the old selection's bytes.
+pub(crate) fn change_paused_selection(
+    connection: &mut Connection,
+    id: i64,
+    request: RequestedTorrentFiles,
+) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    let may_edit: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM torrent_jobs JOIN jobs ON jobs.id=job_id
+          WHERE job_id=?1 AND source_kind='file' AND status IN ('paused','failed'))",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !may_edit {
+        return Err("torrent_selection_requires_pause".into());
+    }
+    let stored = StoredTorrentSelection::load(&tx, id)?.ok_or(UNSUPPORTED)?;
+    let revised = StoredTorrentSelection::from_snapshot(
+        stored.metadata,
+        &request.fingerprint,
+        request.indexes,
+    )?;
+    if stored.chosen.indexes == revised.chosen.indexes {
+        return Ok(());
+    }
+    let selected_json =
+        serde_json::to_string(&revised.chosen.indexes).map_err(|error| error.to_string())?;
+    tx.execute(
+        "UPDATE torrent_file_selections SET selected_indexes=?1 WHERE job_id=?2",
+        params![selected_json, id],
+    )
+    .map_err(|error| error.to_string())?;
+    tx.execute("UPDATE torrent_jobs SET total_bytes=?1,downloaded_bytes=0,speed_bps=0,eta_seconds=NULL,updated_at=CURRENT_TIMESTAMP WHERE job_id=?2",
+        params![revised.bytes() as i64, id]).map_err(|error| error.to_string())?;
+    tx.execute(
+        "UPDATE jobs SET progress=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+        [id],
+    )
+    .map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())
+}
+
+// Verify BitTorrent v1's concatenated payload in piece order. Never write
+// the payload, ask the engine for peers, or follow a path outside the job.
+pub(super) fn verify_complete_payload(
+    metadata: &[u8],
+    destination: &Path,
+) -> Result<&'static str, String> {
+    use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
+    let parsed = validated_metadata(metadata)?;
+    let info = parsed.root.key(b"info").ok_or(INVALID)?;
+    let piece_length = info.key(b"piece length").ok_or(INVALID)?.unsigned()?;
+    let (pieces, _) = info
+        .key(b"pieces")
+        .ok_or(INVALID)?
+        .bytes()?
+        .as_chunks::<20>();
+    let mut pieces = pieces.iter().map(<[u8; 20]>::as_slice);
+    if !destination.is_absolute() || !super::manifest::is_plain_directory(destination) {
+        return Ok("missing");
+    }
+    let root = destination
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let mut context = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    let mut in_piece = 0;
+    let mut buffer = vec![0; 128 * 1024];
+    for entry in parsed.files {
+        let mut path = root.clone();
+        let mut components = entry.path.split('/').peekable();
+        while let Some(part) = components.next() {
+            path.push(part);
+            let safe = if components.peek().is_some() {
+                super::manifest::is_plain_directory(&path)
+            } else {
+                super::manifest::is_plain_file(&path)
+            };
+            if !safe {
+                return Ok("missing");
+            }
+        }
+        let target = path.canonicalize().map_err(|error| error.to_string())?;
+        if !target.starts_with(&root) {
+            return Ok("missing");
+        }
+        let mut file = File::open(target).map_err(|error| error.to_string())?;
+        if file.metadata().map_err(|error| error.to_string())?.len() != entry.bytes {
+            return Ok("mismatch");
+        }
+        let mut remaining = entry.bytes;
+        while remaining > 0 {
+            let count = remaining
+                .min(piece_length - in_piece)
+                .min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..count])
+                .map_err(|error| error.to_string())?;
+            context.update(&buffer[..count]);
+            remaining -= count as u64;
+            in_piece += count as u64;
+            if in_piece == piece_length {
+                let piece =
+                    std::mem::replace(&mut context, Context::new(&SHA1_FOR_LEGACY_USE_ONLY))
+                        .finish();
+                if Some(piece.as_ref()) != pieces.next() {
+                    return Ok("mismatch");
+                }
+                in_piece = 0;
+            }
+        }
+    }
+    if in_piece > 0 && Some(context.finish().as_ref()) != pieces.next() || pieces.next().is_some() {
+        return Ok("mismatch");
+    }
+    Ok("verified")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,6 +670,74 @@ mod tests {
         }
         let selection = StoredTorrentSelection::from_snapshot(metadata, &digest, vec![2]).unwrap();
         assert_eq!(selection.bytes(), 32);
+    }
+
+    #[test]
+    fn local_verification_checks_pieces_crossing_files_without_modifying_them() {
+        let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &[7u8; 96]);
+        let original = sample("z.bin");
+        let mut metadata = original.clone();
+        let offset = original
+            .windows(20)
+            .position(|bytes| bytes == b"abcdefghijklmnopqrst")
+            .unwrap();
+        metadata[offset..offset + 20].copy_from_slice(digest.as_ref());
+        let dir = tempfile::tempdir().unwrap();
+        let payload = dir.path().join("bundle");
+        std::fs::create_dir(&payload).unwrap();
+        std::fs::write(payload.join("z.bin"), [7; 64]).unwrap();
+        let second = payload.join("a.bin");
+        assert_eq!(
+            verify_complete_payload(&metadata, dir.path()).unwrap(),
+            "missing"
+        );
+        std::fs::write(&second, [8; 32]).unwrap();
+        assert_eq!(
+            verify_complete_payload(&metadata, dir.path()).unwrap(),
+            "mismatch"
+        );
+        assert_eq!(std::fs::read(&second).unwrap(), [8; 32]);
+        std::fs::write(&second, [7; 32]).unwrap();
+        assert_eq!(
+            verify_complete_payload(&metadata, dir.path()).unwrap(),
+            "verified"
+        );
+    }
+
+    #[test]
+    fn paused_selection_can_change_without_replacing_the_original_snapshot() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&db).unwrap();
+        db.execute(
+            "INSERT INTO jobs(id,title,status,progress) VALUES(1,'Fixture','running',30)",
+            [],
+        )
+        .unwrap();
+        db.execute("INSERT INTO torrent_jobs(job_id,source,source_kind,destination_dir,total_bytes,downloaded_bytes)
+                    VALUES(1,'fixture','file','downloads',96,28)", []).unwrap();
+        let metadata = sample("z.bin");
+        let digest = fingerprint(&metadata);
+        let original =
+            StoredTorrentSelection::from_snapshot(metadata, &digest, vec![1, 2]).unwrap();
+        original.persist(&db, 1).unwrap();
+        let request = |fingerprint: &str, indexes| RequestedTorrentFiles {
+            fingerprint: fingerprint.to_owned(),
+            indexes,
+        };
+        assert!(change_paused_selection(&mut db, 1, request(&digest, vec![2])).is_err());
+        db.execute("UPDATE jobs SET status='paused' WHERE id=1", [])
+            .unwrap();
+        assert!(change_paused_selection(&mut db, 1, request("stale", vec![2])).is_err());
+        assert!(change_paused_selection(&mut db, 1, request(&digest, vec![])).is_err());
+        change_paused_selection(&mut db, 1, request(&digest, vec![2])).unwrap();
+        let saved = StoredTorrentSelection::load(&db, 1).unwrap().unwrap();
+        assert_eq!(
+            saved.manifest_data(),
+            (original.metadata.as_slice(), &[2][..])
+        );
+        let counters = db.query_row("SELECT total_bytes,downloaded_bytes,status,progress FROM torrent_jobs JOIN jobs ON jobs.id=job_id WHERE job_id=1", [],
+            |row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?,row.get::<_,String>(2)?,row.get::<_,f64>(3)?))).unwrap();
+        assert_eq!(counters, (32, 0, "paused".into(), 0.0));
     }
 
     #[test]

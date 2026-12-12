@@ -1,9 +1,9 @@
-import { resetTorrentReview, setTorrentSource } from './view/torrent-files.js';
+import { resetTorrentReview, setTorrentSource, torrentFileCopy, torrentSourceKind } from './view/torrent-files.js';
 import { bindTorrentWorkspace } from './view/torrent-workspace.js';
 import { bindTorrentDetails } from './view/torrent-details.js';
 import { reviewBatchLinks } from './batch-links.js';
 import { isPlayableJob, isVisuallySelected, jobsForSection, normalizeJobs, normalizePreferences, playlistJobId, resolveTheme, sectionForLayout } from './core/model.js';
-import { bindDownloadManagerActions, changeDownloadPriority } from './actions.js';
+import { bindDownloadManagerActions, changeDownloadPriority, setDownloadJobStatus } from './actions.js';
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
 import { localUnifiedSuggestions, moveUnifiedSuggestion, paintUnifiedSearch, scheduleUnifiedSuggestions, submitUnifiedInput } from './search.js';
 import { runtimeState, syncPreferences } from './state.js';
@@ -151,7 +151,7 @@ function firstSupportedDroppedLine(value = '') {
   return String(value)
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .find((line) => line && !line.startsWith('#') && /^(?:https?:|magnet:)/i.test(line)) || '';
+    .find((line) => line && !line.startsWith('#') && (/^https?:/i.test(line) || torrentSourceKind(line))) || '';
 }
 
 async function droppedSource(dataTransfer) {
@@ -203,7 +203,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     runtimeState.modalJobId = id;
     runtimeState.modal = 'torrent-details';
     rerenderNow();
-  });
+  }, (id, status) => setDownloadJobStatus(context, id, status));
   if (!runtimeState.modal && runtimeState.torrentWorkspaceReturnFocus) {
     runtimeState.torrentWorkspaceReturnFocus = false;
     root.querySelector('[data-dm-torrent-open-limits]')?.focus({ preventScroll: true });
@@ -237,11 +237,17 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     event.preventDefault();
     root.classList.remove('is-dragging');
     const source = await droppedSource(event.dataTransfer);
+    const torrent = torrentSourceKind(source);
+    if (sectionForLayout(runtimeState.preferences) === 'torrents' && !torrent) {
+      context.onToast?.(torrentFileCopy(runtimeState.locale).onlyTorrent, 'error');
+      return;
+    }
     if (!source) {
       context.onToast?.('Suelta un enlace HTTP, magnet, archivo .torrent o lista TXT/URL.', 'error');
       return;
     }
-    if (/^magnet:/i.test(source) || /\.torrent$/i.test(source)) {
+    if (torrent) {
+      syncPreferences({ section: 'torrents' });
       runtimeState.modal = 'torrent';
       setTorrentSource(runtimeState, source);
       runtimeState.torrentBusy = false;
@@ -626,8 +632,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
           runtimeState.rowMenuJobId = null;
           runtimeState.rowMenuPosition = null;
           context.onOptimisticJobStatus?.(id, nextStatus);
-          await context.invoke?.('set_job_status', { id, status: nextStatus });
-          await context.onRefresh?.({ liveOnly: true, changedJobIds: new Set([String(id)]) });
+          await setDownloadJobStatus(context, id, nextStatus);
         }
       } catch (error) {
         if (action !== 'reveal') context.onOptimisticJobStatus?.(id, null);
@@ -1096,7 +1101,14 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     // Existing resolver decides whether to open media, torrent or direct prep.
     void submitUnifiedInput(context, url, rerender);
   }));
-  root.querySelectorAll('[data-dm-add-torrent]').forEach((button) => button.addEventListener('click', () => { runtimeState.addMenuOpen = false; runtimeState.modal = 'torrent'; setTorrentSource(runtimeState, ''); runtimeState.torrentBusy = false; rerenderNow(); }));
+  root.querySelectorAll('[data-dm-add-torrent]').forEach((button) => button.addEventListener('click', () => {
+    syncPreferences({ section: 'torrents' });
+    runtimeState.addMenuOpen = false;
+    runtimeState.modal = 'torrent';
+    setTorrentSource(runtimeState, '');
+    runtimeState.torrentBusy = false;
+    rerenderNow();
+  }));
   root.querySelectorAll('[data-dm-video-search]').forEach((button) => button.addEventListener('click', () => { runtimeState.addMenuOpen = false; runtimeState.modal = 'video-search'; runtimeState.videoSearchResults = []; runtimeState.videoSearchComponentPrompt = null; runtimeState.videoSearchPhase = ''; rerenderNow(); }));
   root.querySelectorAll('[data-dm-modal-close]').forEach((button) => button.addEventListener('click', (event) => {
     event.preventDefault();

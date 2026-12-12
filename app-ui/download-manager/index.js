@@ -1,5 +1,5 @@
 import { torrentDetailsDialog } from './view/torrent-details.js';
-import { jobsForSection, normalizeJobs, normalizePreferences, resolveTheme, sectionForLayout, selectedJob } from './core/model.js';
+import { jobsForSection, normalizeJobs, normalizePreferences, regularDownloadJobs, resolveTheme, sectionForLayout, selectedJob } from './core/model.js';
 import { APPEARANCE_REVISION, DEFAULT_PROGRESS_ACTIVE_COLOR, DEFAULT_PROGRESS_COMPLETED_COLOR } from './core/constants.js';
 import { renderZenSidebar } from './view/zen-sidebar.js?v=0.95.5-ui-redesign-20260929-r1';
 import { batchLinksDialog, bulkDeleteDialog, cancelDialog, clipboardPreviewDialog, deleteDialog, extensionDialog, feedbackDialog, newsDetailsDialog, newsImageDialog, recoveryDialog, renameDialog, scheduleDialog, torrentDialog, updateDialog, videoSearchDialog } from './view/dialogs.js';
@@ -129,9 +129,10 @@ export function renderDownloadManager(context = {}) {
     virtualization.state.recoveryByJobId = runtimeState.recoveryByJobId;
     virtualization.state.changedJobIds = null;
   }
-  const selectedExists = jobs.some((job) => job.id === runtimeState.preferences.selectedJobId);
+  const downloadJobs = regularDownloadJobs(jobs);
+  const selectedExists = downloadJobs.some((job) => job.id === runtimeState.preferences.selectedJobId);
   const visualSelectedId = selectedExists ? runtimeState.preferences.selectedJobId : null;
-  const inspectorJob = selectedJob(activeVisibleJobs.length ? activeVisibleJobs : jobs, runtimeState.preferences);
+  const inspectorJob = selectedJob(activeSection !== 'torrents' && activeVisibleJobs.length ? activeVisibleJobs : downloadJobs, runtimeState.preferences);
   const theme = resolveTheme(runtimeState.preferences);
   const effectiveAccent = dmEffectiveAccent(runtimeState.preferences, theme);
   const accentVisual = dmAccentPresentation(effectiveAccent, theme);

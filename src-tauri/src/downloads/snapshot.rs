@@ -165,6 +165,9 @@ fn download_stage_label(status: &str, detail: &str, resolution_state: &str) -> S
         "cancelled" => return "Cancelado".to_string(),
         _ => {}
     }
+    if status == "running" && detail == crate::torrents::SEEDING_DETAIL {
+        return "Compartiendo".to_string();
+    }
     let context = format!("{detail} {resolution_state}").to_ascii_lowercase();
     if context.contains("merging") || context.contains("combinando") {
         "Combinando video y audio"
@@ -334,6 +337,7 @@ pub(crate) fn read_download_activity(
             let progress_estimated =
                 status == "running" && total_bytes.is_none() && reported_progress > 0.0;
             let indeterminate = status == "running"
+                && stage != "Compartiendo"
                 && processing_progress.is_none()
                 && (stage.as_str() != "Descargando"
                     || (total_bytes.is_none() && !progress_estimated));

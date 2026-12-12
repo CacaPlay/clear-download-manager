@@ -70,3 +70,47 @@ pub(crate) async fn torrent_manifest_details(
     .await
     .map_err(|_| "torrent_preview_unavailable".to_string())?
 }
+
+#[tauri::command]
+pub(crate) fn set_torrent_file_selection(
+    id: i64,
+    selection: RequestedTorrentFiles,
+    state: State<'_, LocalState>,
+) -> Result<(), String> {
+    // A paused row can still have a process winding down. Do not edit its
+    // selection until the last worker lease has been released.
+    let running = state
+        .active_media_pids
+        .lock()
+        .map_err(|_| "torrent_storage_unavailable")?;
+    if running.contains_key(&id) {
+        return Err("torrent_selection_requires_pause".into());
+    }
+    let mut connection = state
+        .connection
+        .lock()
+        .map_err(|_| "torrent_storage_unavailable")?;
+    crate::torrents::change_paused_selection(&mut connection, id, selection)
+}
+
+#[tauri::command]
+pub(crate) async fn verify_torrent_payload(
+    id: i64,
+    state: State<'_, LocalState>,
+) -> Result<&'static str, String> {
+    static VERIFYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let db_path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = VERIFYING
+            .try_lock()
+            .map_err(|_| "torrent_verification_busy")?;
+        let connection =
+            Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|_| "torrent_storage_unavailable")?;
+        let input = crate::torrents::manifest_input(&connection, id)?;
+        drop(connection);
+        input.verify_payload()
+    })
+    .await
+    .map_err(|_| "torrent_verification_unavailable".to_string())?
+}

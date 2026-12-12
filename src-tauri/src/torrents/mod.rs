@@ -4,7 +4,9 @@ mod files;
 mod manifest;
 mod swarm;
 
-pub(crate) use files::{inspect_torrent_files, RequestedTorrentFiles, TorrentFilesPreview};
+pub(crate) use files::{
+    change_paused_selection, inspect_torrent_files, RequestedTorrentFiles, TorrentFilesPreview,
+};
 pub(crate) use manifest::{manifest_input, TorrentManifestDetails};
 
 use super::*;
@@ -16,6 +18,7 @@ use crate::progress::adapter::{
 use crate::progress::aria2::{Aria2ProgressInput, Aria2V1Observation};
 pub(crate) use swarm::{
     save_transfer_limits, transfer_details, TorrentTransferDetails, TorrentTransferLimits,
+    SEEDING_DETAIL,
 };
 
 pub(crate) fn valid_btih_hash(value: &str) -> bool {
@@ -348,15 +351,39 @@ pub(crate) fn update_torrent_progress(
 }
 
 pub(crate) fn fail_torrent_job(db_path: &Path, id: i64, message: &str) {
-    if let Ok(connection) = Connection::open(db_path) {
-        let _ = connection.execute(
-            "UPDATE jobs SET status='failed',detail=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2",
-            params![message, id],
-        );
+    let Ok(connection) = Connection::open(db_path) else {
+        return;
+    };
+    if connection.execute(
+        "UPDATE jobs SET status='failed',detail=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2 AND status IN ('queued','running','failed')",
+        params![message, id],
+    ).is_ok_and(|count| count == 1) {
         let _ = connection.execute(
             "UPDATE torrent_jobs SET error=?1,speed_bps=0,updated_at=CURRENT_TIMESTAMP WHERE job_id=?2",
             params![message, id],
         );
+    }
+}
+
+struct TorrentChild(std::process::Child);
+impl std::ops::Deref for TorrentChild {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for TorrentChild {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+impl Drop for TorrentChild {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            kill_process_tree(self.0.id());
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 }
 
@@ -368,8 +395,19 @@ pub(crate) fn run_torrent_worker_inner(
 ) -> Result<(), String> {
     let connection = Connection::open(db_path).map_err(|error| error.to_string())?;
     configure_connection(&connection).map_err(|error| error.to_string())?;
+    let claimed = connection
+        .execute(
+            "UPDATE jobs SET status='running',detail='aria2c · obteniendo metadatos y pares…',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('queued','running')",
+            params![id],
+        )
+        .map_err(|error| error.to_string())?;
+    if claimed == 0 {
+        return Ok(());
+    }
     let bandwidth_policy = crate::downloads::read_job_bandwidth_policy(&connection, id);
     let transfer_limits = swarm::read_transfer_limits(&connection, id)?;
+    let seed_seconds =
+        swarm::seed_remaining_seconds(&connection, id).map_err(|error| error.to_string())?;
     let selected_files = files::StoredTorrentSelection::load(&connection, id)?;
     let swarm = swarm::ActiveSwarm::begin(id);
     let (source, destination_dir): (String, String) = connection
@@ -381,12 +419,6 @@ pub(crate) fn run_torrent_worker_inner(
         .map_err(|error| error.to_string())?;
     let destination_dir = PathBuf::from(destination_dir);
     fs::create_dir_all(&destination_dir).map_err(|error| error.to_string())?;
-    connection
-        .execute(
-            "UPDATE jobs SET status='running',detail='aria2c · obteniendo metadatos y pares…',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('queued','running')",
-            params![id],
-        )
-        .map_err(|error| error.to_string())?;
     shadow_begin_aria2(id);
 
     let mut command = background_command(aria2_path);
@@ -397,7 +429,6 @@ pub(crate) fn run_torrent_worker_inner(
         "--file-allocation=none",
         "--auto-file-renaming=false",
         "--allow-overwrite=false",
-        "--seed-time=0",
         "--bt-save-metadata=true",
         "--enable-dht=true",
         "--bt-enable-lpd=false",
@@ -410,8 +441,14 @@ pub(crate) fn run_torrent_worker_inner(
         "--split=16",
         "--min-split-size=1M",
     ]);
-    bandwidth_policy.apply_to_aria2(&mut command);
-    transfer_limits.apply(&mut command);
+    transfer_limits.apply(&mut command, bandwidth_policy.bytes_per_second());
+    if seed_seconds > 0 {
+        command
+            .arg(format!("--seed-time={:.6}", seed_seconds as f64 / 60.0))
+            .arg("--seed-ratio=0");
+    } else {
+        command.arg("--seed-time=0");
+    }
     command.arg("--dir").arg(&destination_dir);
     let _source_snapshot = if let Some(selection) = &selected_files {
         // Keep the exact reviewed manifest available to aria2 until exit.
@@ -422,9 +459,11 @@ pub(crate) fn run_torrent_worker_inner(
         None
     };
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("No se pudo iniciar aria2c: {error}"))?;
+    let mut child = TorrentChild(
+        command
+            .spawn()
+            .map_err(|error| format!("No se pudo iniciar aria2c: {error}"))?,
+    );
     let pid = child.id();
     if let Ok(mut processes) = active.lock() {
         processes.insert(id, pid);
@@ -474,14 +513,26 @@ pub(crate) fn run_torrent_worker_inner(
     let initial_bytes = directory_size(&destination_dir);
     let mut speed_sampler = TransferRateSampler::new(initial_bytes);
     let mut progress_gate = ProgressPersistenceGate::new();
+    let mut sharing = false;
 
     loop {
-        let status: String = connection
+        let current_status = connection
             .query_row("SELECT status FROM jobs WHERE id=?1", params![id], |row| {
-                row.get(0)
+                row.get::<_, String>(0)
             })
-            .map_err(|error| error.to_string())?;
-        if matches!(status.as_str(), "paused" | "cancelled") {
+            .optional();
+        let status = match current_status {
+            Ok(Some(status)) => status,
+            other => {
+                // Missing row or database failure must never orphan aria2.
+                kill_process_tree(pid);
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return other.map(|_| ()).map_err(|error| error.to_string());
+            }
+        };
+        if status != "running" {
             if status == "cancelled" {
                 shadow_mark_aria2_cancelling(id);
             }
@@ -491,8 +542,10 @@ pub(crate) fn run_torrent_worker_inner(
             let _ = stderr_reader.join();
             if status == "cancelled" {
                 shadow_mark_aria2_cancelled(id);
-            } else {
+            } else if status == "paused" {
                 shadow_mark_aria2_paused(id);
+            } else {
+                return Ok(());
             }
             let delete_partial = status == "cancelled"
                 && connection
@@ -541,20 +594,24 @@ pub(crate) fn run_torrent_worker_inner(
                 .as_ref()
                 .map(files::StoredTorrentSelection::bytes)
                 .unwrap_or_else(|| directory_size(&destination_dir));
+            let completion = connection
+                .unchecked_transaction()
+                .map_err(|error| error.to_string())?;
+            let won = completion.execute(
+                "UPDATE jobs SET status='completed',progress=100,detail='Torrent completado y verificado',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
+                params![id],
+            ).map_err(|error| error.to_string())?;
+            if won == 0 {
+                return Ok(());
+            }
             shadow_mark_aria2_finalizing(id);
-            connection
+            completion
                 .execute(
                     "UPDATE torrent_jobs SET downloaded_bytes=?1,total_bytes=?1,speed_bps=0,eta_seconds=0,error=NULL,updated_at=CURRENT_TIMESTAMP WHERE job_id=?2",
                     params![bytes.min(i64::MAX as u64) as i64, id],
                 )
                 .map_err(|error| error.to_string())?;
-            connection
-                .execute(
-                    "UPDATE jobs SET status='completed',progress=100,detail='Torrent completado y verificado',updated_at=CURRENT_TIMESTAMP WHERE id=?1",
-                    params![id],
-                )
-                .map_err(|error| error.to_string())?;
-            connection
+            completion
                 .execute(
                     "INSERT INTO recent_files(name,path,category,kind,opened_at) VALUES(?1,?2,'Torrents','torrent',CURRENT_TIMESTAMP)
                      ON CONFLICT(path) DO UPDATE SET name=excluded.name,category=excluded.category,kind=excluded.kind,opened_at=CURRENT_TIMESTAMP",
@@ -567,6 +624,7 @@ pub(crate) fn run_torrent_worker_inner(
                     ],
                 )
                 .map_err(|error| error.to_string())?;
+            completion.commit().map_err(|error| error.to_string())?;
             shadow_mark_aria2_completed(id, bytes);
             return Ok(());
         }
@@ -577,6 +635,11 @@ pub(crate) fn run_torrent_worker_inner(
         let update = line.as_deref().and_then(parse_aria2_progress_line);
         if let Some(line) = line {
             swarm.observe(&line);
+            if seed_seconds > 0 && !sharing && swarm::is_seed_sample(&line) {
+                swarm::record_seeding_started(&connection, id)
+                    .map_err(|error| error.to_string())?;
+                sharing = true;
+            }
             if let Some(input) = Aria2ProgressInput::from_console_line(&line) {
                 let progress_percent = input.total_length.map(|total| {
                     if total == 0 {
@@ -595,6 +658,9 @@ pub(crate) fn run_torrent_worker_inner(
                 };
                 shadow_observe_aria2(id, input, v1);
             }
+        }
+        if sharing {
+            continue;
         }
         let measured_bytes = if update.is_some() {
             0 // authoritative progress is in the sample
@@ -740,9 +806,24 @@ pub(crate) fn queue_torrent_download(
         .aria2_path()
         .ok_or_else(crate::components::torrent_engine_required_error)?;
     let (source, source_kind, label) = normalize_torrent_source(&source)?;
-    let selected_files = selection
-        .map(|request| files::StoredTorrentSelection::prepare(&source, &source_kind, request))
-        .transpose()?;
+    if source_kind == "magnet"
+        && !Url::parse(&source).is_ok_and(|url| {
+            url.query_pairs().any(|(key, value)| {
+                key == "xt" && value.strip_prefix("urn:btih:").is_some_and(valid_btih_hash)
+            })
+        })
+    {
+        return Err("torrent_engine_format_unsupported".into());
+    }
+    let selected_files = match selection {
+        Some(request) => Some(files::StoredTorrentSelection::prepare(
+            &source,
+            &source_kind,
+            request,
+        )?),
+        None if source_kind == "file" => Some(files::StoredTorrentSelection::prepare_all(&source)?),
+        None => None,
+    };
     let downloads_root = match destination_root {
         Some(path) => path,
         None => current_downloads_dir(&state)?,

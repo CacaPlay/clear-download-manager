@@ -831,10 +831,6 @@
 .dm-host .dm-zen-nav nav button:hover { background: transparent !important; }
 .dm-host .dm-zen-nav > footer button:hover { background: var(--dm-surface-2) !important; }
 .dm-host .dm-zen-nav nav button.is-active { position: relative !important; color: var(--dm-accent-detail) !important; }
-.dm-host .dm-zen-nav nav > .dm-nav-selection-indicator {
-  display: block !important;
-  clip-path: inset(4px round .58rem);
-}
 
 @container download-center (max-width: 1040px) {
   .dm-host .dm-download-item { grid-template-columns: 5.35rem minmax(11rem, 1.4fr) minmax(10rem, 1fr) auto !important; gap: .72rem !important; }
@@ -1092,8 +1088,7 @@
 }
 .dm-host .dm-item-type > .dm-file-asset { width: 1.05rem !important; height: 1.05rem !important; }
 
-/* The selected navigation hit area remains stable; Tier 2 paints one shared
-   indicator behind it. */
+/* Keep the selected navigation hit area stable. */
 .dm-host .dm-zen-nav nav button.is-active {
   position: relative !important;
   width: 64px !important;
@@ -1242,8 +1237,7 @@
   object-fit: cover !important;
 }
 
-/* The button remains a 72px hit area; the shared indicator supplies its
-   selected surface. */
+/* Active navigation keeps the same hit area as its neighbors. */
 #app .dm-host.dm-host .dm-zen-nav nav button.is-active {
   width: 72px !important;
   min-width: 72px !important;
@@ -1252,8 +1246,7 @@
   margin-inline: auto !important;
   padding: 0 !important;
   border: 0 !important;
-  border-left: 0 !important;
-  border-radius: 0 !important;
+  border-radius: .85rem !important;
   background: transparent !important;
   box-shadow: none !important;
   overflow: visible !important;
@@ -1554,14 +1547,6 @@
   font-size: calc(.86rem * var(--dm-text-scale, 1)) !important;
 }
 
-#app .dm-host.dm-host.dm-host .dm-zen-nav nav > .dm-nav-selection-indicator {
-  clip-path: inset(8px round .58rem) !important;
-}
-#app .dm-host.dm-host.dm-host .dm-zen-nav > footer button.is-active::before {
-  top: 25% !important;
-  width: 2px !important;
-  height: 50% !important;
-}
 
 /* Main toolbar: one creation menu, the existing category filter, selection,
    and a compact sort/details group. */
@@ -1909,16 +1894,6 @@
 .dm-host .dm-zen-nav > footer button.is-active {
   color: var(--dm-accent-detail) !important;
   background: var(--dm-surface-2) !important;
-}
-.dm-host .dm-zen-nav > footer button.is-active::before {
-  content: "" !important;
-  position: absolute !important;
-  left: 0 !important;
-  top: 16% !important;
-  width: 3px !important;
-  height: 68% !important;
-  border-radius: 999px !important;
-  background: var(--dm-accent) !important;
 }
 .dm-host .dm-news-entry { overflow: visible !important; }
 .dm-host .dm-news-dot {
@@ -2699,6 +2674,14 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-news-en
   -webkit-mask-image: var(--dm-nav-accent-mask, none); mask-image: var(--dm-nav-accent-mask, none);
 }
 .dm-host .dm-nav-icon:not([data-nav-accent="true"])::after { display: none; }
+/* Match the painted extent of the three primary glyphs, not their transparent
+   canvases. Keep the footer and the 72px button hit areas unchanged. */
+.dm-host .dm-zen-nav > nav .dm-nav-icon:is([data-nav-icon="downloads"], [data-nav-icon="components"]) {
+  transform: scale(1.25);
+}
+.dm-host .dm-zen-nav > nav .dm-nav-icon[data-nav-icon="torrents"] {
+  transform: scale(1.1);
+}
 .dm-host .dm-theme-toggle-icons { position: relative; display: block; width: 28px; height: 28px; }
 .dm-host .dm-theme-toggle-icons > .dm-nav-icon { position: absolute; inset: 0; transition: opacity .18s ease, transform .24s cubic-bezier(.2,.75,.25,1); }
 .dm-host[data-dm-theme="dark"] .dm-theme-toggle-icons [data-nav-icon="sun"],
@@ -2713,12 +2696,6 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-news-en
   background: transparent !important;
 }
 .dm-host .dm-zen-nav nav button.is-active { border-color: transparent !important; }
-.dm-host .dm-zen-nav nav button.is-active::before,
-.dm-host .dm-zen-nav > footer button.is-active::before {
-  content: "" !important; position: absolute !important; z-index: 0 !important;
-  left: 0 !important; top: 25% !important; width: 2px !important; height: 50% !important;
-  border-radius: 999px !important; background: var(--dm-accent) !important;
-}
 #app .dm-host.dm-host .dm-zen-nav nav button.is-active {
   background: transparent !important;
   background-color: transparent !important;
@@ -2728,10 +2705,6 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-news-en
 #app .dm-host.dm-host .dm-zen-nav > footer button:hover {
   background: transparent !important;
   background-color: transparent !important;
-}
-#app .dm-host.dm-host .dm-zen-nav nav button:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--dm-accent) 70%, transparent) !important;
-  outline-offset: 2px !important;
 }
 #app .dm-host.dm-host .dm-zen-nav nav button:is(:hover, .is-active)::after,
 #app .dm-host.dm-host .dm-zen-nav > footer button:is(:hover, .is-active)::after {
@@ -2743,43 +2716,8 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-news-en
   background: var(--dm-surface-2) !important;
   pointer-events: none !important;
 }
-#app .dm-host.dm-host .dm-zen-nav nav button.is-active::before {
-  z-index: 1 !important;
-  left: 8px !important;
-  top: 8px !important;
-  width: 20px !important;
-  height: 56px !important;
-  box-sizing: border-box !important;
-  border-left: 2px solid var(--dm-accent) !important;
-  border-top: 2px solid var(--dm-accent) !important;
-  border-right: 0 !important;
-  border-bottom: 2px solid var(--dm-accent) !important;
-  border-radius: 12px 0 0 12px !important;
-  background: transparent !important;
-  filter: drop-shadow(0 0 1px color-mix(in srgb, var(--dm-accent) 45%, transparent)) !important;
-  mask-image: linear-gradient(to bottom, transparent 0%, #000 12%, #000 88%, transparent 100%), linear-gradient(to right, #000 0%, #000 55%, transparent 100%) !important;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 12%, #000 88%, transparent 100%), linear-gradient(to right, #000 0%, #000 55%, transparent 100%) !important;
-  mask-composite: intersect !important;
-  -webkit-mask-composite: source-in !important;
-}
-#app .dm-host.dm-host.dm-host .dm-zen-nav > footer button.is-active::before {
-  z-index: 1 !important;
-  left: 8px !important;
-  top: 8px !important;
-  width: 20px !important;
-  height: 56px !important;
-  box-sizing: border-box !important;
-  border-left: 2px solid var(--dm-accent) !important;
-  border-top: 2px solid var(--dm-accent) !important;
-  border-right: 0 !important;
-  border-bottom: 2px solid var(--dm-accent) !important;
-  border-radius: 12px 0 0 12px !important;
-  background: transparent !important;
-  filter: drop-shadow(0 0 1px color-mix(in srgb, var(--dm-accent) 45%, transparent)) !important;
-  mask-image: linear-gradient(to bottom, transparent 0%, #000 12%, #000 88%, transparent 100%), linear-gradient(to right, #000 0%, #000 55%, transparent 100%) !important;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 12%, #000 88%, transparent 100%), linear-gradient(to right, #000 0%, #000 55%, transparent 100%) !important;
-  mask-composite: intersect !important;
-  -webkit-mask-composite: source-in !important;
+#app .dm-host.dm-host .dm-zen-nav :is(nav, footer) button.is-active::after {
+  background: var(--dm-surface-3) !important;
 }
 .dm-host .dm-zen-nav nav button > *,
 .dm-host .dm-zen-nav > footer button > .dm-nav-icon,
@@ -2790,10 +2728,6 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-news-en
 .dm-host .dm-zen-nav > footer .dm-theme-toggle-icons > .dm-nav-icon { z-index: 3 !important; }
 .dm-host .dm-zen-nav nav button.is-active > *,
 .dm-host .dm-zen-nav > footer button.is-active > * { z-index: 3 !important; }
-.dm-host .dm-zen-nav nav .dm-nav-selection-indicator {
-  width: 2px !important; height: 50% !important; top: 25% !important;
-  left: 0 !important; right: auto !important; clip-path: none !important;
-}
 @media (prefers-reduced-motion: reduce) {
   .dm-host .dm-theme-toggle-icons > .dm-nav-icon { transition: none !important; }
 }
@@ -2965,6 +2899,7 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 }
 @media (forced-colors:active) {
   #app .dm-host .dm-zen-nav :is(nav,footer) button:focus-visible {outline-color:Highlight !important}
+  #app .dm-host.dm-host .dm-zen-nav :is(nav, footer) button.is-active::after { border: 1px solid Highlight; }
 }
 
 /* Light primaries use the same theme tokens as the standalone windows. */

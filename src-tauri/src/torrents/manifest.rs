@@ -17,6 +17,8 @@ pub(crate) struct TorrentManifestDetails {
     tracker_status: &'static str,
     trackers: Vec<TrackerEndpoint>,
     metadata_source: &'static str,
+    selection_fingerprint: Option<String>,
+    verification_available: bool,
 }
 
 #[derive(Serialize)]
@@ -111,11 +113,11 @@ fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 
-fn is_plain_file(path: &Path) -> bool {
+pub(super) fn is_plain_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|info| info.is_file() && !is_reparse_point(&info))
 }
 
-fn is_plain_directory(path: &Path) -> bool {
+pub(super) fn is_plain_directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|info| info.is_dir() && !is_reparse_point(&info))
 }
 
@@ -127,6 +129,8 @@ impl TorrentManifestDetails {
             tracker_status: "unavailable",
             trackers: Vec::new(),
             metadata_source: source,
+            selection_fingerprint: None,
+            verification_available: false,
         }
     }
 
@@ -238,6 +242,18 @@ pub(crate) fn manifest_input(connection: &Connection, id: i64) -> Result<Manifes
 }
 
 impl ManifestInput {
+    pub(crate) fn verify_payload(self) -> Result<&'static str, String> {
+        if self.kind != "file" || self.status != "completed" {
+            return Err("torrent_verification_unavailable".into());
+        }
+        let selection = self.selection.ok_or("torrent_verification_unavailable")?;
+        let (bytes, indexes) = selection.manifest_data();
+        if validated_metadata(bytes)?.files.len() != indexes.len() {
+            return Err("torrent_verification_unavailable".into());
+        }
+        super::files::verify_complete_payload(bytes, Path::new(&self.destination))
+    }
+
     pub(crate) fn details(self) -> TorrentManifestDetails {
         if self.kind == "magnet" {
             let mut details = TorrentManifestDetails::new("magnet");
@@ -252,6 +268,12 @@ impl ManifestInput {
         if let Some(selection) = self.selection {
             let (bytes, indexes) = selection.manifest_data();
             details.load_file(bytes, Some(indexes));
+            details.verification_available = self.status == "completed"
+                && !details.files.is_empty()
+                && details.files.iter().all(|file| file.selected);
+            if matches!(self.status.as_str(), "paused" | "failed") {
+                details.selection_fingerprint = Some(selection.fingerprint());
+            }
         } else {
             let source = Path::new(&self.source);
             if source.is_absolute()

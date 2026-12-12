@@ -599,15 +599,20 @@ export function filteredJobs(jobs, preferences) {
   });
 }
 
+export function regularDownloadJobs(jobs) {
+  return jobs.filter(job => job.kind !== 'torrent');
+}
+
 export function jobsForSection(jobs, preferences, section = preferences.section) {
   const terminal = new Set(['completed', 'failed', 'cancelled']);
-  let scoped = jobs;
   if (section === 'torrents') return jobs.filter((job) => job.kind === 'torrent');
+  const downloads = regularDownloadJobs(jobs);
+  let scoped = downloads;
   if (section === 'news') scoped = [];
-  else if (section === 'queue') scoped = jobs.filter((job) => ['queued', 'paused'].includes(job.status));
-  else if (section === 'running') scoped = jobs.filter((job) => job.status === 'running');
-  else if (section === 'completed') scoped = jobs.filter((job) => job.status === 'completed');
-  else if (section === 'history') scoped = jobs.filter((job) => terminal.has(job.status));
+  else if (section === 'queue') scoped = downloads.filter((job) => ['queued', 'paused'].includes(job.status));
+  else if (section === 'running') scoped = downloads.filter((job) => job.status === 'running');
+  else if (section === 'completed') scoped = downloads.filter((job) => job.status === 'completed');
+  else if (section === 'history') scoped = downloads.filter((job) => terminal.has(job.status));
   const ignoreStatusFilter = ['news', 'queue', 'running', 'completed', 'history'].includes(section);
   return sortDownloadJobs(
     filteredJobs(scoped, ignoreStatusFilter ? { ...preferences, filter: 'all' } : preferences),

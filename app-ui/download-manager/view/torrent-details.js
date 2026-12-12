@@ -9,9 +9,9 @@ const COPY = {
     uploadRate: 'Upload speed', uploaded: 'Uploaded · reported total',
     help: 'Connected seeders are not the total in the swarm. A dash means aria2 did not report a value.',
     limits: 'Transfer limits', peers: 'Maximum peers', peersDefault: 'Engine default',
-    upload: 'Upload cap (KiB/s)', uploadDefault: 'Unlimited',
+    seedTime: 'Seed after completion (minutes)', seedOff: 'Off', download: 'Download cap (KiB/s)', upload: 'Upload cap (KiB/s)', uploadDefault: 'Unlimited',
     timing: 'Limits apply the next time this transfer starts. Pause and resume to apply them to a running torrent.',
-    validation: 'Use whole numbers: 1–256 peers and up to 1,048,576 KiB/s. Leave either field empty to reset it.',
+    validation: 'Use whole numbers: 1–256 peers, up to 1,048,576 KiB/s and up to 1,440 minutes. Leave seeding blank or at zero to turn it off.',
     loading: 'Reading transfer details…', unavailable: 'Could not read torrent details.',
     save: 'Save limits', saveFailed: 'Could not save the torrent limits.', saved: 'Limits saved.', close: 'Close'
   },
@@ -20,9 +20,9 @@ const COPY = {
     uploadRate: 'Velocidad de subida', uploaded: 'Subido · total informado',
     help: 'Las semillas conectadas no son el total del enjambre. Un guion indica que aria2 no informó el dato.',
     limits: 'Límites de transferencia', peers: 'Máximo de pares', peersDefault: 'Valor predeterminado',
-    upload: 'Límite de subida (KiB/s)', uploadDefault: 'Sin límite',
+    seedTime: 'Compartir al terminar (minutos)', seedOff: 'Desactivado', download: 'Límite de descarga (KiB/s)', upload: 'Límite de subida (KiB/s)', uploadDefault: 'Sin límite',
     timing: 'Los límites se aplican al próximo inicio de esta transferencia. Si está en marcha, pausa y reanuda para aplicarlos.',
-    validation: 'Usa números enteros: 1–256 pares y hasta 1.048.576 KiB/s. Deja un campo vacío para restablecerlo.',
+    validation: 'Usa números enteros: 1–256 pares, hasta 1.048.576 KiB/s y hasta 1.440 minutos. Deja el tiempo vacío o a cero para no compartir al terminar.',
     loading: 'Leyendo los detalles de transferencia…', unavailable: 'No se pudieron leer los detalles del torrent.',
     save: 'Guardar límites', saveFailed: 'No se pudieron guardar los límites del torrent.', saved: 'Límites guardados.', close: 'Cerrar'
   }
@@ -40,12 +40,15 @@ function positiveInteger(text) {
   return Number.isSafeInteger(number) ? number : NaN;
 }
 
-export function parseTorrentLimits(peers, upload) {
+export function parseTorrentLimits(peers, upload, download = '', seed = '') {
   const maxPeers = positiveInteger(peers);
   const uploadKiB = positiveInteger(upload);
   if (maxPeers !== null && !(maxPeers >= 1 && maxPeers <= 256)) return null;
-  if (uploadKiB !== null && !(uploadKiB >= 0 && uploadKiB <= 1048576)) return null;
-  return { maxPeers, uploadBytesPerSecond: uploadKiB ? uploadKiB * 1024 : null };
+  const downloadKiB = positiveInteger(download);
+  const seedMinutes = positiveInteger(seed);
+  if (seedMinutes !== null && !(seedMinutes >= 0 && seedMinutes <= 1440)) return null;
+  if ([uploadKiB, downloadKiB].some(value => value !== null && !(value >= 0 && value <= 1048576))) return null;
+  return { maxPeers, uploadBytesPerSecond: uploadKiB ? uploadKiB * 1024 : null, downloadBytesPerSecond: downloadKiB ? downloadKiB * 1024 : null, seedMinutes: seedMinutes || null };
 }
 
 export function formatTorrentSwarm(details, locale) {
@@ -82,8 +85,10 @@ export function torrentDetailsDialog(job, locale = 'es') {
       <fieldset disabled aria-describedby="dm-torrent-transfer-timing">
         <legend>${copy.limits}</legend>
         <div class="dm-torrent-inputs">
+          <div><label for="dm-torrent-limit-download">${copy.download}</label><input id="dm-torrent-limit-download" inputmode="numeric" placeholder="${copy.peersDefault}" maxlength="7" autocomplete="off"></div>
           <div><label for="dm-torrent-limit-peers">${copy.peers}</label><input id="dm-torrent-limit-peers" inputmode="numeric" placeholder="${copy.peersDefault}" maxlength="3" autocomplete="off"></div>
           <div><label for="dm-torrent-limit-upload">${copy.upload}</label><input id="dm-torrent-limit-upload" inputmode="numeric" placeholder="${copy.uploadDefault}" maxlength="7" autocomplete="off"></div>
+          <div><label for="dm-torrent-seed-time">${copy.seedTime}</label><input id="dm-torrent-seed-time" inputmode="numeric" placeholder="${copy.seedOff}" maxlength="4" autocomplete="off"></div>
         </div>
         <p id="dm-torrent-transfer-timing">${copy.timing}</p>
       </fieldset>
@@ -101,6 +106,8 @@ export function bindTorrentDetails(root, context, locale = 'es') {
   const copy = torrentDetailsCopy(locale);
   const form = section.querySelector('form');
   const peers = section.querySelector('#dm-torrent-limit-peers');
+  const seed = section.querySelector('#dm-torrent-seed-time');
+  const download = section.querySelector('#dm-torrent-limit-download');
   const upload = section.querySelector('#dm-torrent-limit-upload');
   const fieldset = form.querySelector('fieldset');
   const submit = section.closest('.dm-modal').querySelector('button[form="dm-torrent-transfer-form"]');
@@ -136,6 +143,8 @@ export function bindTorrentDetails(root, context, locale = 'es') {
         editable = EDITABLE.includes(details.status);
         if (!initialized) {
           peers.value = details.limits?.maxPeers ?? '';
+          seed.value = details.limits?.seedMinutes ?? '';
+          download.value = details.limits?.downloadBytesPerSecond ? details.limits.downloadBytesPerSecond / 1024 : '';
           upload.value = details.limits?.uploadBytesPerSecond ? details.limits.uploadBytesPerSecond / 1024 : '';
           initialized = true;
         }
@@ -155,13 +164,15 @@ export function bindTorrentDetails(root, context, locale = 'es') {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!initialized || !editable || saving || readFailed) return;
-    const settings = parseTorrentLimits(peers.value, upload.value);
+    const settings = parseTorrentLimits(peers.value, upload.value, download.value, seed.value);
     if (!settings) { status.textContent = copy.validation; return; }
     saving = true;
     enableFields();
     try {
       const saved = await context.invoke('set_torrent_transfer_limits', { id, settings });
       peers.value = saved.maxPeers ?? '';
+      seed.value = saved.seedMinutes ?? '';
+      download.value = saved.downloadBytesPerSecond ? saved.downloadBytesPerSecond / 1024 : '';
       upload.value = saved.uploadBytesPerSecond ? saved.uploadBytesPerSecond / 1024 : '';
       status.textContent = copy.saved;
     } catch {

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 const SWARM_SAMPLE_TTL: Duration = Duration::from_secs(6);
 const MAX_PEERS: u32 = 256;
-const MAX_UPLOAD_BPS: u32 = 1024 * 1024 * 1024;
+const MAX_LIMIT_BPS: u32 = 1024 * 1024 * 1024;
 
 static LIVE_SWARMS: LazyLock<Mutex<HashMap<i64, (Instant, SwarmSample)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -100,6 +100,8 @@ fn fresh_swarm(id: i64) -> Option<SwarmSample> {
 pub(crate) struct TorrentTransferLimits {
     max_peers: Option<u32>,
     upload_bytes_per_second: Option<u32>,
+    download_bytes_per_second: Option<u32>,
+    seed_minutes: Option<u32>,
 }
 
 impl TorrentTransferLimits {
@@ -107,16 +109,32 @@ impl TorrentTransferLimits {
         if self
             .max_peers
             .is_some_and(|value| !(1..=MAX_PEERS).contains(&value))
-            || self.upload_bytes_per_second.is_some_and(|value| {
-                !(1024..=MAX_UPLOAD_BPS).contains(&value) || !value.is_multiple_of(1024)
-            })
+            || [self.upload_bytes_per_second, self.download_bytes_per_second]
+                .into_iter()
+                .flatten()
+                .any(|value| {
+                    !(1024..=MAX_LIMIT_BPS).contains(&value) || !value.is_multiple_of(1024)
+                })
+            || self
+                .seed_minutes
+                .is_some_and(|value| !(1..=1440).contains(&value))
         {
             return Err("torrent_limits_invalid".into());
         }
         Ok(self)
     }
 
-    pub(super) fn apply(self, command: &mut Command) {
+    pub(super) fn apply(self, command: &mut Command, app_download_limit: Option<u64>) {
+        if let Some(limit) = [
+            self.download_bytes_per_second.map(u64::from),
+            app_download_limit,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        {
+            command.arg(format!("--max-download-limit={limit}"));
+        }
         if let Some(max_peers) = self.max_peers {
             command.arg(format!("--bt-max-peers={max_peers}"));
         }
@@ -132,12 +150,14 @@ pub(super) fn read_transfer_limits(
 ) -> Result<TorrentTransferLimits, String> {
     let limits = connection
         .query_row(
-            "SELECT max_peers,upload_bytes_per_second FROM torrent_transfer_limits WHERE job_id=?1",
+            "SELECT max_peers,upload_bytes_per_second,download_bytes_per_second,seed_minutes FROM torrent_transfer_limits WHERE job_id=?1",
             [id],
             |row| {
                 Ok(TorrentTransferLimits {
                     max_peers: row.get(0)?,
                     upload_bytes_per_second: row.get(1)?,
+                    download_bytes_per_second: row.get(2)?,
+                    seed_minutes: row.get(3)?,
                 })
             },
         )
@@ -155,18 +175,64 @@ pub(crate) fn save_transfer_limits(
     let settings = settings.validate()?;
     let changed = connection
         .execute(
-            "INSERT INTO torrent_transfer_limits(job_id,max_peers,upload_bytes_per_second)
-         SELECT torrent_jobs.job_id,?2,?3 FROM torrent_jobs JOIN jobs ON jobs.id=torrent_jobs.job_id
+            "INSERT INTO torrent_transfer_limits(job_id,max_peers,upload_bytes_per_second,download_bytes_per_second,seed_minutes)
+         SELECT torrent_jobs.job_id,?2,?3,?4,?5 FROM torrent_jobs JOIN jobs ON jobs.id=torrent_jobs.job_id
          WHERE torrent_jobs.job_id=?1 AND jobs.status IN ('queued','running','paused','failed')
          ON CONFLICT(job_id) DO UPDATE SET max_peers=excluded.max_peers,
-           upload_bytes_per_second=excluded.upload_bytes_per_second",
-            params![id, settings.max_peers, settings.upload_bytes_per_second],
+           upload_bytes_per_second=excluded.upload_bytes_per_second,
+           download_bytes_per_second=excluded.download_bytes_per_second,
+           seed_started_at=CASE WHEN torrent_transfer_limits.seed_minutes IS excluded.seed_minutes
+                              THEN torrent_transfer_limits.seed_started_at ELSE NULL END,
+           seed_minutes=excluded.seed_minutes",
+            params![id, settings.max_peers, settings.upload_bytes_per_second, settings.download_bytes_per_second, settings.seed_minutes],
         )
         .map_err(|error| error.to_string())?;
     if changed == 0 {
         return Err("torrent_limits_unavailable".into());
     }
     Ok(settings)
+}
+
+pub(crate) const SEEDING_DETAIL: &str = "aria2c · Compartiendo";
+
+pub(super) fn seed_remaining_seconds(connection: &Connection, id: i64) -> rusqlite::Result<i64> {
+    let seconds = connection.query_row(
+        "SELECT COALESCE(seed_minutes * 60 - MIN(seed_minutes * 60, MAX(0, unixepoch() - COALESCE(seed_started_at, unixepoch()))), 0)
+           FROM torrent_transfer_limits WHERE job_id=?1",
+        [id], |row| row.get(0),
+    ).optional()?;
+    Ok(seconds.unwrap_or(0))
+}
+
+pub(super) fn is_seed_sample(line: &str) -> bool {
+    let Some(group) = line
+        .rsplit_once("[#")
+        .and_then(|(_, suffix)| suffix.split_once(']').map(|pair| pair.0))
+    else {
+        return false;
+    };
+    let mut tokens = group.split_ascii_whitespace();
+    let Some(gid) = tokens.next() else {
+        return false;
+    };
+    gid.len() == 6
+        && gid.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && tokens
+            .next()
+            .and_then(|token| token.strip_prefix("SEED("))
+            .and_then(|token| token.strip_suffix(')'))
+            .and_then(|value| value.parse::<f64>().ok())
+            .is_some_and(|ratio| ratio.is_finite() && ratio >= 0.0)
+}
+
+pub(super) fn record_seeding_started(connection: &Connection, id: i64) -> rusqlite::Result<()> {
+    let tx = connection.unchecked_transaction()?;
+    if tx.execute("UPDATE jobs SET detail=?1,progress=100,updated_at=CURRENT_TIMESTAMP WHERE id=?2 AND status='running'",
+        params![SEEDING_DETAIL, id])? != 0 {
+        tx.execute("UPDATE torrent_transfer_limits SET seed_started_at=COALESCE(seed_started_at, unixepoch()) WHERE job_id=?1 AND seed_minutes IS NOT NULL", [id])?;
+        tx.execute("UPDATE torrent_jobs SET speed_bps=0,eta_seconds=0,downloaded_bytes=COALESCE(total_bytes,downloaded_bytes) WHERE job_id=?1", [id])?;
+    }
+    tx.commit()
 }
 
 #[derive(Serialize)]
@@ -265,6 +331,8 @@ mod tests {
         let settings = TorrentTransferLimits {
             max_peers: Some(42),
             upload_bytes_per_second: Some(131_072),
+            download_bytes_per_second: Some(262_144),
+            seed_minutes: Some(10),
         };
         assert!(save_transfer_limits(&connection, 2, settings).is_err());
         assert!(save_transfer_limits(
@@ -281,18 +349,44 @@ mod tests {
             settings
         );
         assert_eq!(read_transfer_limits(&connection, 1).unwrap(), settings);
+        assert_eq!(seed_remaining_seconds(&connection, 1).unwrap(), 600);
+        connection
+            .execute("UPDATE jobs SET status='running' WHERE id=1", [])
+            .unwrap();
+        record_seeding_started(&connection, 1).unwrap();
+        connection
+            .execute(
+                "UPDATE torrent_transfer_limits SET seed_started_at=unixepoch()-601 WHERE job_id=1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(seed_remaining_seconds(&connection, 1).unwrap(), 0);
+        assert!(is_seed_sample("[#2089b0 SEED(0.0) CN:0 SD:0]"));
+        assert!(!is_seed_sample("[#2089b0 400KiB/32MiB(1%) CN:4 SD:2]"));
+        connection
+            .execute("UPDATE jobs SET status='paused' WHERE id=1", [])
+            .unwrap();
+        save_transfer_limits(&connection, 1, settings).unwrap();
+        assert_eq!(seed_remaining_seconds(&connection, 1).unwrap(), 0);
         assert!(transfer_details(&connection, 2).is_err());
         let details = transfer_details(&connection, 1).unwrap();
         assert_eq!(details.status, "paused");
         assert_eq!(details.limits, settings);
         assert!(details.swarm.is_none());
         let mut command = Command::new("aria2c");
-        settings.apply(&mut command);
+        settings.apply(&mut command, Some(196_608));
         let flags: Vec<_> = command
             .get_args()
             .map(|arg| arg.to_str().unwrap())
             .collect();
-        assert_eq!(flags, ["--bt-max-peers=42", "--max-upload-limit=131072"]);
+        assert_eq!(
+            flags,
+            [
+                "--max-download-limit=196608",
+                "--bt-max-peers=42",
+                "--max-upload-limit=131072"
+            ]
+        );
         assert_eq!(
             save_transfer_limits(&connection, 1, TorrentTransferLimits::default()).unwrap(),
             TorrentTransferLimits::default()
@@ -300,7 +394,7 @@ mod tests {
         let mut command = Command::new("aria2c");
         read_transfer_limits(&connection, 1)
             .unwrap()
-            .apply(&mut command);
+            .apply(&mut command, None);
         assert_eq!(command.get_args().len(), 0);
         connection
             .execute("UPDATE jobs SET status='completed' WHERE id=1", [])

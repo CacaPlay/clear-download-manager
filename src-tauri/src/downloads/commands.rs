@@ -703,6 +703,12 @@ pub(crate) fn set_job_status(
         .optional()
         .map_err(|error| error.to_string())?;
     let is_torrent = torrent_destination.is_some();
+    if is_torrent
+        && status == "paused"
+        && !matches!(current_status.as_str(), "queued" | "running" | "paused")
+    {
+        return Err("El torrent ya no está activo.".into());
+    }
     if status == "running" {
         if matches!(current_status.as_str(), "completed" | "cancelled") {
             return Err("Una tarea completada o cancelada no puede reanudarse".into());

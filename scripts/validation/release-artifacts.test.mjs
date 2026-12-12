@@ -192,7 +192,7 @@ test('approved owner attestation clears only retained asset distribution rights'
     assert.deepEqual([...group.files].sort(), [...expectedReadmeMedia.get(group.id)].sort());
   }
   const navbar = assetRights.groups.find((group) => group.id === 'clear-supplied-navigation-icons');
-  assert.equal(navbar.assetCount, 8);
+  assert.equal(navbar.assetCount, 10);
   assert.equal(navbar.ownerAttestationStatus, 'CONFIRMED');
   assert.equal(assetRights.unknownProvenance.status, 'CLEAR');
   assert.equal(assetRights.ownerStatement.status, 'APPROVED');

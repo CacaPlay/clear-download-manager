@@ -12,9 +12,9 @@ test('reports actual zero values while withholding unavailable or inactive metri
 });
 
 test('accepts explicit integer limits, rejecting ambiguous or overflowed values', () => {
-  assert.deepEqual(parseTorrentLimits('', '0'), {maxPeers:null, uploadBytesPerSecond:null});
-  assert.deepEqual(parseTorrentLimits('42', '128'), {maxPeers:42, uploadBytesPerSecond:131072});
-  for (const inputs of [['256.1','1'], ['0','1'], ['257','1'], ['50','1e4'], ['50','1048577'], ['50','-1']]) {
+  assert.deepEqual(parseTorrentLimits('', '0'), {maxPeers:null, downloadBytesPerSecond:null, uploadBytesPerSecond:null, seedMinutes:null});
+  assert.deepEqual(parseTorrentLimits('42', '128', '256', '90'), {maxPeers:42, downloadBytesPerSecond:262144, uploadBytesPerSecond:131072, seedMinutes:90});
+  for (const inputs of [['256.1','1'], ['0','1'], ['257','1'], ['50','1e4'], ['50','1048577'], ['50','-1'], ['50','128','1.5'], ['50','128','1048577'], ['50','128','256','1441']]) {
     assert.equal(parseTorrentLimits(...inputs), null);
   }
 });

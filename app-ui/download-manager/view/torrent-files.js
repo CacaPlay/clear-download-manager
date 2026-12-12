@@ -8,11 +8,11 @@ const TEXT = {
     selected: (n, total) => `${n} of ${total} files selected`,
     pieces: 'Shared pieces may create partial data for neighboring unchecked files.',
     manualNote: 'File selection is available for supported local .torrent files before adding them.',
-    unsupported: 'File selection is not available for this torrent. You can still add the entire torrent.',
-    invalid: 'The file list could not be read. Choose another .torrent or add the entire torrent.',
+    unsupported: 'This local torrent uses a format or file layout not supported by the current engine.',
+    invalid: 'The file list could not be read. Choose another .torrent file.',
     changed: 'The .torrent file changed. Review its files again before adding it.',
     chooseOne: 'Select at least one file.', empty: 'Paste a magnet link or choose a .torrent file.',
-    clipEmpty: 'The clipboard is empty.', chooseError: 'Could not open the selected .torrent file.',
+    onlyTorrent: 'Torrents only accepts magnet links and local .torrent files.', clipEmpty: 'The clipboard is empty.', chooseError: 'Could not open the selected .torrent file.',
     pending: 'Adding…', add: 'Add to queue', cancel: 'Cancel', added: 'Torrent added', queueError: 'Could not add the torrent.'
   },
   es: {
@@ -22,11 +22,11 @@ const TEXT = {
     selected: (n, total) => `${n} de ${total} archivos seleccionados`,
     pieces: 'Las piezas compartidas pueden crear archivos parciales de los elementos vecinos sin marcar.',
     manualNote: 'Puedes elegir archivos de un .torrent local compatible antes de añadirlo.',
-    unsupported: 'No se puede elegir archivos de este torrent. Todavía puedes añadir el torrent completo.',
-    invalid: 'No se pudo leer la lista. Elige otro archivo .torrent o añade el torrent completo.',
+    unsupported: 'El formato o la estructura de este torrent no es compatible con el motor actual.',
+    invalid: 'No se pudo leer la lista. Elige otro archivo .torrent.',
     changed: 'Cambió el archivo .torrent. Vuelve a revisar sus archivos antes de añadirlo.',
     chooseOne: 'Selecciona al menos un archivo.', empty: 'Pega un enlace magnet o elige un archivo .torrent.',
-    clipEmpty: 'El portapapeles está vacío.', chooseError: 'No se pudo abrir el archivo .torrent seleccionado.',
+    onlyTorrent: 'Torrents solo acepta enlaces magnet y archivos .torrent locales.', clipEmpty: 'El portapapeles está vacío.', chooseError: 'No se pudo abrir el archivo .torrent seleccionado.',
     pending: 'Añadiendo…', add: 'Añadir a la cola', cancel: 'Cancelar', added: 'Torrent añadido', queueError: 'No se pudo añadir el torrent.'
   },
 };
@@ -35,8 +35,15 @@ export function torrentFileCopy(locale) {
   return TEXT[String(locale || '').toLowerCase().startsWith('en') ? 'en' : 'es'];
 }
 
+export function torrentSourceKind(source) {
+  const value = String(source || '').trim();
+  if (/^magnet:\?/i.test(value)) return 'magnet';
+  if (/^(?:[a-z]:[\\/]|\\\\|\/(?!\/))/i.test(value) && /\.torrent$/i.test(value)) return 'file';
+  return null;
+}
+
 export function canReviewTorrentSource(source) {
-  return !/^magnet:/i.test(String(source || '').trim()) && /\.torrent$/i.test(String(source || '').trim());
+  return torrentSourceKind(source) === 'file';
 }
 
 export function resetTorrentReview(state) {

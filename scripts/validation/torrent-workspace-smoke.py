@@ -2,6 +2,7 @@
 
 Run from any cwd with Python Playwright installed. Optional CDM_PW_BINARY and
 CDM_TORRENT_SCREENSHOT environment variables override the browser and save a PNG.
+CDM_TORRENT_LIGHT_SCREENSHOT saves a light-mode capture of the same fixtures.
 """
 import functools
 import os
@@ -12,7 +13,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
-fixture_root = os.getenv('CDM_FIXTURE_ROOT', str(ROOT))
+fixture_root = os.getenv('CDM_FIXTURE_ROOT', str(ROOT / "dist"))
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -27,34 +28,94 @@ origin = f'http://127.0.0.1:{server.server_port}'
 
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=os.getenv('CDM_PW_BINARY'),args=['--no-sandbox'])
-    page=browser.new_page(viewport={'width':1000,'height':680})
+    page=browser.new_page(viewport={'width':1080,'height':720}, reduced_motion='reduce')
+    page.set_default_timeout(6000)
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(origin + '/') else route.abort())
     page.goto(f'{origin}/CODE_OF_CONDUCT.md')
     page.evaluate("""async () => {
  const {renderDownloadManager,bindDownloadManager,patchDownloadManagerLive} = await import('/app-ui/download-manager/index.js');
- document.body.innerHTML = '<link rel="stylesheet" href="/app-ui/styles.css"><div id="harness" style="height:100vh"></div>';
+ const {applyAppearance} = await import('/app-ui/modules/appearance/index.js');
+ document.body.innerHTML = '<link rel="stylesheet" href="/app-ui/styles.css"><div id="app" style="height:100vh"></div>';
  const jobs = [
- {id:3,kind:'torrent',title:'Local fixture A',status:'running',progress:21,totalBytes:100,downloadedBytes:21},
+ {id:3,kind:'torrent',title:'Local fixture A',status:'running',progress:21,totalBytes:100,downloadedBytes:21,destination:'C:/Downloads/Torrents/Local fixture A'},
  {id:2,kind:'torrent',title:'Local fixture B',status:'completed'},
  {id:1,kind:'audio',title:'Not a torrent',status:'completed'}
  ];
  window.calls = [];
+ window.toasts = [];
+ window.analyzed = [];
+ window.statusFailure = false;
  const context = {snapshot:{jobs},locale:'en',appearance:{theme:'dark'},invoke:async (command,args) => {
   calls.push([command,args]);
-  if(command==='torrent_manifest_details') return { filesStatus: 'available', files:[{index:1,path:'fake.txt',bytes:5,selected:true}],trackerStatus:'available',trackers:[{endpoint:'udp://127.0.0.1:3624',tier:1}] };
+  if(command==='set_job_status') {
+   await new Promise((resolve) => window.finishStatus = resolve);
+   if (window.statusFailure) throw new Error('Fixture status error');
+   context.snapshot.jobs.find(job => job.id === args.id).status = args.status;
+  }
+  if(command==='set_torrent_file_selection') { window.savedTorrentIndexes=args.selection.indexes; return; }
+  if(command==='set_torrent_transfer_limits') return args.settings;
+  if(command==='verify_torrent_payload') return 'verified';
+  if(command==='job_storage_preview') return {safeForStorageDeletion:true,storageExists:true,finalPaths:['C:/fixture']};
+  if(command==='torrent_manifest_details') return {
+   verificationAvailable: context.snapshot.jobs.find(j=>j.id===args.id)?.status==='completed',
+   selectionFingerprint: args.id===2 && context.snapshot.jobs.find(j=>j.id===2)?.status==='paused' ? 'c'.repeat(64) : null,
+   filesStatus: 'available',
+   files: args.id === 5 ? [
+    {index:1,path:'linux-desktop.iso',bytes:4294967296,selected:true},
+    {index:2,path:'SHA256SUMS.txt',bytes:24576,selected:true},
+    {index:3,path:'Release notes.pdf',bytes:1551892,selected:false}
+   ] : (args.id===2 ? [
+    {index:1,path:'fake.txt',bytes:5,selected:!window.savedTorrentIndexes || savedTorrentIndexes.includes(1)},
+    {index:2,path:'other.txt',bytes:10,selected:!window.savedTorrentIndexes || savedTorrentIndexes.includes(2)}
+   ] : [{index:1,path:'fake.txt',bytes:5,selected:true}]),
+   trackerStatus:'available',trackers:[{endpoint:'udp://127.0.0.1:3624',tier:1}]
+  };
   if(command==='torrent_transfer_details') return {status:'running',limits:{},swarm:{connections:0,seeders:0}};
- },onRerender:()=>draw()};
+ },onRerender:()=>draw(),
+ onRefresh:async()=>patchDownloadManagerLive(context),
+ onAnalyzeSource:(source)=>analyzed.push(source),
+ onToast:(message,type)=>toasts.push([message,type])
+ };
  function draw() {
-  document.querySelector('#harness').innerHTML=renderDownloadManager(context);
+  document.querySelector('#app').innerHTML=renderDownloadManager(context);
   bindDownloadManager(context);
  }
  draw();
+ window.applyAppearance=(theme,accent)=>{ context.appearance={theme,accent}; applyAppearance(context.appearance, {synchronize:false,updateNativeIcon:false}); draw(); };
  window.applyFixture=(nextJobs)=>{ context.snapshot.jobs=nextJobs; patchDownloadManagerLive(context); };
      }""")
+    expect(page.get_by_text('Local fixture A', exact=True)).to_have_count(0)
+    expect(page.locator('[data-dm-stat="completed"] strong')).to_have_text('1')
     page.locator('[data-dm-section="torrents"]').press('Enter')
     expect(page.get_by_role('heading',name='Torrents')).to_be_visible()
     expect(page.get_by_text('fake.txt')).to_be_visible()
     expect(page.get_by_text('Not a torrent')).to_have_count(0)
+    page.get_by_role('button', name='Open folder').click()
+    assert ['reveal_local_file', {'path': 'C:/Downloads/Torrents/Local fixture A'}] in page.evaluate('calls')
+    search = page.get_by_role('searchbox', name='Search torrents')
+    search.fill('fixture b')
+    expect(page.locator('[data-dm-workspace-torrent="3"]')).to_have_count(0)
+    expect(page.locator('[data-dm-workspace-torrent="2"]')).to_be_visible()
+    status_filter = page.get_by_role('combobox', name='Transfer state')
+    status_filter.select_option('running')
+    expect(page.get_by_text('No matching torrents')).to_be_visible()
+    search.fill('')
+    expect(page.locator('[data-dm-workspace-torrent="3"]')).to_be_visible()
+    status_filter.select_option('all')
+    expect(page.locator('[data-dm-workspace-torrent="2"]')).to_be_visible()
+
+    page.locator('.dm-host').dispatch_event('drop', {'dataTransfer': page.evaluate_handle('''() => {
+      const data = new DataTransfer(); data.setData('text/plain', 'https://example.org/file.zip'); return data;
+    }''')})
+    assert page.evaluate('analyzed') == []
+    assert 'magnet' in page.evaluate('toasts.at(-1)[0]')
+    magnet = 'magnet:?xt=urn:btih:' + 'a' * 40
+    page.locator('.dm-host').dispatch_event('drop', {'dataTransfer': page.evaluate_handle('''source => {
+      const data = new DataTransfer(); data.setData('text/plain', source); return data;
+    }''', magnet)})
+    expect(page.locator('#dm-torrent-source')).to_have_value(magnet)
+    page.keyboard.press('Escape')
+    expect(page.get_by_role('heading', name='Torrents')).to_be_visible()
     files=page.get_by_role('tab',name='Files')
     files.press('ArrowRight')
     connections=page.get_by_role('tab',name='Connections')
@@ -70,14 +131,32 @@ with sync_playwright() as p:
     expect(page.locator('[data-dm-workspace-torrent="2"]')).to_have_attribute('aria-pressed', 'true')
     expect(page.locator('[data-dm-workspace-torrent="3"]')).to_have_attribute('aria-pressed', 'false')
     expect(page.get_by_text('udp://127.0.0.1:3624')).to_be_visible()
-    if os.getenv("CDM_TORRENT_SCREENSHOT"):
-        page.screenshot(path=os.environ["CDM_TORRENT_SCREENSHOT"])
     page.evaluate("applyFixture([{id:2,kind:'torrent',title:'Local fixture B',status:'paused'}])")
-    expect(page.get_by_text('Paused')).to_be_visible()
-    expect(page.get_by_role('button',name='Local fixture B',exact=False)).to_be_focused()
+    expect(page.locator('[data-dm-workspace-torrent="2"]')).to_contain_text('Paused')
+    expect(page.locator('[data-dm-workspace-torrent="2"]')).to_be_focused()
+    page.get_by_role('tab',name='Files').click()
+    page.get_by_role('checkbox',name='fake.txt').uncheck()
+    page.get_by_role('checkbox',name='other.txt').uncheck()
+    expect(page.get_by_role('button',name='Save selection')).to_be_disabled()
+    page.get_by_role('checkbox',name='other.txt').check()
+    page.get_by_role('button',name='Save selection').click()
+    expect(page.get_by_role('checkbox',name='fake.txt')).not_to_be_checked()
+    assert ['set_torrent_file_selection', {'id':2,'selection':{'fingerprint':'c'*64,'indexes':[2]}}] in page.evaluate('calls')
+    page.get_by_role('button',name='Remove torrent').click()
+    expect(page.get_by_role('dialog')).to_be_visible()
+    expect(page.locator('[data-dm-confirm-delete="storage"]')).to_be_disabled()
+    assert ['job_storage_preview', {'id':2}] in page.evaluate('calls')
+    assert not any(call[0]=='delete_download_job' for call in page.evaluate('calls'))
+    page.keyboard.press('Escape')
     limits=page.get_by_role('button',name='Transfer limits')
     limits.press('Enter')
     expect(page.get_by_role('dialog',name='Torrent details')).to_be_visible()
+    page.get_by_label('Download cap (KiB/s)').fill('256')
+    page.get_by_label('Upload cap (KiB/s)').fill('128')
+    page.get_by_label('Seed after completion (minutes)').fill('1')
+    page.get_by_role('button',name='Save limits').click()
+    expect(page.get_by_text('Limits saved.')).to_be_visible()
+    assert ['set_torrent_transfer_limits', {'id': 2, 'settings': {'maxPeers':None,'downloadBytesPerSecond':262144,'uploadBytesPerSecond':131072,'seedMinutes':1}}] in page.evaluate('calls')
     page.keyboard.press('Escape')
     expect(page.get_by_role('dialog')).to_have_count(0)
     expect(limits).to_be_focused()
@@ -89,6 +168,147 @@ with sync_playwright() as p:
     print('PASS: actual Downloads module route, torrent-only rows, keyboard tabs/focus, IPC fixtures, live refresh, limits and Add Torrent reuse')
     assert ['torrent_manifest_details', {'id': 3}] in page.evaluate('calls')
     assert ['torrent_transfer_details', {'id': 3}] in page.evaluate('calls')
+    page.locator('[data-dm-section="torrents"]').click()
+    page.get_by_role('tab', name='Files').click()
+    expect(page.get_by_text('fake.txt')).to_be_visible()
+    page.evaluate("""applyFixture([
+      {id:5,kind:'torrent',title:'Linux image',status:'running',progress:42,speedBps:3276800,destination:'C:/Downloads/Torrents/Linux image'},
+      {id:4,kind:'torrent',title:'Open media collection',status:'paused',progress:67},
+      {id:2,kind:'torrent',title:'Project archive',status:'completed'}
+    ])""")
+    page.locator('[data-dm-workspace-torrent="5"]').click()
+    expect(page.get_by_role('heading', name='Linux image')).to_be_visible()
+    expect(page.get_by_text('linux-desktop.iso')).to_be_visible()
+    meter = page.locator('[data-dm-workspace-torrent="5"] progress')
+    expect(meter).to_be_visible()
+    assert meter.evaluate('e => e.value') == 42
+    expect(page.locator('[data-dm-torrent-count]')).to_have_text('3')
+
+    pause = page.get_by_role('button', name='Pause: Linux image')
+    pause.press('Enter')
+    expect(pause).to_have_attribute('aria-disabled', 'true')
+    pause.press('Enter')
+    assert [call for call in page.evaluate('calls') if call[0] == 'set_job_status'] == [
+        ['set_job_status', {'id': 5, 'status': 'paused'}]
+    ]
+    page.evaluate('finishStatus()')
+    resume = page.get_by_role('button', name='Resume: Linux image')
+    expect(resume).to_be_focused()
+    expect(page.get_by_role('heading', name='Linux image')).to_be_visible()
+    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('Paused')
+    expect(page.get_by_role('button', name='Resume: Project archive')).to_have_count(0)
+
+    page.evaluate('window.statusFailure = true')
+    resume.press('Enter')
+    page.evaluate('finishStatus()')
+    expect(resume).to_be_focused()
+    expect(resume).to_have_attribute('aria-disabled', 'false')
+    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('Paused')
+    assert 'Fixture status error' in page.evaluate('toasts.at(-1)[0]')
+
+    page.evaluate('window.statusFailure = false')
+    resume.press('Enter')
+    page.evaluate('finishStatus()')
+    expect(pause).to_be_focused()
+    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('Downloading')
+    other_resume = page.get_by_role('button', name='Resume: Open media collection')
+    other_resume.press('Enter')
+    page.evaluate('finishStatus()')
+    expect(page.get_by_role('button', name='Pause: Open media collection')).to_be_focused()
+    expect(page.get_by_role('heading', name='Linux image')).to_be_visible()
+    assert [call[1] for call in page.evaluate('calls') if call[0] == 'set_job_status'][-1] == {'id': 4, 'status': 'running'}
+    page.evaluate("""applyFixture([
+      {id:5,kind:'torrent',title:'Linux image',status:'running',progress:42,speedBps:3276800,destination:'C:/Downloads/Torrents/Linux image'},
+      {id:4,kind:'torrent',title:'Open media collection',status:'paused',progress:67},
+      {id:2,kind:'torrent',title:'Project archive',status:'completed'}
+    ])""")
+
+    jobs = page.locator('.dm-torrent-jobs')
+    icon = page.locator('[data-nav-icon="torrents"]')
+    mask = icon.evaluate("e => [getComputedStyle(e, '::before').maskImage, getComputedStyle(e, '::after').maskImage]")
+    for url, suffix in zip(mask, ('base', 'accent')):
+        assert url.endswith(f'/torrents-{suffix}.svg")'), url
+        assert page.request.get(url[5:-2]).ok, url
+    for theme, screenshot_var in [('dark', 'CDM_TORRENT_SCREENSHOT'), ('light', 'CDM_TORRENT_LIGHT_SCREENSHOT')]:
+        vals = []
+        for accent in ['#14bd68', '#24b8e8']:
+            page.evaluate('([theme,accent])=>applyAppearance(theme,accent)', [theme, accent])
+            expect(page.locator('.dm-host')).to_have_attribute('data-dm-theme', theme)
+            expect(page.get_by_text('linux-desktop.iso')).to_be_visible()
+            vals.append((
+                jobs.evaluate('e => getComputedStyle(e).backgroundColor'),
+                icon.evaluate("e => getComputedStyle(e, '::after').backgroundColor"),
+            ))
+        assert vals[0][0] == vals[1][0] and vals[0][1] != vals[1][1], vals
+        if theme == 'light':
+            assert page.locator('[data-dm-add-torrent]').evaluate(
+                "e => getComputedStyle(e).backgroundColor !== getComputedStyle(e.closest('.dm-host')).backgroundColor"
+            )
+        selected_row = page.locator('[data-dm-workspace-torrent="5"]')
+        assert selected_row.evaluate('e => getComputedStyle(e.parentElement).borderInlineStartWidth') == '0px'
+        assert selected_row.evaluate("e => getComputedStyle(e.parentElement).backgroundColor !== getComputedStyle(e.closest('.dm-torrent-jobs')).backgroundColor")
+        button = selected_row
+        page.keyboard.press('Tab')
+        button.focus()
+        assert button.evaluate("e => e.matches(':focus-visible') && getComputedStyle(e).outlineWidth === '2px'")
+        page.locator('.dm-torrent-heading h1').click()
+        if os.getenv(screenshot_var):
+            page.screenshot(path=os.environ[screenshot_var], animations='disabled')
+    page.set_viewport_size({'width': 540, 'height': 700})
+    content = page.locator('.dm-zen-content')
+    assert content.evaluate('e => e.scrollWidth <= e.clientWidth + 1')
+    expect(page.get_by_text('linux-desktop.iso')).to_be_visible()
+    page.evaluate("applyFixture([{id:5,kind:'torrent',title:'Linux image',status:'running',stage:'Compartiendo'}])")
+    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('Seeding')
+    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('100%')
+    pause.focus()
+    page.evaluate("applyFixture([{id:5,kind:'torrent',title:'Linux image',status:'completed'}])")
+    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_be_focused()
+    expect(page.locator('[data-dm-torrent-status="5"]')).to_be_hidden()
+    page.get_by_role('button',name='Verify files').press('Enter')
+    expect(page.get_by_text('All pieces match. Files were not modified.')).to_be_visible()
+    assert ['verify_torrent_payload',{'id':5}] in page.evaluate('calls')
+    page.evaluate("applyFixture([{id:5,kind:'torrent',title:'Linux image',status:'failed'}])")
+    retry = page.get_by_role('button', name='Retry: Linux image')
+    retry.press('Enter')
+    page.evaluate('finishStatus()')
+    expect(pause).to_be_focused()
+    assert [call[1] for call in page.evaluate('calls') if call[0] == 'set_job_status'][-1] == {'id': 5, 'status': 'running'}
+    page.set_viewport_size({'width': 1080, 'height': 720})
+    page.locator('[data-dm-section="downloads"]').click()
+    expect(page.locator('[data-dm-stat="running"] strong')).to_have_text('0')
+    page.evaluate("applyFixture([{id:5,kind:'torrent',title:'Linux image',status:'running',speedBps:5000},{id:9,kind:'file',title:'HTTP fixture',status:'running',speedBps:1000}])")
+    expect(page.locator('[data-dm-stat="running"] strong')).to_have_text('1')
+    expect(page.get_by_text('Linux image')).to_have_count(0)
+    print('PASS: isolated queue and counts, folder, supported drops, pause/resume/retry, simulated error and keyboard focus')
+    # The harness above bypasses main.js. The distributed entry point must
+    # exercise the real render/locale handoff and the global error screen.
+    for theme in ('dark', 'light'):
+        app = browser.new_page(viewport={'width': 1100, 'height': 720}, locale='es-DO', color_scheme=theme)
+        app.set_default_timeout(5000)
+        app.route('**/*', lambda route: route.continue_() if route.request.url.startswith(origin + '/') else route.abort())
+        app.goto(f'{origin}/?preview=1&accent=%2324b8e8')
+        expect(app.locator('.dm-host')).to_have_attribute('data-dm-theme', theme)
+        for section in ('torrents', 'news', 'downloads'):
+            nav = app.locator(f'[data-dm-section="{section}"]')
+            nav.click()
+            if section == 'news':
+                expect(app.locator('.dm-news-page')).to_be_visible()
+            if section == 'torrents':
+                expect(app.get_by_role('heading', name='Torrents')).to_be_visible()
+            expect(app.locator('.fatal-screen')).to_have_count(0)
+            app.wait_for_function(
+                "(selector) => { const e = document.querySelector(selector); "
+                "return e?.classList.contains('is-active') && getComputedStyle(e, '::before').content === 'none'; }",
+                arg=f'[data-dm-section="{section}"]',
+            )
+            assert nav.evaluate("e => getComputedStyle(e, '::after').content !== 'none'"), (theme, section)
+            assert nav.evaluate("e => !e.matches(':focus-visible')"), (theme, section, 'pointer')
+            app.keyboard.press('Tab')
+            nav.focus()
+            assert nav.evaluate("e => e.matches(':focus-visible') && getComputedStyle(e).outlineWidth === '2px'"), (theme, section)
+        app.close()
+    print('PASS: neutral surfaces, themed magnet, layout, progress and packaged app navigation through News')
     browser.close()
 server.shutdown()
 server.server_close()

@@ -12,6 +12,7 @@ test('Torrents is a persisted section separate from the general Downloads worksp
   assert.deepEqual(torrentWorkspaceJobs(jobs).map((job) => job.id), [3, 1]);
   const markup = renderZenSidebar({ jobs, preferences, locale: 'en' });
   assert.match(markup, /data-dm-section="torrents" aria-current="page"/);
+  assert.match(markup, /data-nav-icon="torrents" data-nav-accent="true"/);
   assert.match(markup, /role="tablist"/);
   assert.match(markup, /Add torrent/);
   assert.doesNotMatch(markup, /class="dm-download-area/);
@@ -33,4 +34,33 @@ test('uses engine fields, labels known zeros and keeps pending and unsupported d
   assert.match(trackers, /udp:\/\/127\.0\.0\.1:3624/);
   assert.match(trackers, /Current tracker health is not reported/);
   assert.doesNotMatch(trackers, /<a\s/);
+});
+
+test('Novedades accepts the resolved locale passed by the workspace renderer', () => {
+  for (const [locale, title] of [['en', "What&#39;s new"], ['es', 'Novedades de prueba']]) {
+    const markup = renderZenSidebar({
+      jobs: [],
+      preferences: normalizePreferences({ section: 'news' }),
+      locale,
+      newsMessages: [{ id: 'locale-test', type: 'update', title: 'Novedades de prueba', summary: 'Texto' }],
+    });
+    assert.match(markup, /class="dm-section-page dm-news-page"/);
+    assert.ok(markup.includes(title), markup.match(/<strong>[^<]*<\/strong>/g));
+  }
+});
+
+test('ordinary Download, Queue, Running, Completed and History lists never include torrents', () => {
+  const items = [
+    {id: 10, title: 'HTTP fixture', kind: 'file', status: 'running'},
+    {id: 11, title: 'Transfer fixture', kind: 'torrent', status: 'running'},
+    {id: 12, title: 'Finished torrent', kind: 'torrent', status: 'completed'},
+    {id: 13, title: 'Queued torrent', kind: 'torrent', status: 'queued'},
+  ];
+  for (const section of ['downloads', 'queue', 'running', 'completed', 'history']) {
+    const preferences = normalizePreferences({ section });
+    assert.ok(jobsForSection(items, preferences).every(job => job.kind !== 'torrent'), section);
+  }
+  const markup = renderZenSidebar({jobs: items, preferences: normalizePreferences({section:'downloads'}), locale:'en'});
+  assert.doesNotMatch(markup, /Transfer fixture|Finished torrent|Queued torrent/);
+  assert.match(markup, /data-dm-stat="running"[^>]*><small>[^<]*<\/small><strong>1<\/strong>/);
 });

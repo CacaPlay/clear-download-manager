@@ -21,3 +21,14 @@ test('preview uses accessible selectable labels, escapes metadata and warns abou
   assert.match(en,/shared pieces/i);
   assert.equal(torrentFileListMarkup({torrentSource:'magnet:example', torrentFilesPreview:preview,locale:'en'}), '');
 });
+
+test('torrent intake distinguishes supported local paths and magnets from web URLs and other files', async () => {
+  const { torrentSourceKind } = await import('../../app-ui/download-manager/view/torrent-files.js');
+  assert.equal(torrentSourceKind('magnet:?xt=urn:btih:' + 'a'.repeat(40)), 'magnet');
+  assert.equal(torrentSourceKind('C:/Downloads/Example.TORRENT'), 'file');
+  assert.equal(torrentSourceKind('D:\\Examples\\Example.torrent'), 'file');
+  assert.equal(torrentSourceKind('/tmp/example.torrent'), 'file');
+  assert.equal(torrentSourceKind('https://example.org/example.torrent'), null);
+  assert.equal(torrentSourceKind('example.torrent'), null);
+  assert.equal(torrentSourceKind('C:/Downloads/file.zip'), null);
+});

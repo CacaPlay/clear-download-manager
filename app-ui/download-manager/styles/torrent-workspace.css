@@ -1,36 +1,289 @@
-.dm-host .is-torrent-surface .dm-zen-main {grid-template-rows:auto minmax(0,1fr)!important;grid-column:2/-1!important;min-width:0}
-.dm-host .is-torrent-surface .dm-zen-content {display:block!important;min-height:0;height:100%;overflow:auto}
-.dm-torrent-heading,.dm-torrent-inspector>header {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}
-.dm-torrent-heading h1,.dm-torrent-workspace h2 {padding:0;margin:0;line-height:1.2}
-.dm-torrent-heading h1 {margin-inline-end:auto;font-size:1.35rem}
-.dm-torrent-heading button,.dm-torrent-inspector header button {display:inline-flex;align-items:center;gap:.35rem}
-.dm-host .is-torrent-surface :is(.dm-torrent-heading [data-dm-open-complements],[data-dm-torrent-open-limits]) {background:var(--dm-surface-2);border:1px solid var(--dm-border);border-radius:.5rem;padding:.42rem .68rem}
-.dm-host .is-torrent-surface :is(.dm-torrent-heading [data-dm-open-complements],[data-dm-torrent-open-limits]):hover {background:var(--dm-surface-3)}
-.dm-torrent-workspace {display:grid;grid-template-columns:minmax(12rem, 3fr) minmax(0,5fr);gap:.9rem;align-items:start;padding:2px}
-.dm-torrent-jobs,.dm-torrent-inspector {display:grid;gap:.7rem;border:1px solid var(--dm-border-soft);border-radius:.75rem;padding:.85rem;background:var(--dm-surface);min-width:0}
-.dm-torrent-inspector[hidden],.dm-torrent-jobs [hidden] {display:none!important}
-.dm-torrent-workspace h2 {font-size:1rem;overflow-wrap:anywhere}
-.dm-torrent-inspector header h2 {flex:1 1 12ch}
-.dm-torrent-jobs ul {display:grid;gap:.3rem;list-style:none;margin:0;padding:2px}
-.dm-torrent-jobs li {min-width:0}
-.dm-host .dm-torrent-jobs button {display:grid;grid-template-columns:1fr auto;text-align:start;width:100%;gap:.2rem .5rem;min-width:0;padding:.5rem .65rem;border:1px solid transparent;border-radius:.5rem;background:transparent}
-.dm-host .dm-torrent-jobs button:not([aria-pressed=true]):hover {background:var(--dm-surface-2)}
-.dm-torrent-jobs button strong {grid-column:1/-1;overflow-wrap:anywhere}
-.dm-torrent-jobs button span,.dm-torrent-jobs button small,.dm-torrent-message,.dm-torrent-jobs p {color:var(--dm-muted);font-size:.85rem}
-.dm-torrent-jobs p,.dm-torrent-message {margin:0}
-.dm-host .dm-torrent-jobs button[aria-pressed=true] {background:var(--dm-surface-2);border-color:var(--dm-accent-detail)}
-.dm-torrent-tabs {display:flex;flex-wrap:wrap;gap:.3rem;padding:2px;border-bottom:1px solid var(--dm-border-soft)}
-.dm-host .dm-torrent-tabs button {padding:.42rem .63rem;border-bottom:2px solid transparent;border-radius:.35rem;background:transparent}
-.dm-host .dm-torrent-tabs button:hover {background:var(--dm-surface-2)}
-.dm-host .dm-torrent-tabs button[aria-selected=true] {border-bottom-color:var(--dm-accent-detail);background:var(--dm-surface-2)}
-.dm-host .is-torrent-surface :is(button,[role=tabpanel]):focus-visible {outline:2px solid var(--dm-accent-detail);outline-offset:1px}
-.dm-torrent-panel {padding:2px;overflow-wrap:anywhere;overflow:auto;max-height:55vh}
-.dm-torrent-panel table {border-collapse:collapse;width:100%;font-size:.85rem;text-align:start}
-.dm-torrent-panel :is(th,td) {border-bottom:1px solid var(--dm-border-soft);padding:.45rem .5rem;text-align:start}
-.dm-torrent-panel td:not(:first-child) {white-space:nowrap}
-.dm-torrent-panel .dm-torrent-message:has(+table) {margin-bottom:.4rem}
-.dm-torrent-metrics {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;margin:.1rem 0 .6rem}
-.dm-torrent-metrics > div {padding:.5rem;border-radius:.45rem;background:var(--dm-surface-2)}
-.dm-torrent-metrics dt {font-size:.83rem;color:var(--dm-muted)}
-.dm-torrent-metrics dd {margin:.18rem 0 0;font-weight:600}
-@media(max-width:620px) {.dm-torrent-workspace{grid-template-columns:minmax(0,1fr)}.dm-host .is-torrent-surface .dm-zen-main{grid-column:1/-1!important}}
+.dm-host .is-torrent-surface .dm-zen-main {
+  grid-template-rows: auto minmax(0, 1fr) !important;
+  grid-column: 2 / -1 !important;
+  gap: 0;
+  min-width: 0;
+}
+
+.dm-host .is-torrent-surface .dm-zen-content {
+  display: block !important;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+}
+
+.dm-torrent-heading,
+.dm-torrent-inspector > header,
+.dm-torrent-jobs > header {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+}
+
+.dm-torrent-heading {
+  flex-wrap: wrap;
+  padding: .4rem .25rem 1rem;
+}
+
+.dm-torrent-heading h1,
+.dm-torrent-workspace h2 {
+  margin: 0;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.dm-torrent-heading h1 {
+  flex: 1;
+  font-size: 1.45rem;
+}
+
+.dm-torrent-heading button,
+.dm-torrent-inspector header button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+  min-height: 2.5rem;
+  padding: .45rem .8rem;
+  white-space: nowrap;
+}
+
+.dm-host[data-dm-theme="dark"] .dm-torrent-heading .dm-primary-button {
+  background: var(--dm-accent);
+  box-shadow: none;
+}
+
+.dm-host .is-torrent-surface :is(.dm-torrent-heading [data-dm-open-complements], [data-dm-torrent-open-limits]) {
+  background: var(--dm-surface-2);
+  border: 1px solid var(--dm-border-soft);
+  border-radius: .6rem;
+}
+
+.dm-host .is-torrent-surface :is(.dm-torrent-heading [data-dm-open-complements], [data-dm-torrent-open-limits]):hover {
+  background: var(--dm-surface-3);
+}
+
+.dm-torrent-workspace {
+  display: grid;
+  grid-template-columns: minmax(16rem, 4fr) minmax(0, 5fr);
+  gap: .9rem;
+  align-items: stretch;
+  padding: 2px;
+}
+
+.dm-torrent-jobs,
+.dm-torrent-inspector {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  border: 1px solid var(--dm-border-soft);
+  border-radius: .85rem;
+  background: var(--dm-surface);
+}
+
+.dm-torrent-workspace:has(.dm-torrent-inspector[hidden]) { grid-template-columns: minmax(0, 1fr); }
+.dm-torrent-inspector[hidden],
+.dm-torrent-jobs [hidden] {
+  display: none;
+}
+
+.dm-torrent-jobs > header,
+.dm-torrent-inspector > header {
+  min-height: 3.8rem;
+  padding: .65rem 1rem;
+  border-bottom: 1px solid var(--dm-border-soft);
+}
+
+.dm-torrent-jobs > header { justify-content: space-between; }
+.dm-torrent-workspace h2 { font-size: 1rem; }
+.dm-torrent-inspector > header h2 { flex: 1 1 12ch; }
+.dm-torrent-inspector > header { flex-wrap: wrap; }
+
+[data-dm-torrent-count] {
+  min-width: 1.7rem;
+  padding: .15rem .45rem;
+  border-radius: 99px;
+  text-align: center;
+  font-size: .8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--dm-muted);
+  background: var(--dm-surface-2);
+}
+
+.dm-torrent-jobs ul {
+  display: grid;
+  gap: .3rem;
+  margin: 0;
+  padding: .55rem;
+  list-style: none;
+  max-height: 57vh;
+  overflow: auto;
+}
+
+.dm-torrent-jobs li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  min-width: 0;
+  border-radius: .55rem;
+}
+
+.dm-torrent-jobs li:hover { background: var(--dm-surface-2); }
+.dm-torrent-jobs li:has([aria-pressed="true"]) { background: var(--dm-surface-3); }
+
+.dm-host [data-dm-workspace-torrent] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .3rem .65rem;
+  min-width: 0;
+  padding: .6rem .7rem;
+  text-align: start;
+  border-radius: .5rem;
+  background: transparent;
+}
+
+.dm-host .dm-torrent-row-action:not([hidden]) {
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  margin-inline-end: .55rem;
+  border: 1px solid var(--dm-border);
+  border-radius: .55rem;
+  color: var(--dm-text);
+  background: var(--dm-surface);
+}
+
+.dm-host .dm-torrent-row-action:not([hidden]):hover { background: var(--dm-surface-3); }
+.dm-host .dm-torrent-row-action[aria-disabled="true"] { cursor: wait; opacity: .62; }
+
+[data-dm-workspace-torrent] :is(strong, progress) { grid-column: 1 / -1; }
+[data-dm-workspace-torrent] strong { overflow-wrap: anywhere; }
+[data-dm-workspace-torrent] small { font-variant-numeric: tabular-nums; text-align: end; }
+[data-dm-workspace-torrent] :is(span, small),
+.dm-torrent-message,
+.dm-torrent-jobs p {
+  margin: 0;
+  color: var(--dm-muted);
+  font-size: .85rem;
+  line-height: 1.45;
+}
+
+[data-dm-torrent-empty] { display: grid; gap: .25rem; padding: 1.25rem 1rem; }
+
+.dm-torrent-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  padding: .35rem .85rem 0;
+  border-bottom: 1px solid var(--dm-border-soft);
+}
+
+.dm-host .dm-torrent-tabs button {
+  padding: .6rem .55rem;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--dm-muted);
+}
+
+.dm-host .dm-torrent-tabs button:hover { color: var(--dm-text); }
+.dm-host .dm-torrent-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--dm-accent-detail);
+  font-weight: 650;
+  color: var(--dm-text);
+}
+
+.dm-host .is-torrent-surface :is(button, [role="tabpanel"]):focus-visible {
+  outline: 2px solid var(--dm-text);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .dm-host .is-torrent-surface :is(button, [role="tabpanel"]):focus-visible { outline-color: Highlight; }
+  .dm-torrent-jobs li:has([aria-pressed="true"]) { outline: 1px solid Highlight; outline-offset: -1px; }
+}
+
+.dm-torrent-panel { padding: .8rem 1rem 1rem; overflow-wrap: anywhere; overflow: auto; max-height: 50vh; }
+.dm-torrent-panel table { border-collapse: collapse; width: 100%; font-size: .85rem; text-align: start; }
+.dm-torrent-panel :is(th, td) { border-bottom: 1px solid var(--dm-border-soft); padding: .55rem .35rem; text-align: start; }
+.dm-torrent-panel th { color: var(--dm-muted); }
+.dm-torrent-panel tbody tr:last-child td { border-bottom: 0; }
+.dm-torrent-panel td:not(:first-child) { white-space: nowrap; }
+.dm-torrent-panel .dm-torrent-message:has(+ table) { margin-bottom: .4rem; }
+.dm-torrent-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem .85rem; margin: 0 0 .65rem; }
+.dm-torrent-metrics > div { padding: .35rem 0 .55rem; border-bottom: 1px solid var(--dm-border-soft); }
+.dm-torrent-metrics dt { font-size: .85rem; color: var(--dm-muted); }
+.dm-torrent-metrics dd { margin: .15rem 0 0; font-weight: 650; }
+
+@media (max-width: 740px) {
+  .dm-torrent-workspace { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 620px) {
+  .dm-host .is-torrent-surface .dm-zen-main { grid-column: 1 / -1 !important; }
+}
+
+.dm-torrent-jobs progress {
+  appearance: none;
+  width: 100%;
+  height: .25rem;
+  margin-top: .15rem;
+  border: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--dm-border-soft);
+}
+.dm-torrent-jobs progress::-webkit-progress-bar { background: var(--dm-border-soft); }
+.dm-torrent-jobs progress::-webkit-progress-value { background: var(--dm-accent-detail); }
+.dm-torrent-jobs progress::-moz-progress-bar { background: var(--dm-accent-detail); }
+
+.dm-torrent-jobs progress[data-state="paused"]::-webkit-progress-value { background: var(--dm-muted); }
+.dm-torrent-jobs progress[data-state="paused"]::-moz-progress-bar { background: var(--dm-muted); }
+
+.dm-torrent-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .6rem .65rem .15rem;
+}
+
+.dm-torrent-filters :is(input, select) {
+  min-width: 0;
+  min-height: 2.25rem;
+  padding: .3rem .55rem;
+  color: var(--dm-text);
+  background: var(--dm-surface-2);
+  border: 1px solid var(--dm-border);
+  border-radius: .5rem;
+}
+
+.dm-torrent-filters input { flex: 2 1 9rem; }
+.dm-torrent-filters select { flex: 1 1 7rem; }
+.dm-torrent-filters input::placeholder { color: var(--dm-muted); }
+.dm-torrent-filters :is(input, select):focus-visible { outline: 2px solid var(--dm-text); outline-offset: -2px; }
+.dm-torrent-inspector-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.dm-torrent-inspector-actions [data-dm-torrent-folder] { border: 1px solid var(--dm-border-soft); border-radius: .6rem; background: var(--dm-surface-2); }
+.dm-torrent-inspector-actions [data-dm-torrent-folder]:hover { background: var(--dm-surface-3); }
+.dm-torrent-inspector-actions [hidden] { display: none; }
+
+.dm-torrent-inspector-actions [data-dm-delete-job] {
+  border: 1px solid var(--dm-border-soft);
+  border-radius: .6rem;
+  background: var(--dm-surface-2);
+}
+.dm-torrent-inspector-actions [data-dm-delete-job]:hover { color: var(--dm-danger); background: var(--dm-surface-3); }
+.dm-torrent-change-files input { width: 1.05rem; height: 1.05rem; accent-color: var(--dm-accent-detail); }
+.dm-torrent-file-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .65rem; margin-top: .85rem; }
+.dm-torrent-file-tools .dm-torrent-message { flex: 1 1 14rem; }
+.dm-torrent-file-tools [data-dm-torrent-verify] {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .45rem .7rem;
+  border: 1px solid var(--dm-border);
+  border-radius: .5rem;
+  background: var(--dm-surface-2);
+}
+.dm-torrent-file-tools [data-dm-torrent-verify]:hover { background: var(--dm-surface-3); }
+.dm-torrent-file-tools [data-dm-torrent-verify][aria-disabled="true"] { cursor: wait; opacity: .65; }
+.dm-torrent-file-tools [role="status"] { margin: 0; color: var(--dm-muted); font-size: .85rem; }

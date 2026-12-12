@@ -1,5 +1,5 @@
-import { canReviewTorrentSource, currentTorrentPreview, fileSelectionPayload, setTorrentSource, torrentFileCopy } from './view/torrent-files.js';
-import { runtimeState, setOptimisticJobPriority } from './state.js';
+import { canReviewTorrentSource, currentTorrentPreview, fileSelectionPayload, setTorrentSource, torrentFileCopy, torrentSourceKind } from './view/torrent-files.js';
+import { runtimeState, setOptimisticJobPriority, syncPreferences } from './state.js';
 import { playlistJobId } from './core/model.js';
 import { invokeWithOptionalComponent } from '../modules/components/optional-install.js';
 
@@ -59,6 +59,11 @@ export async function changeDownloadPriority(context, jobs, ids, priority, reren
   }
 }
 
+export async function setDownloadJobStatus(context, id, status) {
+  await context.invoke('set_job_status', { id, status });
+  await context.onRefresh?.({ liveOnly: true, changedJobIds: new Set([String(id)]) });
+}
+
 export function bindDownloadManagerActions(root, context, jobs, rerenderNow, copyClipboard) {
     root.querySelectorAll('[data-dm-set-priority]').forEach((button) => button.addEventListener('click', async (event) => {
       event.stopPropagation();
@@ -84,8 +89,7 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
           const nextStatus = action === 'pause' ? 'paused' : 'running';
           dismissRowMenu(rerenderNow);
           context.onOptimisticJobStatus?.(id, nextStatus);
-          await context.invoke?.('set_job_status', { id, status: nextStatus });
-          await context.onRefresh?.({ liveOnly: true, changedJobIds: new Set([String(id)]) });
+          await setDownloadJobStatus(context, id, nextStatus);
         }
       } catch (error) {
         if (action !== 'reveal') context.onOptimisticJobStatus?.(id, null);
@@ -346,7 +350,7 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
     }
     root.querySelector('[data-dm-queue-torrent]')?.addEventListener('click', async () => {
       const source = torrentInput?.value.trim() ?? runtimeState.torrentSource.trim();
-      if (!source) { context.onToast?.(torrentCopy.empty, 'error'); return; }
+      if (!torrentSourceKind(source)) { context.onToast?.(source ? torrentCopy.onlyTorrent : torrentCopy.empty, 'error'); return; }
       let selection;
       try {
         selection = fileSelectionPayload(source, runtimeState.torrentFilesPreview, runtimeState.torrentSelectedFiles);
@@ -361,6 +365,10 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
         const args = selection ? { source, selection } : { source };
         const receipt = await invokeWithOptionalComponent(context.invoke, 'queue_torrent_download', args);
         runtimeState.modal = '';
+        syncPreferences({ section: 'torrents' });
+        runtimeState.torrentWorkspaceId = Number(receipt?.job_id) || undefined;
+        runtimeState.torrentWorkspaceSearch = '';
+        runtimeState.torrentWorkspaceFilter = 'all';
         setTorrentSource(runtimeState, '');
         context.onToast?.(receipt?.filename ? `${torrentCopy.added}: ${receipt.filename}` : torrentCopy.added, 'success');
         await context.onRefresh?.();
@@ -371,7 +379,10 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
           runtimeState.torrentFilesError = torrentCopy.changed;
           context.onToast?.(torrentCopy.changed, 'error');
         } else {
-          context.onToast?.(torrentCopy.queueError, 'error');
+          const code = String(error);
+          const reason = /torrent_(preview_unsupported|engine_format_unsupported)/.test(code) ? torrentCopy.unsupported
+            : /torrent_preview_(invalid|unreadable)/.test(code) ? torrentCopy.invalid : torrentCopy.queueError;
+          context.onToast?.(reason, 'error');
         }
       } finally {
         runtimeState.torrentBusy = false;

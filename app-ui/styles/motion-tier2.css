@@ -99,8 +99,7 @@ html[data-theme-transitioning="true"]::view-transition-new(root) {
 .dm-host .dm-download-item[data-dm-state="completed"] .dm-item-progress .dm-progress i { transition-duration: 120ms; }
 .dm-host .dm-progress.is-indeterminate i { width: 28% !important; transform-origin: left center; }
 
-/* Local navbar activation: each target remains a 72×72 hitbox. The selected
-   component mirrors Novedades: local surface plus a thin accent rail. */
+/* Keep navigation targets stable; the download manager paints their selection surfaces. */
 .dm-zen-nav > nav > button {
   position: relative;
   isolation: isolate;
@@ -117,33 +116,11 @@ html[data-theme-transitioning="true"]::view-transition-new(root) {
   overflow: visible !important;
   color: var(--dm-muted) !important;
 }
-.dm-zen-nav > nav > button::before {
-  content: "";
-  position: absolute;
-  z-index: 2;
-  left: 0;
-  top: 16%;
-  width: 3px;
-  height: 68%;
-  border-radius: 999px;
-  background: var(--dm-accent);
-  opacity: 0;
-  transform: scaleY(.7);
-  transform-origin: center;
-  transition-property: opacity, transform;
-  transition-duration: var(--motion-nav-duration);
-  transition-timing-function: var(--motion-ease-signature);
-}
-.dm-zen-nav > nav > button.is-active {
-  color: var(--dm-accent-detail) !important;
-  background: var(--dm-surface-2) !important;
-}
+.dm-zen-nav > nav > button.is-active { color: var(--dm-accent-detail) !important; }
 #app .dm-host.dm-host .dm-zen-nav nav button.is-active {
   border-radius: 13.824px !important;
-  background: var(--dm-surface-2) !important;
   overflow: visible !important;
 }
-.dm-zen-nav > nav > button.is-active::before { opacity: 1; transform: scaleY(1); }
 .dm-zen-nav > nav > button > .dm-icon,
 .dm-zen-nav > nav > button > svg {
   position: relative;
