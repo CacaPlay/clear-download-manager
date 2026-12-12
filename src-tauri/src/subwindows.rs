@@ -336,31 +336,6 @@ fn remembered_work_area(
     ))
 }
 
-#[cfg(test)]
-mod window_restore_tests {
-    use super::restore_dimension;
-
-    #[test]
-    fn restores_main_width_above_default() {
-        assert_eq!(restore_dimension(1600, 1123.0, 1123.0, 1920.0), 1600.0);
-    }
-
-    #[test]
-    fn restores_multimedia_dimensions_on_both_sides_of_default() {
-        assert_eq!(restore_dimension(1140, 1320.0, 1050.0, 1920.0), 1140.0);
-        assert_eq!(restore_dimension(1540, 1320.0, 1050.0, 1920.0), 1540.0);
-        assert_eq!(restore_dimension(760, 900.0, 700.0, 1040.0), 760.0);
-        assert_eq!(restore_dimension(980, 900.0, 700.0, 1040.0), 980.0);
-    }
-
-    #[test]
-    fn keeps_default_for_missing_or_invalid_values_and_caps_disconnected_monitor_size() {
-        assert_eq!(restore_dimension(0, 1320.0, 1050.0, 1920.0), 1320.0);
-        assert_eq!(restore_dimension(1, 1320.0, 1050.0, 1920.0), 1320.0);
-        assert_eq!(restore_dimension(2560, 1320.0, 1050.0, 1920.0), 1920.0);
-    }
-}
-
 pub(crate) fn remembered_window_size(
     app: &AppHandle,
     label: &str,
@@ -873,4 +848,29 @@ pub(crate) async fn preparation_window_start_dragging(
         window.start_dragging().map_err(|error| error.to_string())
     })
     .await
+}
+
+#[cfg(test)]
+mod window_restore_tests {
+    use super::restore_dimension;
+
+    #[test]
+    fn restores_main_width_above_default() {
+        assert_eq!(restore_dimension(1600, 1123.0, 1123.0, 1920.0), 1600.0);
+    }
+
+    #[test]
+    fn restores_multimedia_dimensions_on_both_sides_of_default() {
+        assert_eq!(restore_dimension(1140, 1320.0, 1050.0, 1920.0), 1140.0);
+        assert_eq!(restore_dimension(1540, 1320.0, 1050.0, 1920.0), 1540.0);
+        assert_eq!(restore_dimension(760, 900.0, 700.0, 1040.0), 760.0);
+        assert_eq!(restore_dimension(980, 900.0, 700.0, 1040.0), 980.0);
+    }
+
+    #[test]
+    fn keeps_default_for_missing_or_invalid_values_and_caps_disconnected_monitor_size() {
+        assert_eq!(restore_dimension(0, 1320.0, 1050.0, 1920.0), 1320.0);
+        assert_eq!(restore_dimension(1, 1320.0, 1050.0, 1920.0), 1320.0);
+        assert_eq!(restore_dimension(2560, 1320.0, 1050.0, 1920.0), 1920.0);
+    }
 }
