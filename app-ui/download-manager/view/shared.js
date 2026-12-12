@@ -212,7 +212,7 @@ function inspectorActions(job) {
   return actions.length ? `<section class="dm-inspector-actions">${actions.join('')}</section>` : `<section class="dm-inspector-actions dm-inspector-actions-empty"><span>Esta tarea no tiene acciones disponibles.</span></section>`;
 }
 
-function rowMenuActions(job) {
+function rowMenuActions(job, locale) {
   const actions = [];
   if (job.kind === 'playlist' && job.playlistBatchId) {
     actions.push(`<button data-dm-open-playlist-player="${job.playlistBatchId}">${dmIcon('play')}<span>Reproducir</span></button>`);
@@ -242,7 +242,12 @@ function rowMenuActions(job) {
     if (job.status === 'failed') actions.push(`<button data-dm-recover-job="${job.id}">${dmIcon('retry')}<span>Diagnosticar</span></button>`);
     if (job.destination) actions.push(`<button data-dm-job-action="reveal" data-job-id="${job.id}">${dmIcon('folder')}<span>Mostrar archivo</span></button>`);
     else actions.push(`<button data-dm-open-download-directory>${dmIcon('folder')}<span>Abrir carpeta de descargas</span></button>`);
-    if (job.sourceUrl) actions.push(`<button data-dm-advanced-details="${job.id}">${dmIcon('globe')}<span>Detalles avanzados</span></button>`);
+    if (job.kind === 'torrent') {
+      const label = String(locale || '').toLowerCase().startsWith('en') ? 'Torrent details' : 'Detalles del torrent';
+      actions.push(`<button data-dm-advanced-details="${job.id}">${dmIcon('globe')}<span>${label}</span></button>`);
+    } else if (job.sourceUrl) {
+      actions.push(`<button data-dm-advanced-details="${job.id}">${dmIcon('globe')}<span>Detalles avanzados</span></button>`);
+    }
     if (cancellableStatuses.has(job.status)) actions.push(`<button class="is-danger" data-dm-cancel-job="${job.id}">${dmIcon('shield')}<span>Cancelar descarga</span></button>`);
     actions.push(`<button class="is-danger" data-dm-delete-job="${job.id}">${dmIcon('trash')}<span>Eliminar</span></button>`);
   }
@@ -268,9 +273,9 @@ export function rowMenu(job, rowMenuJobId) {
   return `<button type="button" class="dm-icon-button dm-row-menu-trigger" data-dm-row-menu="${job.id}" aria-haspopup="menu" aria-expanded="${open ? 'true' : 'false'}" aria-label="Más acciones para ${escapeHtml(job.title)}" title="Más acciones">${dmIcon('more', 18)}</button>`;
 }
 
-export function floatingRowMenu(job, rowMenuJobId, position) {
+export function floatingRowMenu(job, rowMenuJobId, position, locale) {
   if (!job || Number(rowMenuJobId) !== Number(job.id) || !position) return '';
-  const actions = rowMenuActions(job);
+  const actions = rowMenuActions(job, locale);
   const left = Number(position.left || 8);
   const top = Number(position.top || 8);
   return `<div class="dm-row-menu dm-row-menu-floating floating-position-root" role="menu" style="left:${left}px;top:${top}px"><div class="motion-inner">${actions.join('') || '<span class="dm-row-menu-empty">Sin acciones disponibles</span>'}</div></div>`;

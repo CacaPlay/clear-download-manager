@@ -185,15 +185,26 @@ fn queue_media_download_with_filename(
         .lock()
         .map_err(|_| "No se pudo bloquear la base local".to_string())?;
     let behavior = crate::downloads::read_download_behavior_settings(&connection);
+    let has_explicit_job_root = destination_root.is_some();
     let downloads_root = match destination_root {
         Some(path) => path,
         None => super::current_downloads_dir(&state)?,
     };
-    let destination_dir = crate::downloads::categorized_download_dir(
-        &downloads_root,
-        crate::downloads::category_folder_for_media_mode(&output_mode),
-        behavior.create_category_folders,
-    );
+    let destination_dir = (!has_explicit_job_root)
+        .then(|| {
+            crate::downloads::read_media_directory(
+                &connection,
+                crate::downloads::media_directory_setting(&output_mode),
+            )
+        })
+        .flatten()
+        .unwrap_or_else(|| {
+            crate::downloads::categorized_download_dir(
+                &downloads_root,
+                crate::downloads::category_folder_for_media_mode(&output_mode),
+                behavior.create_category_folders,
+            )
+        });
     connection
         .execute(
             "INSERT INTO jobs(title,detail,progress,status,updated_at) VALUES(?1,'En cola multimedia',0,'queued',CURRENT_TIMESTAMP)",

@@ -63,34 +63,34 @@ fn clear_active_preparation(app: &AppHandle, label: &str) {
     sync_main_dimming(app);
 }
 
-fn preparation_config(
-    kind: &str,
-) -> Result<(&'static str, &'static str, f64, f64, f64, f64), String> {
+fn preparation_title(label: &str, locale: &str) -> &'static str {
+    match (label, locale) {
+        (PLAYLIST_PREPARATION_LABEL, "es") => "Preparar playlist - Clear Download Manager",
+        (HTTP_PREPARATION_LABEL, "es") => "Preparar archivo HTTP - Clear Download Manager",
+        (MEDIA_PREPARATION_LABEL, "es") => "Preparar contenido multimedia - Clear Download Manager",
+        (PLAYLIST_PREPARATION_LABEL, _) => "Prepare playlist - Clear Download Manager",
+        (HTTP_PREPARATION_LABEL, _) => "Prepare HTTP download - Clear Download Manager",
+        _ => "Prepare media - Clear Download Manager",
+    }
+}
+
+pub(crate) fn refresh_preparation_titles(app: &AppHandle, locale: &str) {
+    for label in [
+        MEDIA_PREPARATION_LABEL,
+        PLAYLIST_PREPARATION_LABEL,
+        HTTP_PREPARATION_LABEL,
+    ] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.set_title(preparation_title(label, locale));
+        }
+    }
+}
+
+fn preparation_config(kind: &str) -> Result<(&'static str, f64, f64, f64, f64), String> {
     match kind.trim().to_ascii_lowercase().as_str() {
-        "playlist" => Ok((
-            PLAYLIST_PREPARATION_LABEL,
-            "Preparar playlist - Clear Download Manager",
-            1320.0,
-            900.0,
-            1050.0,
-            700.0,
-        )),
-        "direct" | "http" => Ok((
-            HTTP_PREPARATION_LABEL,
-            "Preparar archivo HTTP - Clear Download Manager",
-            680.0,
-            320.0,
-            680.0,
-            320.0,
-        )),
-        "media" | "video" | "" => Ok((
-            MEDIA_PREPARATION_LABEL,
-            "Preparar multimedia - Clear Download Manager",
-            1320.0,
-            900.0,
-            1050.0,
-            700.0,
-        )),
+        "playlist" => Ok((PLAYLIST_PREPARATION_LABEL, 1320.0, 900.0, 1050.0, 700.0)),
+        "direct" | "http" => Ok((HTTP_PREPARATION_LABEL, 680.0, 320.0, 680.0, 320.0)),
+        "media" | "video" | "" => Ok((MEDIA_PREPARATION_LABEL, 1320.0, 900.0, 1050.0, 700.0)),
         _ => Err("El tipo de subventana no es valido".into()),
     }
 }
@@ -492,14 +492,12 @@ pub(crate) fn open_preparation_window_now(
     options: Option<Value>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let (
+    let (label, preferred_width, preferred_height, preferred_min_width, preferred_min_height) =
+        preparation_config(&kind)?;
+    let title = preparation_title(
         label,
-        title,
-        preferred_width,
-        preferred_height,
-        preferred_min_width,
-        preferred_min_height,
-    ) = preparation_config(&kind)?;
+        crate::commands::settings::application_ui_locale(&app),
+    );
     // When the reusable preparation window is opened for another URL, it is
     // still alive and therefore has not emitted a close event. Capture its
     // current size before reading the remembered geometry so a manual resize
@@ -527,6 +525,7 @@ pub(crate) fn open_preparation_window_now(
         label,
     );
     if let Some(window) = app.get_webview_window(label) {
+        let _ = window.set_title(title);
         if label == HTTP_PREPARATION_LABEL {
             let _ = window.set_resizable(false);
             let _ = window.set_maximizable(false);

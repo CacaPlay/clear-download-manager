@@ -317,6 +317,16 @@ fn normalize_saved_downloads_directory(
     Ok((saved.to_path_buf(), false))
 }
 
+pub(crate) fn default_test_downloads_directory(
+    app_data_dir: &Path,
+    downloads_root: Option<&Path>,
+) -> PathBuf {
+    downloads_root.map_or_else(
+        || app_data_dir.join("Downloads"),
+        |root| root.join("Clear Download Manager Test"),
+    )
+}
+
 fn default_downloads_directory(downloads_root: &std::path::Path) -> std::io::Result<PathBuf> {
     migrate_legacy_downloads_directory(downloads_root)
 }
@@ -1426,7 +1436,12 @@ fn run_app() {
                         .download_dir()
                         .unwrap_or_else(|_| data_dir.join("Downloads"));
                     normalize_saved_downloads_directory(&saved_path, &downloads_root)?
-                } else if is_test_edition() || cfg!(feature = "qa-component-manager") {
+                } else if is_test_edition() {
+                    (
+                        default_test_downloads_directory(&data_dir, app.path().download_dir().ok().as_deref()),
+                        false,
+                    )
+                } else if cfg!(feature = "qa-component-manager") {
                     (data_dir.join("Downloads"), false)
                 } else if let Some(path) =
                     cdm_environment_path_override("CDM_DOWNLOADS_DIR", "CACATOOLS_DOWNLOADS_DIR")
@@ -1655,6 +1670,8 @@ fn run_app() {
             commands::downloads::queue_http_download,
             commands::torrents::choose_torrent_file,
             commands::torrents::queue_torrent_download,
+            commands::torrents::torrent_transfer_details,
+            commands::torrents::set_torrent_transfer_limits,
             commands::downloads::set_job_status,
             commands::downloads::set_download_priority,
             commands::downloads::job_storage_preview,
@@ -2311,6 +2328,20 @@ mod tests {
             b"keep me"
         );
         assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn test_downloads_directory_is_user_visible_and_distinct() {
+        let root = Path::new("synthetic-downloads");
+        let profile = Path::new("synthetic-test-profile");
+        assert_eq!(
+            default_test_downloads_directory(profile, Some(root)),
+            root.join("Clear Download Manager Test")
+        );
+        assert_eq!(
+            default_test_downloads_directory(profile, None),
+            profile.join("Downloads")
+        );
     }
 
     #[test]

@@ -122,6 +122,10 @@ pub(crate) struct DesktopSnapshot {
 #[derive(Serialize)]
 pub(crate) struct DesktopSettingsSnapshot {
     pub(crate) downloads_dir: String,
+    #[serde(rename = "mediaVideoDirectory")]
+    pub(crate) media_video_directory: String,
+    #[serde(rename = "mediaAudioDirectory")]
+    pub(crate) media_audio_directory: String,
     #[serde(rename = "downloadConcurrency")]
     pub(crate) download_concurrency: DownloadConcurrencySettings,
     #[serde(rename = "downloadBehavior")]

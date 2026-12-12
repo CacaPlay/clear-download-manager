@@ -1,3 +1,4 @@
+import { torrentDetailsDialog } from './view/torrent-details.js';
 import { jobsForSection, normalizeJobs, normalizePreferences, resolveTheme, sectionForLayout, selectedJob } from './core/model.js';
 import { APPEARANCE_REVISION, DEFAULT_PROGRESS_ACTIVE_COLOR, DEFAULT_PROGRESS_COMPLETED_COLOR } from './core/constants.js';
 import { renderZenSidebar } from './view/zen-sidebar.js?v=0.95.5-ui-redesign-20260929-r1';
@@ -76,6 +77,7 @@ function renderModal(jobs, context = {}) {
   if (runtimeState.modal === 'video-search') return videoSearchDialog(runtimeState);
   if (runtimeState.modal === 'batch-links') return batchLinksDialog(runtimeState);
   if (runtimeState.modal === 'torrent') return torrentDialog(runtimeState);
+  if (runtimeState.modal === 'torrent-details') return torrentDetailsDialog(job, runtimeState.locale);
   if (runtimeState.modal === 'cancel') return cancelDialog(job);
   if (runtimeState.modal === 'delete') return deleteDialog(runtimeState, job);
   if (runtimeState.modal === 'bulk-delete') return bulkDeleteDialog(runtimeState, jobs);

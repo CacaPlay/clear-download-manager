@@ -626,7 +626,7 @@ pub(crate) fn run_media_worker_inner(
                 String::new(),
                 embed_source,
                 embed_parsed,
-                if super::super::selector_has_explicit_fps(&selector) {
+                if super::super::selector_pins_video(&selector) {
                     selector.clone()
                 } else {
                     "best".into()
@@ -971,7 +971,7 @@ pub(crate) fn run_media_worker_inner(
             }
             if media_host_is(&attempt_parsed, "tiktok.com")
                 && output_mode == "video_mp4"
-                && !super::super::selector_has_explicit_fps(&attempt_selector)
+                && !super::super::selector_pins_video(&attempt_selector)
                 && !tiktok_format_retry_queued
             {
                 if let Some(fallback_selector) =
@@ -997,7 +997,7 @@ pub(crate) fn run_media_worker_inner(
             }
             let failure_class = classify_media_process_error(&last_download_error);
             if matches!(failure_class, MediaFailureClass::Forbidden)
-                && !super::super::selector_has_explicit_fps(&attempt_selector)
+                && !super::super::selector_pins_video(&attempt_selector)
                 && (media_host_is(&attempt_parsed, "youtube.com")
                     || media_host_is(&attempt_parsed, "youtu.be"))
                 && !download_attempts
@@ -1136,6 +1136,11 @@ pub(crate) fn run_media_worker_inner(
             if let Some(fps) = super::super::selector_requested_fps(&selector) {
                 return Err(format!("La fuente no ofreció {fps} FPS para ese formato y resolución. Prueba Original u otro formato."));
             }
+            if let Some(height) = super::super::selector_requested_height(&selector) {
+                return Err(format!(
+                    "La fuente no ofreció {height}p para ese formato. Prueba Mejor disponible u otro formato."
+                ));
+            }
             if output_mode == "video_webm" {
                 return Err(
                     "La fuente no ofreció WebM compatible para esa resolución. Prueba MKV o MP4."
@@ -1200,6 +1205,11 @@ pub(crate) fn run_media_worker_inner(
         MediaValidationRequirements {
             output_mode: &output_mode,
             requested_fps: super::super::selector_requested_fps(&selector),
+            requested_height: if output_mode.starts_with("video_") {
+                super::super::selector_requested_height(&selector)
+            } else {
+                None
+            },
             expected_duration_seconds: resolved_expected_duration,
         },
         &connection,

@@ -511,7 +511,7 @@ export function downloadAreaMarkup(context, visible, selectedId) {
   return `<section class="dm-download-area${virtualization ? '" data-dm-live-replaced="1' : ''}">
     <header><span>Nombre</span><span>Estado</span><span>Progreso</span><span>Tamaño / ETA</span><span>Tipo</span><span></span></header>
     ${list}
-    ${floatingRowMenu(openMenuJob, context.rowMenuJobId, context.rowMenuPosition)}
+    ${floatingRowMenu(openMenuJob, context.rowMenuJobId, context.rowMenuPosition, typeof context.locale === 'function' ? context.locale() : context.locale)}
   </section>`;
 }
 

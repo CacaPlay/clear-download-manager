@@ -81,6 +81,7 @@ pub(super) fn snapshot_from_json(json: Value) -> MediaAnalysisSnapshot {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let (video_choices, source_audio) = super::formats::source_download_choices(&json);
     MediaAnalysisSnapshot {
         kind: kind.into(),
         title: first_string(&json, &["title", "fulltitle"]),
@@ -89,6 +90,8 @@ pub(super) fn snapshot_from_json(json: Value) -> MediaAnalysisSnapshot {
         duration_label: duration_label(json.get("duration").and_then(Value::as_f64)),
         duration_seconds: json.get("duration").and_then(Value::as_f64),
         formats: media_formats(&json),
+        video_choices,
+        source_audio,
         items,
         resolver: "yt-dlp local".into(),
     }

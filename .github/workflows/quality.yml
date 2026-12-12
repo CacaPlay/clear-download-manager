@@ -56,6 +56,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'check:quality failed.' }
           npm run build:web
           if ($LASTEXITCODE -ne 0) { throw 'build:web failed.' }
+          node --test scripts/validation/i18n-regressions.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'language regression tests failed.' }
+          python scripts/validation/media-preparation-browser-smoke.py
+          if ($LASTEXITCODE -ne 0) { throw 'media preparation browser smoke failed.' }
       - name: Prepare pinned SAFE LEAN MSYS2 toolchain
         shell: pwsh
         run: ./scripts/prepare-safe-lean-toolchain.ps1

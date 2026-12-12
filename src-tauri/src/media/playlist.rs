@@ -53,15 +53,26 @@ pub(crate) fn queue_playlist_selection(
         .lock()
         .map_err(|_| "No se pudo bloquear la base local".to_string())?;
     let behavior = crate::downloads::read_download_behavior_settings(&connection);
+    let has_explicit_job_root = destination_root.is_some();
     let downloads_root = match destination_root {
         Some(path) => path,
         None => current_downloads_dir(&state)?,
     };
-    let category_dir = crate::downloads::categorized_download_dir(
-        &downloads_root,
-        crate::downloads::category_folder_for_media_mode(&output_mode),
-        behavior.create_category_folders,
-    );
+    let category_dir = (!has_explicit_job_root)
+        .then(|| {
+            crate::downloads::read_media_directory(
+                &connection,
+                crate::downloads::media_directory_setting(&output_mode),
+            )
+        })
+        .flatten()
+        .unwrap_or_else(|| {
+            crate::downloads::categorized_download_dir(
+                &downloads_root,
+                crate::downloads::category_folder_for_media_mode(&output_mode),
+                behavior.create_category_folders,
+            )
+        });
     let playlist_dir = playlist_destination_dir(&category_dir, title);
     fs::create_dir_all(&playlist_dir).map_err(|error| error.to_string())?;
     let transaction = connection

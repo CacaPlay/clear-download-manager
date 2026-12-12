@@ -21,6 +21,7 @@ $ExpectedDataDir = $SmokeDataDir
 $ExpectedDownloadsDir = $SmokeDownloadsDir
 $TestProfile = $null
 $OwnsTestProfile = $false
+$OwnsTestDownloads = $false
 if ($TestEdition) {
   # Test intentionally ignores the legacy overrides. Use the same known
   # roaming folder as Tauri and refuse to start against an existing profile.
@@ -33,7 +34,15 @@ if ($TestEdition) {
     throw "Refusing to reuse an existing Test profile. Run the build smoke in a disposable Windows account."
   }
   $ExpectedDataDir = $TestProfile
-  $ExpectedDownloadsDir = Join-Path $TestProfile "Downloads"
+  # shell:Downloads resolves the known folder, including redirected profiles.
+  $DownloadsNamespace = (New-Object -ComObject Shell.Application).NameSpace("shell:Downloads")
+  if ($null -eq $DownloadsNamespace -or -not $DownloadsNamespace.Self.Path) {
+    throw "The Windows Downloads folder could not be resolved."
+  }
+  $ExpectedDownloadsDir = Join-Path $DownloadsNamespace.Self.Path "Clear Download Manager Test"
+  if (Test-Path -LiteralPath $ExpectedDownloadsDir) {
+    throw "Refusing to reuse an existing Test downloads folder. Run the build smoke in a disposable Windows account."
+  }
 }
 $ExpectedDatabase = Join-Path $ExpectedDataDir "clear-download-manager.sqlite3"
 $SmokeStdOut = Join-Path $SmokeRoot "stdout.txt"
@@ -51,6 +60,7 @@ try {
     # No -Force: do not take ownership if another process created it first.
     New-Item -ItemType Directory -Path $TestProfile -ErrorAction Stop | Out-Null
     $OwnsTestProfile = $true
+    $OwnsTestDownloads = $true
   }
   # For the stable build these overrides select a disposable queue. For
   # Test they are sentinel paths that must remain unused.
@@ -131,6 +141,11 @@ finally {
   Remove-Item -LiteralPath $SmokeRoot -Recurse -Force -ErrorAction SilentlyContinue
   if ($OwnsTestProfile) {
     Remove-Item -LiteralPath $TestProfile -Recurse -Force
+  }
+  # Only remove our freshly created folder if it is still empty.
+  if ($OwnsTestDownloads -and (Test-Path -LiteralPath $ExpectedDownloadsDir -PathType Container) -and
+      @(Get-ChildItem -LiteralPath $ExpectedDownloadsDir -Force).Count -eq 0) {
+    [System.IO.Directory]::Delete($ExpectedDownloadsDir, $false)
   }
 }
 Write-Host "OK: process tree closed and isolated smoke data removed."

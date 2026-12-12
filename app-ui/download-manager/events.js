@@ -1,3 +1,4 @@
+import { bindTorrentDetails } from './view/torrent-details.js';
 import { reviewBatchLinks } from './batch-links.js';
 import { isPlayableJob, isVisuallySelected, jobsForSection, normalizeJobs, normalizePreferences, playlistJobId, resolveTheme, sectionForLayout } from './core/model.js';
 import { bindDownloadManagerActions, changeDownloadPriority } from './actions.js';
@@ -191,12 +192,14 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   bindDownloadManagerThumbnailFallbacks(root);
   bindVirtualListScroll(root);
   bindModalKeyboard(root);
+  bindTorrentDetails(root, context, runtimeState.locale);
   const jobs = normalizeJobs(context.snapshot || {}, context.pendingJobs || []);
   runtimeState.liveJobs = jobs;
   const rerenderNow = () => rerender(context);
   const openAdvancedDetails = (id) => {
     syncPreferences({ selectedJobId: id, inspectorTab: 'connections', inspectorCollapsed: false });
-    runtimeState.modal = '';
+    const job = (runtimeState.liveJobs || []).find((entry) => Number(entry.id) === id);
+    runtimeState.modal = job?.kind === 'torrent' ? 'torrent-details' : '';
     runtimeState.modalJobId = id;
     runtimeState.mobileInspectorOpen = window.innerWidth <= 820;
     runtimeState.rowMenuJobId = null;

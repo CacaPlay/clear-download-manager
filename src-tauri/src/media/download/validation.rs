@@ -465,9 +465,43 @@ fn frame_rate(value: &str) -> Option<f64> {
     (rate.is_finite() && rate > 0.0).then_some(rate)
 }
 
+fn main_video_stream(streams: &[Value]) -> Option<&Value> {
+    streams.iter().find(|stream| {
+        stream.get("codec_type").and_then(Value::as_str) == Some("video")
+            && stream
+                .get("disposition")
+                .and_then(|disposition| disposition.get("attached_pic"))
+                .and_then(Value::as_u64)
+                != Some(1)
+    })
+}
+
+fn video_height_matches(stream: &Value, requested_height: u32) -> bool {
+    let expected = u64::from(requested_height);
+    if stream.get("height").and_then(Value::as_u64) == Some(expected) {
+        return true;
+    }
+    if stream.get("width").and_then(Value::as_u64) != Some(expected) {
+        return false;
+    }
+    // yt-dlp extractors may report display dimensions for rotated video.
+    // Only accept coded width as display height with an actual quarter turn.
+    let rotation = stream
+        .get("side_data_list")
+        .and_then(Value::as_array)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find_map(|entry| json_number(entry.get("rotation")))
+        })
+        .or_else(|| json_number(stream.get("tags").and_then(|tags| tags.get("rotate"))));
+    rotation.is_some_and(|angle| angle.is_finite() && (angle.rem_euclid(180.0) - 90.0).abs() < 0.5)
+}
+
 pub(crate) struct MediaValidationRequirements<'a> {
     pub(crate) output_mode: &'a str,
     pub(crate) requested_fps: Option<u32>,
+    pub(crate) requested_height: Option<u32>,
     pub(crate) expected_duration_seconds: Option<f64>,
 }
 
@@ -482,6 +516,7 @@ pub(crate) fn validate_downloaded_media(
     let MediaValidationRequirements {
         output_mode,
         requested_fps,
+        requested_height,
         expected_duration_seconds,
     } = requirements;
     ensure_media_job_running(connection, id)?;
@@ -522,7 +557,7 @@ pub(crate) fn validate_downloaded_media(
             "-v",
             "error",
             "-show_entries",
-            "format=duration,format_name,size:stream=codec_type,codec_name,duration,avg_frame_rate",
+            "format=duration,format_name,size:stream=codec_type,codec_name,duration,avg_frame_rate,width,height:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=rotate",
             "-of",
             "json",
         ])
@@ -596,10 +631,16 @@ pub(crate) fn validate_downloaded_media(
     if output_mode.starts_with("video_") && (!has_video || !has_audio) {
         return Err("El archivo final no contiene las pistas de vídeo y audio solicitadas".into());
     }
+    let video_stream = main_video_stream(&streams);
+    if let Some(requested) = requested_height {
+        if !video_stream.is_some_and(|stream| video_height_matches(stream, requested)) {
+            return Err(format!(
+                "El archivo final no se pudo verificar a {requested}p. Prueba Mejor disponible u otra calidad."
+            ));
+        }
+    }
     if let Some(requested) = requested_fps {
-        let rate = streams
-            .iter()
-            .find(|stream| stream.get("codec_type").and_then(Value::as_str) == Some("video"))
+        let rate = video_stream
             .and_then(|stream| stream.get("avg_frame_rate"))
             .and_then(Value::as_str)
             .and_then(frame_rate);
@@ -648,6 +689,27 @@ mod validation_progress_tests {
         assert!((frame_rate("30000/1001").unwrap() - 29.97).abs() < 0.001);
         assert_eq!(frame_rate("0/0"), None);
         assert_eq!(frame_rate("N/A"), None);
+    }
+
+    #[test]
+    fn probe_height_checks_real_video_and_honors_display_rotation() {
+        use serde_json::json;
+        let streams = json!([
+            {"codec_type":"video","width":720,"height":720,"disposition":{"attached_pic":1}},
+            {"codec_type":"video","width":1920,"height":1080,"side_data_list":[{"rotation":90}]}
+        ]);
+        let selected = super::main_video_stream(streams.as_array().unwrap()).unwrap();
+        assert!(super::video_height_matches(selected, 1080));
+        assert!(super::video_height_matches(selected, 1920));
+        assert!(!super::video_height_matches(selected, 720));
+        assert!(!super::video_height_matches(
+            &json!({"width":1920,"height":1080}),
+            1920
+        ));
+        assert!(!super::video_height_matches(
+            &json!({"width":1920,"height":1080,"tags":{"rotate":"180"}}),
+            1920
+        ));
     }
 
     #[test]

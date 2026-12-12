@@ -2,7 +2,7 @@ import { migrateLegacyStorageNamespace } from '../modules/runtime/storage-migrat
 import { loadStoredAppearance, storeAppearanceLocally } from '../modules/appearance/index.js?v=0.95.0-verify-20260911-r4';
 import { bindAppearanceSync } from '../modules/appearance/sync.js?v=0.95.0-verify-appearance';
 import { applyBrandIconVariant, iconVariantForColor } from '../modules/appearance/index.js?v=0.95.0-verify-20260911-r4';
-import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
+import { LOCALE_STORAGE_KEY, loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { localizeDom } from '../modules/i18n/runtime.js';
 import { freshPreviewCapacityMbps } from './quality-policy.js';
 
@@ -72,11 +72,16 @@ function localizePlayerDom() {
   playerLocalizationQueued = true;
   queueMicrotask(() => {
     playerLocalizationQueued = false;
-    localizeDom(document, resolveLocale(loadLocale()));
+    const locale = resolveLocale(loadLocale());
+    document.documentElement.lang = locale;
+    localizeDom(document, locale);
   });
 }
 const playerLocalizationObserver = new MutationObserver(localizePlayerDom);
 playerLocalizationObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['title', 'aria-label', 'placeholder', 'data-tooltip'] });
+window.addEventListener('storage', (event) => {
+  if (event.key === LOCALE_STORAGE_KEY || event.key === null) localizePlayerDom();
+});
 localizePlayerDom();
 const playerLifecycle = [];
 function markPlayerLifecycle(label) {
@@ -1260,11 +1265,15 @@ async function startPreviewPlayback({ userInitiated = false } = {}) {
 
 function applySnapshotHeading({ title = '', subtitle = '', source = 'LOCAL' } = {}) {
   const safeTitle = title || 'Contenido multimedia';
+  document.querySelector('title')?.toggleAttribute('data-i18n-skip', Boolean(title));
   document.title = `${safeTitle} · Clear Download Manager`;
+  titleLabel.toggleAttribute('data-i18n-skip', Boolean(title));
   titleLabel.textContent = safeTitle;
   sourceLabel.textContent = source;
   detailSourceLabel.textContent = source === 'VISTA PREVIA' ? 'VISTA PREVIA ONLINE' : source.startsWith('PLAYLIST') ? source : 'ARCHIVO LOCAL';
-  heading.querySelector('h1').textContent = safeTitle;
+  const headingTitle = heading.querySelector('h1');
+  headingTitle.toggleAttribute('data-i18n-skip', Boolean(title));
+  headingTitle.textContent = safeTitle;
   updateQualityLabel();
   heading.querySelector('p').textContent = subtitle || (source === 'VISTA PREVIA' ? 'Reproducción temporal sin descargar.' : 'Archivo multimedia local.');
   localizeDom(heading, resolveLocale(loadLocale()));

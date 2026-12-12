@@ -1,5 +1,7 @@
 #![allow(clippy::invisible_characters)]
 
+mod swarm;
+
 use super::*;
 use crate::progress::adapter::{
     shadow_begin_aria2, shadow_mark_aria2_cancelled, shadow_mark_aria2_cancelling,
@@ -7,6 +9,9 @@ use crate::progress::adapter::{
     shadow_mark_aria2_paused, shadow_observe_aria2,
 };
 use crate::progress::aria2::{Aria2ProgressInput, Aria2V1Observation};
+pub(crate) use swarm::{
+    save_transfer_limits, transfer_details, TorrentTransferDetails, TorrentTransferLimits,
+};
 
 pub(crate) fn valid_btih_hash(value: &str) -> bool {
     (value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -359,6 +364,8 @@ pub(crate) fn run_torrent_worker_inner(
     let connection = Connection::open(db_path).map_err(|error| error.to_string())?;
     configure_connection(&connection).map_err(|error| error.to_string())?;
     let bandwidth_policy = crate::downloads::read_job_bandwidth_policy(&connection, id);
+    let transfer_limits = swarm::read_transfer_limits(&connection, id)?;
+    let swarm = swarm::ActiveSwarm::begin(id);
     let (source, destination_dir): (String, String) = connection
         .query_row(
             "SELECT source,destination_dir FROM torrent_jobs WHERE job_id=?1",
@@ -398,6 +405,7 @@ pub(crate) fn run_torrent_worker_inner(
         "--min-split-size=1M",
     ]);
     bandwidth_policy.apply_to_aria2(&mut command);
+    transfer_limits.apply(&mut command);
     command
         .arg("--dir")
         .arg(&destination_dir)
@@ -555,6 +563,7 @@ pub(crate) fn run_torrent_worker_inner(
             .ok();
         let update = line.as_deref().and_then(parse_aria2_progress_line);
         if let Some(line) = line {
+            swarm.observe(&line);
             if let Some(input) = Aria2ProgressInput::from_console_line(&line) {
                 let progress_percent = input.total_length.map(|total| {
                     if total == 0 {
@@ -937,6 +946,12 @@ mod worker_smoke_tests {
                 params![job_id, torrent_path.to_string_lossy(), destination.to_string_lossy()],
             )
             .expect("create torrent details");
+        let limits = serde_json::from_value(json!({
+            "maxPeers": 42,
+            "uploadBytesPerSecond": 131072
+        }))
+        .expect("parse synthetic torrent limits");
+        save_transfer_limits(&connection, job_id, limits).expect("persist torrent limits");
         drop(connection);
 
         let active = Arc::new(Mutex::new(HashMap::new()));

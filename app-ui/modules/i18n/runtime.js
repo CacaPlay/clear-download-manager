@@ -251,7 +251,73 @@ const EXTRA_ES_TO_EN = Object.freeze({
   'No se pudo reparar la integración:': 'The integration could not be repaired:', 'No se pudo sincronizar la jerarquía visual de ventanas.': 'Window visual hierarchy could not be synchronized.'
 });
 
-const FULL_ES_TO_EN = Object.freeze({ ...ES_TO_EN, ...EXTRA_ES_TO_EN });
+const FIRST_RUN_AND_MEDIA_COPY = Object.freeze({
+  'Iniciando gestor local de descargas…': 'Starting local download manager…',
+  'Recargar la interfaz': 'Reload interface',
+  'Revisar enlaces': 'Review links',
+  'Formato y calidad': 'Format and quality',
+  'Formato de salida': 'Output format',
+  'Calidad / formato': 'Quality / format',
+  'Fotogramas por segundo': 'Frame rate',
+  'Original · automático': 'Original · automatic',
+  '30 y 60 FPS requieren una pista original compatible; no se convierten.': '30 and 60 FPS require a compatible source stream. Frame rates are not converted.',
+  '30 FPS (incluye 29,97)': '30 FPS (includes 29.97)',
+  '60 FPS (incluye 59,94)': '60 FPS (includes 59.94)',
+  'Automático (título original)': 'Automatic (original title)',
+  'MP4 · vídeo': 'MP4 · video',
+  'WebM · vídeo': 'WebM · video',
+  'MKV · vídeo': 'MKV · video',
+  'Mejor audio disponible': 'Best available audio',
+  'Vídeo · MP4 720p': 'Video · MP4 720p',
+  'Vídeo · MP4 480p': 'Video · MP4 480p',
+  'Vídeo · MP4 1080p': 'Video · MP4 1080p',
+  'Vídeo · mejor disponible': 'Video · best available',
+  'Calidad actual:': 'Current quality:',
+  'Repetir activado': 'Repeat on',
+  'Repetir desactivado': 'Repeat off',
+  'Error desconocido': 'Unknown error',
+  'Limitar a': 'Limit to',
+  'Quitar límite': 'Remove limit',
+  'Límite máximo por descarga': 'Maximum per-download speed',
+  'Se aplicará a descargas nuevas y reanudadas.': 'Applies to new and resumed downloads.',
+  'Categorías de ajustes': 'Settings categories',
+  'Minimizar': 'Minimize',
+  'Maximizar o restaurar': 'Maximize or restore',
+  'Controles adicionales': 'Additional controls',
+  'Volumen': 'Volume',
+  'Controles del reproductor': 'Player controls',
+  'Posición de reproducción': 'Playback position',
+  'Elemento anterior': 'Previous item',
+  'Anterior': 'Previous',
+  'Retroceder 10 segundos': 'Go back 10 seconds',
+  'Adelantar 10 segundos': 'Skip forward 10 seconds',
+  'Siguiente elemento': 'Next item',
+  'Siguiente': 'Next',
+  'Silenciar': 'Mute',
+  'Activar sonido': 'Unmute',
+  'Repetir indefinidamente': 'Repeat indefinitely',
+  'Subtítulos': 'Subtitles',
+  'Mostrar lista de la playlist': 'Show playlist',
+  'Pantalla completa': 'Full screen',
+  'Reproductor · Clear Download Manager': 'Player · Clear Download Manager',
+  'REPRODUCTOR': 'PLAYER',
+  'Contenido de audio': 'Audio content',
+  'Consultando el contenido multimedia.': 'Loading media.',
+  'Esta reproducción es solo una muestra. La descarga final puede tener una calidad mayor.': 'This playback is only a preview. The final download may be higher quality.',
+  'Elige qué reproducir': 'Choose what to play',
+  'REPRODUCCIÓN': 'PLAYBACK',
+  'Más controles': 'More controls',
+  'Las acciones adicionales aparecen aquí en ventanas estrechas.': 'Additional actions appear here in narrow windows.',
+  'Repetir': 'Repeat',
+  'Lista': 'List',
+  'Detalles': 'Details',
+  'Muestreo': 'Sample rate',
+  'Canales': 'Channels',
+  'Contenedor': 'Container',
+  'Conversión': 'Conversion'
+});
+
+const FULL_ES_TO_EN = Object.freeze({ ...ES_TO_EN, ...EXTRA_ES_TO_EN, ...FIRST_RUN_AND_MEDIA_COPY });
 
 const ES_PHRASES = Object.freeze([
   ['Clear Download Manager', 'Clear Download Manager'],
@@ -361,6 +427,8 @@ export function localizeNotificationText(value, locale = 'es') {
 
 export const RUNTIME_TRANSLATION_TERMS = Object.freeze(Object.keys(FULL_ES_TO_EN));
 
+const UNTRANSLATABLE = '[data-i18n-skip], [translate="no"]';
+
 export function localizeDom(root, locale = 'es') {
   if (!root || !['en', 'es'].includes(locale)) return;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -368,11 +436,12 @@ export function localizeDom(root, locale = 'es') {
   while (walker.nextNode()) nodes.push(walker.currentNode);
   for (const node of nodes) {
     const parent = node.parentElement;
-    if (!parent || /^(SCRIPT|STYLE|CODE|PRE|TEXTAREA|INPUT)$/i.test(parent.tagName)) continue;
+    if (!parent || parent.closest(UNTRANSLATABLE) || /^(SCRIPT|STYLE|CODE|PRE|TEXTAREA|INPUT)$/i.test(parent.tagName)) continue;
     const next = translateRuntimeText(node.nodeValue, locale);
     if (next !== node.nodeValue) node.nodeValue = next;
   }
   root.querySelectorAll('title, [title], [aria-label], [placeholder], [data-tooltip]').forEach((element) => {
+    if (element.closest(UNTRANSLATABLE)) return;
     for (const attribute of ['title', 'aria-label', 'placeholder', 'data-tooltip']) {
       if (!element.hasAttribute(attribute)) continue;
       const value = element.getAttribute(attribute);

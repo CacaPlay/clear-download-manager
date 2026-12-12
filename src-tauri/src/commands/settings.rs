@@ -71,9 +71,74 @@ pub(crate) fn get_system_ui_languages() -> Vec<String> {
     }
 }
 
+fn preferred_ui_locale(mode: &str, languages: &[String]) -> &'static str {
+    match mode {
+        "en" => "en",
+        "es" => "es",
+        _ => languages
+            .iter()
+            .find_map(|tag| match tag.trim().split(['-', '_']).next() {
+                Some(value) if value.eq_ignore_ascii_case("en") => Some("en"),
+                Some(value) if value.eq_ignore_ascii_case("es") => Some("es"),
+                _ => None,
+            })
+            .unwrap_or("en"),
+    }
+}
+
+fn resolve_ui_locale(mode: &str) -> &'static str {
+    if mode == "en" || mode == "es" {
+        preferred_ui_locale(mode, &[])
+    } else {
+        preferred_ui_locale(mode, &get_system_ui_languages())
+    }
+}
+
+pub(crate) fn application_ui_locale(app: &AppHandle) -> &'static str {
+    let mode = app
+        .try_state::<LocalState>()
+        .and_then(|state| {
+            state
+                .connection
+                .lock()
+                .ok()
+                .map(|connection| crate::settings::read_experience_settings(&connection).locale)
+        })
+        .unwrap_or_default();
+    resolve_ui_locale(&mode)
+}
+
+fn apply_locale_change(app: &AppHandle, mode: &str) {
+    let locale = resolve_ui_locale(mode);
+    if let Err(error) = crate::app::bootstrap::refresh_tray_locale(app, locale) {
+        eprintln!("Could not update notification-area language: {error}");
+    }
+    crate::subwindows::refresh_preparation_titles(app, locale);
+    let _ = app.emit(
+        "locale-changed",
+        serde_json::json!({
+            "locale": mode,
+            "resolvedLocale": locale
+        }),
+    );
+}
+
 #[cfg(test)]
 mod system_ui_language_tests {
-    use super::parse_windows_ui_language_buffer;
+    use super::{parse_windows_ui_language_buffer, preferred_ui_locale};
+
+    #[test]
+    fn respects_explicit_ui_preference_and_uses_first_supported_language() {
+        let languages = vec![
+            "fr-FR".to_string(),
+            "es-DO".to_string(),
+            "en-US".to_string(),
+        ];
+        assert_eq!(preferred_ui_locale("system", &languages), "es");
+        assert_eq!(preferred_ui_locale("en", &languages), "en");
+        assert_eq!(preferred_ui_locale("es", &[]), "es");
+        assert_eq!(preferred_ui_locale("system", &[]), "en");
+    }
 
     #[test]
     fn parses_the_ordered_windows_language_multistring() {
@@ -93,6 +158,8 @@ const APPLICATION_PREFERENCE_SETTING_KEYS: &[&str] = &[
     "experience_v1",
     "media_session_v1",
     "downloads_dir",
+    crate::downloads::MEDIA_VIDEO_DIRECTORY_KEY,
+    crate::downloads::MEDIA_AUDIO_DIRECTORY_KEY,
     "download_concurrency_v1",
     "download_behavior_v1",
     "download_bandwidth_v1",
@@ -111,6 +178,16 @@ fn delete_application_preference_rows(connection: &mut Connection) -> Result<(),
 }
 
 fn default_download_directory(app: &AppHandle) -> Result<PathBuf, String> {
+    if crate::is_test_edition() {
+        let profile = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?;
+        return Ok(crate::default_test_downloads_directory(
+            &profile,
+            app.path().download_dir().ok().as_deref(),
+        ));
+    }
     let app_data_dir = app
         .path()
         .app_local_data_dir()
@@ -161,6 +238,7 @@ pub(crate) fn reset_application_preferences(
         .dispatcher
         .update_concurrency(DownloadConcurrencySettings::default());
     crate::windows::backdrop::apply_to_all(&app, "mica");
+    apply_locale_change(&app, "system");
     Ok(())
 }
 
@@ -221,14 +299,23 @@ pub(crate) fn get_experience_settings(
 
 #[tauri::command]
 pub(crate) fn save_experience_settings(
+    app: AppHandle,
     settings: ExperienceSettings,
     state: State<'_, LocalState>,
 ) -> Result<ExperienceSettings, String> {
-    let connection = state
-        .connection
-        .lock()
-        .map_err(|_| "No se pudo bloquear la base local".to_string())?;
-    crate::settings::persist_experience_settings(&connection, &settings)
+    let (previous_locale, saved) = {
+        let connection = state
+            .connection
+            .lock()
+            .map_err(|_| "No se pudo bloquear la base local".to_string())?;
+        let previous_locale = crate::settings::read_experience_settings(&connection).locale;
+        let saved = crate::settings::persist_experience_settings(&connection, &settings)?;
+        (previous_locale, saved)
+    };
+    if saved.locale != previous_locale {
+        apply_locale_change(&app, &saved.locale);
+    }
+    Ok(saved)
 }
 
 #[tauri::command]

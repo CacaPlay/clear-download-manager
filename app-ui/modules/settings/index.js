@@ -218,7 +218,10 @@ function multimediaPage() {
   const session = appState.mediaSessionSettings?.useBraveCookies ? 'Cookies de Brave activadas' : 'Sin cookies del navegador';
   const ytdlp = appState.mediaRuntimeStatus?.yt_dlp;
   const ffmpeg = appState.mediaRuntimeStatus?.ffmpeg;
-  return `<div class="settings-page settings-page-multimedia">${pageIntro('Multimedia', 'Motores y preferencias')}<section class="settings-section">${sectionHeading('Disponibilidad')}${statusRow('Sesión', session)} ${statusRow('yt-dlp', ytdlp ? 'Disponible' : 'No detectado', ytdlp ? 'ok' : 'warn')} ${statusRow('FFmpeg', ffmpeg ? 'Disponible' : 'No detectado', ffmpeg ? 'ok' : 'warn')} ${statusRow('Calidad preferida', escapeHtml(appState.selectedVideoQuality || 'Mejor disponible'))}</section><section class="settings-section settings-section-compact">${sectionHeading('Compatibilidad')}<div class="settings-callout">Las políticas multimedia y el reproductor se conservan sin cambios.</div></section></div>`;
+  const preference = appState.selectedVideoQuality;
+  const height = String(preference || '').match(/^(\d+)p?$/)?.[1];
+  const visibleQuality = height ? `${height}p` : 'Mejor disponible';
+  return `<div class="settings-page settings-page-multimedia">${pageIntro('Multimedia', 'Motores y preferencias')}<section class="settings-section">${sectionHeading('Disponibilidad')}${statusRow('Sesión', session)} ${statusRow('yt-dlp', ytdlp ? 'Disponible' : 'No detectado', ytdlp ? 'ok' : 'warn')} ${statusRow('FFmpeg', ffmpeg ? 'Disponible' : 'No detectado', ffmpeg ? 'ok' : 'warn')} ${statusRow('Calidad preferida', escapeHtml(visibleQuality))}</section><section class="settings-section settings-section-compact">${sectionHeading('Compatibilidad')}<div class="settings-callout">Las políticas multimedia y el reproductor se conservan sin cambios.</div></section></div>`;
 }
 
 function progressColorRow(id, label, value) {

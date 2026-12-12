@@ -115,6 +115,12 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS torrent_transfer_limits (
+            job_id INTEGER PRIMARY KEY,
+            max_peers INTEGER CHECK(max_peers BETWEEN 1 AND 256),
+            upload_bytes_per_second INTEGER CHECK(upload_bytes_per_second BETWEEN 1024 AND 1073741824 AND upload_bytes_per_second % 1024 = 0),
+            FOREIGN KEY(job_id) REFERENCES torrent_jobs(job_id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS recent_files (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,

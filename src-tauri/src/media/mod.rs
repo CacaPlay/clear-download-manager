@@ -609,13 +609,26 @@ fn selector_has_explicit_fps(selector: &str) -> bool {
     selector_requested_fps(selector).is_some()
 }
 
+fn selector_requested_height(selector: &str) -> Option<u32> {
+    let (_, filter) = selector.split_once("[height=")?;
+    let (height, _) = filter.split_once(']')?;
+    height
+        .parse::<u32>()
+        .ok()
+        .filter(|height| (1..=16_384).contains(height))
+}
+
+fn selector_pins_video(selector: &str) -> bool {
+    selector_has_explicit_fps(selector) || selector_requested_height(selector).is_some()
+}
+
 fn media_format_selector(
     parsed_source: &Url,
     selector: &str,
     output_mode: &str,
     extractor_args: &str,
 ) -> String {
-    if selector_has_explicit_fps(selector)
+    if selector_pins_video(selector)
         || is_youtube_web_safari_hls_attempt(parsed_source, extractor_args)
     {
         selector.to_string()
@@ -1370,6 +1383,27 @@ mod online_embed_tests {
             ),
             YOUTUBE_WEB_SAFARI_HLS_SELECTOR
         );
+    }
+
+    #[test]
+    fn exact_height_keeps_selection_through_provider_rewrites() {
+        let youtube = Url::parse("https://youtube.com/watch?v=abc123").unwrap();
+        let tiktok = Url::parse("https://www.tiktok.com/@creator/video/123456789").unwrap();
+        let selected = "bv[ext=mp4][height=576]+ba[ext=m4a]/b[ext=mp4][height=576]";
+        assert_eq!(selector_requested_height(selected), Some(576));
+        assert!(selector_pins_video(selected));
+        assert_eq!(
+            media_format_selector(&youtube, selected, "video_mp4", ""),
+            selected
+        );
+        assert_eq!(
+            media_format_selector(&tiktok, selected, "video_mp4", ""),
+            selected
+        );
+        assert_eq!(selector_requested_height("best[height<=720]"), None);
+        assert!(!selector_pins_video("best[height<=720]"));
+        assert_eq!(selector_requested_height("best[height=720?]"), None);
+        assert_eq!(selector_requested_height("best[height=0]"), None);
     }
 
     #[test]

@@ -389,35 +389,52 @@ pub(crate) fn desktop_settings(
     state: State<'_, LocalState>,
 ) -> Result<DesktopSettingsSnapshot, String> {
     let downloads_dir = current_downloads_dir(&state)?;
-    let (download_concurrency, download_behavior) = {
-        let connection = state
-            .connection
-            .lock()
-            .map_err(|_| "No se pudo bloquear la base local".to_string())?;
-        (
-            read_download_concurrency_settings(&connection),
-            read_download_behavior_settings(&connection),
-        )
+    let connection = state
+        .connection
+        .lock()
+        .map_err(|_| "No se pudo bloquear la base local".to_string())?;
+    let download_behavior = read_download_behavior_settings(&connection);
+    let media_path = |mode: &str| {
+        super::read_media_directory(&connection, super::media_directory_setting(mode))
+            .unwrap_or_else(|| {
+                categorized_download_dir(
+                    &downloads_dir,
+                    category_folder_for_media_mode(mode),
+                    download_behavior.create_category_folders,
+                )
+            })
+            .to_string_lossy()
+            .into_owned()
     };
     Ok(DesktopSettingsSnapshot {
         downloads_dir: downloads_dir.to_string_lossy().to_string(),
-        download_concurrency,
+        download_concurrency: read_download_concurrency_settings(&connection),
         download_behavior,
+        media_video_directory: media_path("video_mp4"),
+        media_audio_directory: media_path("audio_best"),
     })
 }
 pub(crate) async fn choose_download_directory(
     app: AppHandle,
     state: State<'_, LocalState>,
+    scope: Option<&str>,
 ) -> Result<Option<String>, String> {
+    let key = match scope {
+        None => "downloads_dir",
+        Some("video") => super::MEDIA_VIDEO_DIRECTORY_KEY,
+        Some("audio") => super::MEDIA_AUDIO_DIRECTORY_KEY,
+        Some(_) => return Err("Invalid download folder scope".into()),
+    };
     let _picker_guard = DOWNLOAD_DIRECTORY_PICKER_LOCK
         .get_or_init(|| Mutex::new(()))
         .try_lock()
         .map_err(|_| "Ya hay un selector de destino abierto".to_string())?;
-    let selected = app
-        .dialog()
-        .file()
-        .set_title("Elegir carpeta de descargas de Clear Download Manager")
-        .blocking_pick_folder();
+    let title = if crate::commands::settings::application_ui_locale(&app) == "es" {
+        "Elegir carpeta de descargas de Clear Download Manager"
+    } else {
+        "Choose a Clear Download Manager download folder"
+    };
+    let selected = app.dialog().file().set_title(title).blocking_pick_folder();
 
     let Some(selected) = selected else {
         return Ok(None);
@@ -438,13 +455,13 @@ pub(crate) async fn choose_download_directory(
             .map_err(|_| "No se pudo bloquear la base local".to_string())?;
         connection
             .execute(
-                "INSERT INTO settings(key,value,updated_at) VALUES('downloads_dir',?1,CURRENT_TIMESTAMP)
+                "INSERT INTO settings(key,value,updated_at) VALUES(?1,?2,CURRENT_TIMESTAMP)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
-                params![selected.to_string_lossy().to_string()],
+                params![key, selected.to_string_lossy().to_string()],
             )
             .map_err(|error| error.to_string())?;
     }
-    {
+    if scope.is_none() {
         let mut downloads_dir = state
             .downloads_dir
             .lock()

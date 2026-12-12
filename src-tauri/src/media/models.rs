@@ -46,6 +46,25 @@ pub(crate) struct MediaItemSnapshot {
 }
 
 #[derive(Serialize)]
+pub(crate) struct SourceVideoChoice {
+    pub(crate) output_mode: &'static str,
+    pub(crate) height: u32,
+    pub(crate) frame_rate: Option<u32>,
+    pub(crate) fps: Option<f64>,
+    pub(crate) filesize: Option<u64>,
+    pub(crate) filesize_estimated: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SourceAudioChoice {
+    pub(crate) audio_codec: String,
+    pub(crate) bitrate_kbps: Option<f64>,
+    pub(crate) filesize: Option<u64>,
+    pub(crate) filesize_estimated: bool,
+    pub(crate) lossless: bool,
+}
+
+#[derive(Serialize)]
 pub(crate) struct MediaAnalysisSnapshot {
     pub(crate) kind: String,
     pub(crate) title: String,
@@ -54,6 +73,8 @@ pub(crate) struct MediaAnalysisSnapshot {
     pub(crate) duration_label: String,
     pub(crate) duration_seconds: Option<f64>,
     pub(crate) formats: Vec<MediaFormatSnapshot>,
+    pub(crate) video_choices: Vec<SourceVideoChoice>,
+    pub(crate) source_audio: Option<SourceAudioChoice>,
     pub(crate) items: Vec<MediaItemSnapshot>,
     pub(crate) resolver: String,
 }

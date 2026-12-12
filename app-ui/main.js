@@ -6,7 +6,7 @@ import { clearFloatingLayer } from './download-manager/floating.js';
 import {
   configureAppearance, appearancePresets, defaultAppearance, APPEARANCE_REVISION, THUMBNAIL_CACHE_VERSION,
   visualDiagnosticsSnapshot, bindVisualDiagnostics, thumbnailSrc, clamp,
-  displayedScalePercent, normalizeAppearance, loadStoredAppearance, storeAppearanceLocally,
+  displayedScalePercent, normalizeAppearance, loadStoredAppearance, storeAppearanceLocally, resolveAppearanceTheme,
   automaticScalePercent, scheduleAppearanceLivePreview, applyAppearance, markAppearancePersistence,
   applyBrandIconVariant, iconVariantForColor
 } from './modules/appearance/index.js?v=0.95.5-ui-redesign-20260930-r2';
@@ -71,6 +71,15 @@ const APP_VERSION = '1.0.2';
 const APP_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const storeManagedDistribution = document.querySelector('meta[name="cdm-distribution"]')?.content === 'microsoft-store';
 const initialLocale = loadLocale();
+function applyDocumentLocale(locale = loadLocale()) {
+  const resolved = resolveLocale(locale);
+  document.documentElement.lang = resolved;
+  const status = document.querySelector('[data-boot-status]');
+  if (status) status.textContent = resolved === 'en'
+    ? 'Starting local download manager…' : 'Iniciando gestor local de descargas…';
+  return resolved;
+}
+applyDocumentLocale(initialLocale);
 let deferredDownloadManagerRefresh = false;
 let deferredDownloadManagerRefreshTimer = 0;
 let snapshotRefreshTimer = 0;
@@ -458,7 +467,7 @@ const appState = {
   releaseMetadata: null,
   remoteNewsMessages: [],
   updaterMessage: '',
-  experienceSettings: previewMode ? structuredClone(DEFAULT_EXPERIENCE_SETTINGS) : structuredClone(DEFAULT_EXPERIENCE_SETTINGS),
+  experienceSettings: { ...structuredClone(DEFAULT_EXPERIENCE_SETTINGS), locale: initialLocale },
   bandwidthSettings: { mode: 'unlimited' },
   bandwidthEditorMode: null,
   bandwidthCustomValue: 1,
@@ -484,6 +493,7 @@ const appState = {
     { from: '1,500.00 USD', to: '89,520.00 DOP', ago: 'Ayer 09:18' }
   ] : []
 };
+document.documentElement.dataset.theme = resolveAppearanceTheme(appState.appearance);
 
 // Main-only visual baseline. Appearance remains the owner of the persisted
 // preference and Auto Scale algorithm; this factor is applied only while the
@@ -565,7 +575,7 @@ configureSettings({
     const normalized = saveLocale(locale);
     appState.experienceSettings = normalizeExperienceSettings({ ...(appState.experienceSettings || {}), locale: normalized });
     void persistExperienceSettings({ locale: normalized });
-    document.documentElement.lang = resolveLocale(normalized);
+    applyDocumentLocale(normalized);
     render();
   },
   APP_VERSION,
@@ -817,7 +827,7 @@ configureComposition({
   runProgressAcceptanceAutopilot,
   clearFloatingLayer,
   localizeDom,
-  locale: currentLocale
+  locale: () => resolveLocale(currentLocale())
 });
 
 function formatBytes(bytes) {
@@ -860,6 +870,7 @@ function renderFatalError(error) {
   const message = String(error?.message || error || 'Error desconocido');
   appState.lastRenderError = message;
   root.innerHTML = `<section class="fatal-screen"><div><h1>Clear Download Manager encontró un error de interfaz</h1><p>${escapeHtml(message)}</p><button id="recover-interface">Recargar la interfaz</button></div></section>`;
+  localizeDom(root, resolveLocale(currentLocale()));
   document.querySelector('#recover-interface')?.addEventListener('click', () => window.location.reload());
 }
 
@@ -929,7 +940,9 @@ function hydrateExperienceSettings(raw = {}) {
   });
   const needsMigration = !hasPersistedUpdatePreference || !localStorage.getItem(LEGACY_EXPERIENCE_MIGRATION_KEY);
   appState.experienceSettings = normalized;
-  document.documentElement.lang = resolveLocale(normalized.locale || initialLocale);
+  const locale = saveLocale(source.locale || initialLocale);
+  appState.experienceSettings.locale = locale;
+  applyDocumentLocale(locale);
   appState.autoUpdateEnabled = normalized.automaticUpdateChecks;
   if (needsMigration && !previewMode) {
     try { localStorage.setItem(LEGACY_EXPERIENCE_MIGRATION_KEY, '1'); } catch {}
@@ -1910,7 +1923,7 @@ function bindEvents() {
     if (key === 'locale') {
       const normalized = saveLocale(value);
       await persistExperienceSettings({ locale: normalized });
-      document.documentElement.lang = resolveLocale(normalized);
+      applyDocumentLocale(normalized);
       showToast('Idioma guardado', 'success');
       render();
       return;
@@ -2303,9 +2316,18 @@ const startupPromise = settingsMigrationPromise.then(async (reset) => {
     return;
   }
   if (!previewMode) {
-    const nativeSystemLanguages = await invoke('get_system_ui_languages').catch(() => []);
-    setSystemLocale(nativeSystemLanguages);
-    document.documentElement.lang = resolveLocale(currentLocale());
+    let timeout;
+    const nativeLanguageQuery = invoke('get_system_ui_languages').then((languages) => {
+      if (!Array.isArray(languages) || !languages.length) return;
+      const previous = document.documentElement.lang;
+      setSystemLocale(languages);
+      const resolved = applyDocumentLocale(currentLocale());
+      if (resolved !== previous && !document.querySelector('[data-boot-status]')) render();
+    }).catch(() => {});
+    await Promise.race([
+      nativeLanguageQuery,
+      new Promise((resolve) => { timeout = window.setTimeout(resolve, 1000); })
+    ]).finally(() => window.clearTimeout(timeout));
   }
   await start();
 });

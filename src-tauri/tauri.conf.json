@@ -68,8 +68,8 @@
         "uninstallerHeaderImage": "windows/nsis-header.bmp",
         "sidebarImage": "windows/nsis-sidebar.bmp",
         "languages": [
-          "Spanish",
-          "English"
+          "English",
+          "Spanish"
         ],
         "displayLanguageSelector": true,
         "startMenuFolder": "Clear Download Manager",

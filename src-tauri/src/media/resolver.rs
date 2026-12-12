@@ -746,7 +746,7 @@ fn download_artifact_compatible(
     selector: &str,
     output_mode: &str,
 ) -> bool {
-    if super::selector_has_explicit_fps(selector)
+    if super::selector_pins_video(selector)
         || artifact.provider != media_provider_key(parsed)
         || artifact.request_url != parsed.as_str()
         || artifact.session_fingerprint != expected_session
