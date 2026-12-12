@@ -11,18 +11,32 @@ threading.Thread(target=server.serve_forever,daemon=True).start()
 base=f'http://127.0.0.1:{server.server_port}'
 with sync_playwright() as p:
  browser=p.chromium.launch(executable_path=os.environ.get('CDM_PW_BINARY'),args=[] if os.name == 'nt' else ['--no-sandbox','--disable-gpu','--single-process'])
- ctx=browser.new_context(viewport={'width':1123,'height':720},locale='es-DO',color_scheme='dark')
- ctx.route('**/*',lambda route: route.continue_() if route.request.url.startswith(base) else route.abort())
+ ctx=browser.new_context(viewport={'width':1050,'height':700},locale='es-DO',color_scheme='dark')
+ def fixture_route(route):
+  if '/fixture-art.svg' in route.request.url and route.request.url.startswith(base):
+   svg = """<svg xmlns='http://www.w3.org/2000/svg' width='640' height='360' viewBox='0 0 640 360'><rect width='640' height='360' fill='#102749'/><path d='M0 265L110 144 220 240 360 96 495 208 640 125V360H0Z' fill='#168ba4'/><circle cx='520' cy='85' r='39' fill='#f8ce86'/><path d='M0 292Q192 215 346 290T640 245V360H0Z' fill='#125069'/></svg>"""
+   return route.fulfill(content_type='image/svg+xml',body=svg)
+  return route.continue_() if route.request.url.startswith(base) else route.abort()
+ ctx.route('**/*',fixture_route)
+ capture_dir=os.environ.get('CDM_PREP_SCREENSHOT_DIR')
  page=ctx.new_page()
  page.set_default_timeout(15000)
  page.on('pageerror', lambda error: print('PAGE ERROR',error))
  page.add_init_script("""(() => {
  localStorage.setItem('clear-download-manager/locale-v1','en');
+ if (location.search.includes('kind=playlist')) {
+  const key='cdm.media-download-preferences.v1';
+  localStorage.setItem(key,JSON.stringify({...JSON.parse(localStorage.getItem(key)||'{}'),playlistFormat:'MP3 320 kbps',playlistAudio:'MP3 320 kbps'}));
+ }
  window.calls=[]; window.__TAURI__={event:{listen:async()=>()=>{}},core:{invoke:async(cmd,args)=>{
- window.calls.push([cmd,args]); if(cmd==='inspect_download_url') return {kind:'media'};
+ window.calls.push([cmd,args]);
+ if(cmd==='analyze_media_url_with_session_for_window' && args.url.endsWith('/large')) return {
+  kind:'playlist',title:'Weekend Sessions',creator:'CDM test collection',thumbnail:'/fixture-art.svg',playlist_truncated:true,playlist_total_count:1350,
+  items:Array.from({length:1000},(_,i)=>({source_id:i<2?'repeat':String(i),source_url:'https://example.org/track-'+i,title:'Track '+(i+1),creator:'Demo artist',thumbnail:'/fixture-art.svg',duration_label:'3:20',duration_seconds:200,mp3_320_estimated_output_bytes:8000000}))
+ }; if(cmd==='get_appearance_settings' && location.search.includes('light=1')) return {theme:'light'}; if(cmd==='inspect_download_url') return {kind:'media'};
  if(cmd==='desktop_settings') return {downloads_dir:'C:/Downloads/Test',mediaVideoDirectory:'C:/Downloads/Test/Videos',mediaAudioDirectory:'C:/Downloads/Test/Audio'};
- if(cmd==='analyze_media_url_with_session_for_window') return location.search.includes('kind=playlist') ? {kind:'playlist',title:'Playlist fixture',items:[{source_id:'1',source_url:'https://example.org/one',title:'Primero'},{source_id:'2',source_url:'https://example.org/two',title:'Segundo'}]} : {
- kind:'video',title:'Contenido multimedia',duration_seconds:5,formats:[{id:'bestvideo*+bestaudio/best',label:'Mejor disponible',audio_only:false},{id:'bestaudio/best',label:'Mejor audio',audio_only:true}],
+ if(cmd==='analyze_media_url_with_session_for_window') return location.search.includes('kind=playlist') ? {kind:'playlist',title:'Playlist fixture',items:[{source_id:'1',source_url:'https://example.org/one',title:'Primero',mp3_320_estimated_output_bytes:9600000},{source_id:'2',source_url:'https://example.org/two',title:'Segundo',mp3_320_estimated_output_bytes:9600000}]} : {
+ kind:'video',title:'Contenido multimedia',creator:'Demo studio',duration_seconds:5,duration_label:'0:05',thumbnail:'/fixture-art.svg',formats:[{id:'bestvideo*+bestaudio/best',label:'Mejor disponible',audio_only:false},{id:'bestaudio/best',label:'Mejor audio',audio_only:true}],
  source_audio:{audio_codec:'opus',bitrate_kbps:130,filesize:800000},
  video_choices:[{output_mode:'video_mp4',height:1080,frame_rate:30},{output_mode:'video_mp4',height:1080,frame_rate:60},{output_mode:'video_mkv',height:720,frame_rate:60,filesize:10000000}]
  }; return {};
@@ -30,12 +44,21 @@ with sync_playwright() as p:
  """)
  page.goto(base+'/app-ui/subwindow.html?preview=1&source=https%3A%2F%2Fexample.org%2Ffixture')
  page.get_by_role('radio',name='MP4').wait_for()
+ thumbnail=page.locator('.media-thumb').bounding_box()
+ assert thumbnail['width'] >= 232 and abs(thumbnail['width']/thumbnail['height']-16/9)<.03, thumbnail
+ assert page.get_by_role('button',name='Play preview').locator('xpath=parent::*').evaluate("node=>node.classList.contains('media-hero')")
+ assert page.locator('.content').evaluate("e=>e.scrollHeight<=e.clientHeight+1")
  assert page.locator('[data-role=quality] option').all_text_contents()==['Best available','1080p']
  assert page.get_by_role('heading',name='Contenido multimedia').count()==1
  assert page.get_by_role('radio',name='60',exact=True).count()==1
  page.locator('[data-role=quality]').select_option('1080')
  page.get_by_role('radio',name='60',exact=True).check()
  assert page.evaluate("document.activeElement.value")=='60'
+ if capture_dir:
+  page.locator('.media-thumb img.loaded').wait_for(state='attached')
+  page.evaluate('document.activeElement?.blur()')
+  page.mouse.move(1,1)
+  page.screenshot(path=os.path.join(capture_dir,'CDM Multimedia - tema oscuro.png'),animations='disabled')
  filename=page.locator('[data-role=filename]')
  filename.focus()
  assert filename.evaluate("e=>getComputedStyle(e).outlineStyle")=='none'
@@ -58,11 +81,47 @@ with sync_playwright() as p:
  assert args['outputMode']=='video_mkv' and args['formatSelector'].count('[height=720]')==2,args
  page.goto(base+'/app-ui/subwindow.html?preview=1&kind=playlist&source=https%3A%2F%2Fexample.org%2Fplaylist')
  page.get_by_role('button',name='Download (2)').wait_for()
+ page.locator('[data-role=playlist-format]').select_option('MP3 320 kbps')
+ assert 'Estimated output size' in page.locator('.status').inner_text()
+ assert page.evaluate("window.calls.filter(([cmd])=>cmd==='analyze_media_url_with_session_for_window').length")==1
+ assert page.locator('.track-grid').evaluate("e=>getComputedStyle(e).gridTemplateColumns.split(' ').length") == 1
+ assert page.locator('.content').evaluate("e=>e.scrollHeight<=e.clientHeight+1")
+ search=page.get_by_role('searchbox',name='Search in playlist')
+ search.fill('segundo')
+ assert page.locator('[data-track-id]').count()==1 and 'Segundo' in page.locator('[data-track-id]').inner_text()
+ assert page.get_by_role('button',name='Download (2)').is_enabled()
+ search.fill('')
+ assert page.locator('[data-track-id]').count()==2
  page.locator('[data-action=select-all]').click()
  assert page.get_by_role('button',name='Download (0)').is_disabled()
  assert 'Origen multimedia' not in page.locator('.track-grid').inner_text()
  page.get_by_role('radio',name='Video',exact=True).check()
  assert not any('MP3' in option for option in page.locator('[data-role=playlist-format] option').all_text_contents())
+ page.emulate_media(color_scheme='light')
+ page.goto(base+'/app-ui/subwindow.html?preview=1&kind=playlist&light=1&source=https%3A%2F%2Fexample.org%2Flarge')
+ page.get_by_role('button',name='Download (1000)').wait_for()
+ page.get_by_role('radio',name='Audio',exact=True).check()
+ assert 'First 1000 of 1350' in page.locator('.playlist-meta').inner_text()
+ assert page.locator('.track-card').count() < 20
+ assert page.locator('.content').evaluate("e=>e.scrollHeight<=e.clientHeight+1")
+ page.locator('[data-role=playlist-format]').select_option('MP3 320 kbps')
+ assert 'Estimated output size' in page.locator('.status').inner_text()
+ page.locator('[data-role=playlist-folder]').fill('Test folder')
+ if capture_dir:
+  page.locator('.playlist-cover img.loaded').wait_for(state='attached')
+  page.evaluate('document.activeElement?.blur()')
+  page.mouse.move(1,1)
+  page.screenshot(path=os.path.join(capture_dir,'CDM Playlist - tema claro.png'),animations='disabled')
+ scroll=page.locator('[data-role=track-scroll]')
+ scroll.evaluate('node=>{node.scrollTop=node.scrollHeight}')
+ page.locator('[data-track-index="999"]').wait_for()
+ assert page.locator('.track-card').count() < 20
+ page.locator('[data-track-index="999"]').click(position={'x':200,'y':35})
+ assert page.get_by_role('button',name='Download (999)').is_enabled()
+ page.get_by_role('button',name='Download (999)').click()
+ args=page.evaluate("window.calls.find(([c])=>c==='queue_playlist_selection')[1]")
+ assert args['folderName']=='Test folder' and args['playlistTitle']=='Weekend Sessions' and len(args['items'])==999,args
+ assert args['items'][0]['sourceUrl'] != args['items'][1]['sourceUrl']
  print('PASS: en over es-DO, tested keyboard focus geometry, real options, audio and playlist modes, exact IPC selector')
  browser.close()
 server.shutdown()

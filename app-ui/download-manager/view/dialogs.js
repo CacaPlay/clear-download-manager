@@ -1,3 +1,4 @@
+import { canReviewTorrentSource, currentTorrentPreview, torrentFileCopy, torrentFileListMarkup } from './torrent-files.js';
 import { MAX_BATCH_TEXT } from '../batch-links.js';
 import { escapeHtml } from '../core/model.js';
 import { dmFileAsset, dmIcon, dmPlaylistLogo } from './icons.js';
@@ -55,12 +56,20 @@ export function batchLinksDialog(state) {
 
 export function torrentDialog(state) {
   const source = escapeHtml(state.torrentSource || '');
+  const t = torrentFileCopy(state.locale);
+  const busy = Boolean(state.torrentBusy || state.torrentFilesBusy);
+  const disabled = busy ? ' disabled' : '';
+  const activePreview = currentTorrentPreview(state.torrentSource, state.torrentFilesPreview);
+  const sourcePending = activePreview && !state.torrentSelectedFiles.size;
   const body = `<section class="dm-torrent-dialog">
-      <div class="dm-torrent-intro"><span>${dmIcon('magnet', 24)}</span><p>Pega un enlace magnet o selecciona un archivo .torrent para añadirlo.</p></div>
-      <label class="dm-torrent-source"><span>ENLACE MAGNET O ARCHIVO .TORRENT</span><div>${dmIcon('link')}<input id="dm-torrent-source" value="${source}" placeholder="Pega un enlace magnet aquí o elige un archivo .torrent…" autocomplete="off" spellcheck="false"><button type="button" class="dm-torrent-icon-action" data-dm-choose-torrent title="Elegir archivo torrent" aria-label="Elegir archivo torrent">${dmIcon('folder')}</button><button type="button" class="dm-torrent-icon-action" data-dm-paste-torrent title="Pegar enlace magnet" aria-label="Pegar enlace magnet">${dmIcon('clipboard')}</button></div></label>
+      <div class="dm-torrent-intro"><span>${dmIcon('magnet', 24)}</span><p>${t.intro}</p></div>
+      <div class="dm-torrent-source"><label for="dm-torrent-source">${t.input}</label><div>${dmIcon('link')}<input id="dm-torrent-source" value="${source}" placeholder="${t.placeholder}" autocomplete="off" spellcheck="false"${disabled}><button type="button" class="dm-torrent-icon-action" data-dm-choose-torrent title="${t.choose}" aria-label="${t.choose}"${disabled}>${dmIcon('folder')}</button><button type="button" class="dm-torrent-icon-action" data-dm-paste-torrent title="${t.paste}" aria-label="${t.paste}"${disabled}>${dmIcon('clipboard')}</button></div></div>
+      <div class="dm-torrent-file-toolbar"><button type="button" data-dm-review-torrent-files ${!canReviewTorrentSource(state.torrentSource) || busy ? 'disabled' : ''}>${state.torrentFilesBusy ? t.reviewing : t.review}</button><small>${t.manualNote}</small></div>
+      <p data-dm-torrent-files-error role="alert"${state.torrentFilesError ? '' : ' hidden'}>${escapeHtml(state.torrentFilesError || '')}</p>
+      ${torrentFileListMarkup(state)}
     </section>`;
-  const footer = `<button data-dm-modal-close>Cancelar</button><button class="dm-primary-button" data-dm-queue-torrent ${state.torrentBusy ? 'disabled' : ''}>${state.torrentBusy ? 'Añadiendo…' : 'Añadir a la cola'}</button>`;
-  return dialogShell('torrent', 'Nueva descarga torrent', body, footer);
+  const footer = `<button type="button" data-dm-modal-close>${t.cancel}</button><button type="button" class="dm-primary-button" data-dm-queue-torrent ${busy || sourcePending || state.torrentSelectionStale ? 'disabled' : ''}>${state.torrentBusy ? t.pending : t.add}</button>`;
+  return dialogShell('torrent', t.title, body, footer);
 }
 
 export function cancelDialog(job) {

@@ -9,7 +9,7 @@ use super::{
     read_playlist_runtime_item, read_playlist_runtime_items, resume_media_worker_when_idle,
     run_media_worker, sanitize_media_error_for_display, saved_media_session_for_db,
     shadow_pause_playlist, shadow_resume_playlist, shadow_retry_playlist,
-    terminate_external_processes, validate_media_url,
+    terminate_external_processes, validate_media_url, MAX_PLAYLIST_ITEMS,
 };
 use crate::{
     legacy_removed_provider_error, LocalState, PlaylistAlternativeInput, PlaylistQueueReceipt,
@@ -20,6 +20,7 @@ pub(crate) fn queue_playlist_selection(
     playlist_title: String,
     items: Vec<PlaylistSelectionInput>,
     format: String,
+    folder_name: Option<String>,
     app: AppHandle,
     state: State<'_, LocalState>,
 ) -> Result<PlaylistQueueReceipt, String> {
@@ -31,8 +32,10 @@ pub(crate) fn queue_playlist_selection(
     if title.is_empty() {
         return Err("La playlist necesita un título".into());
     }
-    if items.is_empty() || items.len() > 500 {
-        return Err("Selecciona entre 1 y 500 elementos".into());
+    if items.is_empty() || items.len() > MAX_PLAYLIST_ITEMS {
+        return Err(format!(
+            "Selecciona entre 1 y {MAX_PLAYLIST_ITEMS} elementos"
+        ));
     }
     for item in &items {
         let candidate_url = if item.selected_source_url.trim().is_empty() {
@@ -48,6 +51,65 @@ pub(crate) fn queue_playlist_selection(
     }
     let (selector, output_mode) = mode_from_label(&format);
     let playlist_session = saved_media_session_for_db(&state.db_path);
+    // Validate before taking the SQLite lock. A lossless source check can
+    // invoke yt-dlp; never hold the shared app connection during that work.
+    let prepared = items
+        .iter()
+        .enumerate()
+        .map(|(position, item)| {
+            let source_url = normalize_tiktok_source_value(&validate_media_url(
+                if item.selected_source_url.trim().is_empty() {
+                    &item.source_url
+                } else {
+                    &item.selected_source_url
+                },
+            )?);
+            let item_title: String = if item.title.trim().is_empty() {
+                format!("Elemento {}", position + 1)
+            } else {
+                item.title.trim().chars().take(200).collect()
+            };
+            let item_selector = if matches!(
+                output_mode.as_str(),
+                "audio_flac" | "audio_flac_hires" | "audio_flac_max"
+            ) {
+                let snapshot = analyze_media_url_with_session_options(
+                    source_url.clone(),
+                    app.clone(),
+                    playlist_session.clone(),
+                    None,
+                )?;
+                let candidate = snapshot
+                    .formats
+                    .iter()
+                    .find(|candidate| match output_mode.as_str() {
+                        "audio_flac" => {
+                            candidate.lossless
+                                && candidate.sample_rate_hz.is_some_and(|rate| rate >= 44_100)
+                        }
+                        "audio_flac_hires" => {
+                            candidate.lossless
+                                && candidate.sample_rate_hz.is_some_and(|rate| rate > 48_000)
+                        }
+                        "audio_flac_max" => {
+                            candidate.lossless
+                                && candidate.sample_rate_hz.is_some_and(|rate| rate >= 176_400)
+                        }
+                        _ => false,
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{}: la fuente no ofrece audio lossless real para esa calidad",
+                            item_title
+                        )
+                    })?;
+                candidate.id.clone()
+            } else {
+                selector.clone()
+            };
+            Ok((source_url, item_title, item_selector))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let mut connection = state
         .connection
         .lock()
@@ -73,7 +135,14 @@ pub(crate) fn queue_playlist_selection(
                 behavior.create_category_folders,
             )
         });
-    let playlist_dir = playlist_destination_dir(&category_dir, title);
+    let playlist_dir = playlist_destination_dir(
+        &category_dir,
+        folder_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(title),
+    );
     fs::create_dir_all(&playlist_dir).map_err(|error| error.to_string())?;
     let transaction = connection
         .transaction()
@@ -83,79 +152,66 @@ pub(crate) fn queue_playlist_selection(
         params![title, format.trim()],
     ).map_err(|error| error.to_string())?;
     let batch_id = transaction.last_insert_rowid();
-    for (position, item) in items.iter().enumerate() {
-        let source_url = normalize_tiktok_source_value(&validate_media_url(
-            if item.selected_source_url.trim().is_empty() {
-                &item.source_url
-            } else {
-                &item.selected_source_url
-            },
-        )?);
-        let item_title: String = if item.title.trim().is_empty() {
-            format!("Elemento {}", position + 1)
-        } else {
-            item.title.trim().chars().take(200).collect()
-        };
-        let item_selector = if matches!(
-            output_mode.as_str(),
-            "audio_flac" | "audio_flac_hires" | "audio_flac_max"
-        ) {
-            let snapshot = analyze_media_url_with_session_options(
-                source_url.clone(),
-                app.clone(),
-                playlist_session.clone(),
-                None,
-            )?;
-            let candidate = snapshot
-                .formats
-                .iter()
-                .find(|candidate| match output_mode.as_str() {
-                    "audio_flac" => {
-                        candidate.lossless
-                            && candidate.sample_rate_hz.is_some_and(|rate| rate >= 44_100)
-                    }
-                    "audio_flac_hires" => {
-                        candidate.lossless
-                            && candidate.sample_rate_hz.is_some_and(|rate| rate > 48_000)
-                    }
-                    "audio_flac_max" => {
-                        candidate.lossless
-                            && candidate.sample_rate_hz.is_some_and(|rate| rate >= 176_400)
-                    }
-                    _ => false,
-                })
-                .ok_or_else(|| {
-                    format!(
-                        "{}: la fuente no ofrece audio lossless real para esa calidad",
-                        item_title
-                    )
-                })?;
-            candidate.id.clone()
-        } else {
-            selector.clone()
-        };
-        let selected_source_url = source_url.clone();
-        transaction.execute(
+    let destination = playlist_dir.to_string_lossy();
+    {
+        let mut insert_job = transaction.prepare_cached(
             "INSERT INTO jobs(title,detail,progress,status,updated_at) VALUES(?1,'Esperando turno en la playlist',0,'queued',CURRENT_TIMESTAMP)",
-            params![item_title],
         ).map_err(|error| error.to_string())?;
-        let job_id = transaction.last_insert_rowid();
-        let requested_filename = if behavior.use_original_file_names {
-            String::new()
-        } else {
-            format!("descarga-{job_id}")
-        };
-        transaction.execute(
+        let mut insert_item = transaction.prepare_cached(
             "INSERT INTO playlist_items(batch_id,source_id,source_url,metadata_url,selected_source_url,title,creator,thumbnail,duration_label,position,status,progress,job_id,resolution_state,provider_id)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'queued',0,?11,'download_queued',?12)",
-             params![batch_id, item.source_id.trim(), source_url, item.metadata_url.trim(), selected_source_url, item_title, item.creator.trim(), item.thumbnail.trim(), item.duration_label.trim(), position as i64, job_id, item.provider_id.trim()],
         ).map_err(|error| error.to_string())?;
-        let playlist_item_id = transaction.last_insert_rowid();
-        transaction.execute(
+        let mut insert_media = transaction.prepare_cached(
             "INSERT INTO media_jobs(job_id,source_url,download_url,metadata_url,provider_id,resolution_state,format_selector,output_mode,destination_dir,requested_filename,expected_duration_seconds,playlist_batch_id,playlist_item_id,artist,thumbnail)
              VALUES(?1,?2,?2,?3,?4,'download_queued',?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-            params![job_id, source_url, item.metadata_url.trim(), item.provider_id.trim(), item_selector, output_mode, playlist_dir.to_string_lossy().to_string(), requested_filename, item.expected_duration_seconds, batch_id, playlist_item_id, item.creator.trim(), item.thumbnail.trim()],
         ).map_err(|error| error.to_string())?;
+        for (position, (item, (source_url, item_title, item_selector))) in
+            items.iter().zip(prepared).enumerate()
+        {
+            insert_job
+                .execute(params![item_title])
+                .map_err(|error| error.to_string())?;
+            let job_id = transaction.last_insert_rowid();
+            let requested_filename = if behavior.use_original_file_names {
+                String::new()
+            } else {
+                format!("descarga-{job_id}")
+            };
+            insert_item
+                .execute(params![
+                    batch_id,
+                    item.source_id.trim(),
+                    source_url,
+                    item.metadata_url.trim(),
+                    source_url,
+                    item_title,
+                    item.creator.trim(),
+                    item.thumbnail.trim(),
+                    item.duration_label.trim(),
+                    position as i64,
+                    job_id,
+                    item.provider_id.trim()
+                ])
+                .map_err(|error| error.to_string())?;
+            let playlist_item_id = transaction.last_insert_rowid();
+            insert_media
+                .execute(params![
+                    job_id,
+                    source_url,
+                    item.metadata_url.trim(),
+                    item.provider_id.trim(),
+                    item_selector,
+                    output_mode,
+                    destination,
+                    requested_filename,
+                    item.expected_duration_seconds,
+                    batch_id,
+                    playlist_item_id,
+                    item.creator.trim(),
+                    item.thumbnail.trim()
+                ])
+                .map_err(|error| error.to_string())?;
+        }
     }
     transaction.commit().map_err(|error| error.to_string())?;
     drop(connection);

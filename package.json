@@ -59,7 +59,7 @@
     "source:yt-dlp:fetch": "python scripts/fetch-yt-dlp-corresponding-source-inputs.py",
     "test:release-artifacts": "node --test scripts/validation/release-artifacts.test.mjs scripts/validation/component-independent-release.test.mjs scripts/validation/precompile-release-extension.test.mjs",
     "test:app-update-progress": "node --test scripts/validation/app-update-progress.test.mjs",
-    "test:media-download-regressions": "node --test scripts/validation/media-download-regressions.test.mjs scripts/validation/media-output-options.test.mjs scripts/validation/torrent-details.test.mjs",
+    "test:media-download-regressions": "node --test scripts/validation/media-download-regressions.test.mjs scripts/validation/media-output-options.test.mjs scripts/validation/torrent-details.test.mjs scripts/validation/torrent-file-selection.test.mjs",
     "test:yt-dlp-source-fetch": "python -m unittest scripts.validation.test_yt_dlp_source_fetch -v",
     "verify:binaries": "node scripts/verify-binaries.mjs",
     "tauri": "tauri",

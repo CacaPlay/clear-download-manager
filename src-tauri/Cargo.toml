@@ -58,7 +58,6 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 
-[dev-dependencies]
 tempfile = "=3.27.0"
 
 [profile.release]

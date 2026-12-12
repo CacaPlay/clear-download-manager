@@ -317,7 +317,65 @@ const FIRST_RUN_AND_MEDIA_COPY = Object.freeze({
   'Conversión': 'Conversion'
 });
 
-const FULL_ES_TO_EN = Object.freeze({ ...ES_TO_EN, ...EXTRA_ES_TO_EN, ...FIRST_RUN_AND_MEDIA_COPY });
+const PLAYER_AND_LIVE_SETTINGS_COPY = Object.freeze({
+  'Error de instalación': 'Installation error',
+  'Información de audio': 'Audio information',
+  'Reproductor online': 'Online player',
+  'Preparando reproducción.': 'Preparing playback.',
+  'Preparando reproductor…': 'Preparing player…',
+  'Reproducir o pausar': 'Play or pause',
+  'Ajustes y detalles': 'Settings and details',
+  'Cerrar controles': 'Close controls',
+  'Cerrar aviso': 'Dismiss notice',
+  'Cerrar lista': 'Close playlist',
+  'Cerrar calidad': 'Close quality settings',
+  'Cerrar detalles': 'Close details',
+  'Lista de la playlist': 'Playlist items',
+  'Calidad de reproducción': 'Playback quality',
+  'Calidad disponible': 'Available quality',
+  'Selecciona un flujo expuesto por la fuente original.': 'Select a stream offered by the original source.',
+  'Mostrar archivo': 'Show file',
+  'Mostrar archivo en carpeta': 'Show file in folder',
+  'Calidad actual': 'Current quality',
+  'Velocidad de reproducción': 'Playback speed',
+  'Esperando información del contenido.': 'Waiting for media information.',
+  'Archivo multimedia local.': 'Local media file.',
+  'No hay una descarga seleccionada': 'No download selected',
+  'Abre el reproductor desde una miniatura multimedia.': 'Open the player from a media thumbnail.',
+  'Consultando descarga…': 'Checking download…',
+  'Comprobando el archivo local final.': 'Checking the final local file.',
+  'Todavía no se puede reproducir': 'Not ready to play yet',
+  'El archivo final aún no está disponible.': 'The final file is not available yet.',
+  'No se pudo abrir el reproductor': 'Could not open the player',
+  'Listo para reproducir': 'Ready to play',
+  'Archivo local no disponible': 'Local file unavailable',
+  'Descarga todavía en curso': 'Download still in progress',
+  'Descarga en pausa': 'Download paused',
+  'La descarga terminó con error': 'Download ended with an error',
+  'La descarga fue cancelada': 'Download was cancelled',
+  'Preparando descarga multimedia': 'Preparing media download',
+  'Se reproducirá el archivo local final validado por Clear Download Manager.': 'Clear Download Manager will play the verified final local file.',
+  'El registro está completado, pero el archivo final ya no existe dentro de su carpeta de descarga.': 'The download is marked complete, but the final file is no longer in its download folder.',
+  'La playlist no contiene elementos.': 'The playlist is empty.',
+  'Elemento de la playlist': 'Playlist item',
+  'Reproduciendo': 'Playing',
+  'Estéreo': 'Stereo',
+  'Playlist no válida': 'Invalid playlist',
+  'No se pudo identificar la playlist seleccionada.': 'Could not identify the selected playlist.',
+  'Cargando todos los elementos y comprobando cuáles tienen archivo local reproducible.': 'Loading all items and checking which have a playable local file.',
+  'Playlist vacía': 'Empty playlist',
+  'No hay elementos guardados en esta playlist.': 'No items are saved in this playlist.',
+  'Playlist todavía no reproducible': 'Playlist not ready to play yet',
+  'Puedes ver todos sus elementos en la lista, pero ninguno tiene todavía un archivo local final reproducible.': 'All items are listed, but none has a playable final local file yet.',
+  'No se pudo abrir la playlist': 'Could not open the playlist',
+  'Selecciona un video o canción de la lista. Después podrás avanzar o retroceder entre los elementos disponibles desde los controles.': 'Select a video or song from the list. Then use the controls to skip between available items.',
+  'El flujo seguro de baja calidad tampoco respondió. La descarga normal sigue disponible.': 'The safe low-quality stream did not respond either. The normal download is still available.',
+  'El flujo seguro compatible tampoco pudo reproducirse. La descarga normal sigue disponible.': 'The safe compatible stream could not play either. The normal download is still available.'
+});
+
+const FULL_ES_TO_EN = Object.freeze({
+  ...ES_TO_EN, ...EXTRA_ES_TO_EN, ...FIRST_RUN_AND_MEDIA_COPY, ...PLAYER_AND_LIVE_SETTINGS_COPY
+});
 
 const ES_PHRASES = Object.freeze([
   ['Clear Download Manager', 'Clear Download Manager'],
@@ -342,8 +400,25 @@ const EN_TO_ES = Object.freeze({
   Playlist: 'Playlist'
 });
 
+function translatePlayerDetails(value, locale) {
+  if (locale === 'en') {
+    const counts = value.match(/^(\d+) elementos? · (\d+) reproducibles?$/);
+    if (counts) return `${counts[1]} item${counts[1] === '1' ? '' : 's'} · ${counts[2]} playable`;
+    return value
+      .replace(/^Calidad actual: /, 'Current quality: ')
+      .replace(/^(\d+) canales$/, '$1 channels');
+  }
+  const counts = value.match(/^(\d+) items? · (\d+) playable$/);
+  if (counts) return `${counts[1]} elemento${counts[1] === '1' ? '' : 's'} · ${counts[2]} reproducible${counts[2] === '1' ? '' : 's'}`;
+  return value
+    .replace(/^Current quality: /, 'Calidad actual: ')
+    .replace(/^(\d+) channels$/, '$1 canales');
+}
+
 export function translateRuntimeText(value, locale = 'es') {
   let text = String(value ?? '');
+  const details = translatePlayerDetails(text.trim(), locale);
+  if (details !== text.trim()) return text.replace(text.trim(), details);
   if (locale === 'en') {
     const remaining = text.trim().match(/^Faltan (.+)$/);
     if (remaining) return text.replace(text.trim(), `Remaining ${remaining[1]}`);

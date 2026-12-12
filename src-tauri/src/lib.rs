@@ -1088,6 +1088,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
             .ok()
             .filter(|value| matches!(value.as_str(), "MP3 320 kbps" | "Mejor video"))
             .unwrap_or_else(|| "MP3 320 kbps".into()),
+        None,
         app,
         state,
     );
@@ -1670,6 +1671,7 @@ fn run_app() {
             commands::downloads::queue_http_download,
             commands::torrents::choose_torrent_file,
             commands::torrents::queue_torrent_download,
+            commands::torrents::preview_torrent_files,
             commands::torrents::torrent_transfer_details,
             commands::torrents::set_torrent_transfer_limits,
             commands::downloads::set_job_status,

@@ -1,6 +1,9 @@
 #![allow(clippy::invisible_characters)]
 
+mod files;
 mod swarm;
+
+pub(crate) use files::{inspect_torrent_files, RequestedTorrentFiles, TorrentFilesPreview};
 
 use super::*;
 use crate::progress::adapter::{
@@ -365,6 +368,7 @@ pub(crate) fn run_torrent_worker_inner(
     configure_connection(&connection).map_err(|error| error.to_string())?;
     let bandwidth_policy = crate::downloads::read_job_bandwidth_policy(&connection, id);
     let transfer_limits = swarm::read_transfer_limits(&connection, id)?;
+    let selected_files = files::StoredTorrentSelection::load(&connection, id)?;
     let swarm = swarm::ActiveSwarm::begin(id);
     let (source, destination_dir): (String, String) = connection
         .query_row(
@@ -406,12 +410,16 @@ pub(crate) fn run_torrent_worker_inner(
     ]);
     bandwidth_policy.apply_to_aria2(&mut command);
     transfer_limits.apply(&mut command);
-    command
-        .arg("--dir")
-        .arg(&destination_dir)
-        .arg(&source)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.arg("--dir").arg(&destination_dir);
+    let _source_snapshot = if let Some(selection) = &selected_files {
+        // Keep the exact reviewed manifest available to aria2 until exit.
+        let app_data_dir = db_path.parent().ok_or("torrent_storage_unavailable")?;
+        Some(selection.apply(&mut command, app_data_dir)?)
+    } else {
+        command.arg(&source);
+        None
+    };
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command
         .spawn()
         .map_err(|error| format!("No se pudo iniciar aria2c: {error}"))?;
@@ -527,7 +535,10 @@ pub(crate) fn run_torrent_worker_inner(
                     .collect::<String>();
                 return Err(message);
             }
-            let bytes = directory_size(&destination_dir);
+            let bytes = selected_files
+                .as_ref()
+                .map(files::StoredTorrentSelection::bytes)
+                .unwrap_or_else(|| directory_size(&destination_dir));
             shadow_mark_aria2_finalizing(id);
             connection
                 .execute(
@@ -583,11 +594,25 @@ pub(crate) fn run_torrent_worker_inner(
                 shadow_observe_aria2(id, input, v1);
             }
         }
+        let measured_bytes = if update.is_some() {
+            0 // authoritative progress is in the sample
+        } else if selected_files.is_some() {
+            connection
+                .query_row(
+                    "SELECT downloaded_bytes FROM torrent_jobs WHERE job_id=?1",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(|error| error.to_string())?
+                .max(0) as u64
+        } else {
+            directory_size(&destination_dir)
+        };
         update_torrent_progress(
             &connection,
             id,
             update,
-            directory_size(&destination_dir),
+            measured_bytes,
             &mut speed_sampler,
             &mut progress_gate,
         )?;
@@ -675,11 +700,20 @@ pub(crate) fn resume_torrent_worker_when_idle(
         );
     });
 }
-pub(crate) fn choose_torrent_file(app: AppHandle) -> Result<Option<String>, String> {
+pub(crate) fn choose_torrent_file(
+    app: AppHandle,
+    locale: Option<&str>,
+) -> Result<Option<String>, String> {
+    let title = if locale.is_some_and(|value| value.to_ascii_lowercase().starts_with("en")) {
+        "Choose a BitTorrent file"
+    } else {
+        "Elegir archivo BitTorrent"
+    };
     let selected = app
         .dialog()
         .file()
-        .set_title("Elegir archivo BitTorrent")
+        .set_title(title)
+        .add_filter("BitTorrent", &["torrent"])
         .blocking_pick_file();
     let Some(selected) = selected else {
         return Ok(None);
@@ -696,6 +730,7 @@ pub(crate) fn choose_torrent_file(app: AppHandle) -> Result<Option<String>, Stri
 }
 pub(crate) fn queue_torrent_download(
     source: String,
+    selection: Option<RequestedTorrentFiles>,
     destination_root: Option<PathBuf>,
     state: State<'_, LocalState>,
 ) -> Result<DownloadQueueReceipt, String> {
@@ -703,6 +738,9 @@ pub(crate) fn queue_torrent_download(
         .aria2_path()
         .ok_or_else(crate::components::torrent_engine_required_error)?;
     let (source, source_kind, label) = normalize_torrent_source(&source)?;
+    let selected_files = selection
+        .map(|request| files::StoredTorrentSelection::prepare(&source, &source_kind, request))
+        .transpose()?;
     let downloads_root = match destination_root {
         Some(path) => path,
         None => current_downloads_dir(&state)?,
@@ -727,15 +765,19 @@ pub(crate) fn queue_torrent_download(
     let job_id = transaction.last_insert_rowid();
     transaction
         .execute(
-            "INSERT INTO torrent_jobs(job_id,source,source_kind,destination_dir) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO torrent_jobs(job_id,source,source_kind,destination_dir,total_bytes) VALUES(?1,?2,?3,?4,?5)",
             params![
                 job_id,
                 source,
                 source_kind,
-                destination.to_string_lossy().to_string()
+                destination.to_string_lossy().to_string(),
+                selected_files.as_ref().map(|selection| selection.bytes() as i64),
             ],
         )
         .map_err(|error| error.to_string())?;
+    if let Some(selection) = &selected_files {
+        selection.persist(&transaction, job_id)?;
+    }
     transaction.commit().map_err(|error| error.to_string())?;
     drop(connection);
 

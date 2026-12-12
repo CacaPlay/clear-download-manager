@@ -1,6 +1,8 @@
 import { bandwidthProfileTarget, bandwidthStorage } from './bandwidth-profile.js';
 import { DEFAULT_ICON_COLOR, DEFAULT_ICON_COLOR_MODE } from '../appearance/tokens.js';
 import { iconVariantForColor } from '../appearance/index.js';
+import { resolveLocale } from '../i18n/index.js';
+import { translateRuntimeText } from '../i18n/runtime.js';
 
 let settingsContext = {};
 let appState = {};
@@ -19,6 +21,18 @@ const automaticScalePercent = (...args) => contextValue('automaticScalePercent',
 const downloadDirectoryLabel = (...args) => contextValue('downloadDirectoryLabel', () => '')(...args);
 const locale = () => contextValue('locale', () => 'system')();
 const tr = (key, ...args) => contextValue('translate', (name) => name)(key, ...args);
+const runtimeCopy = (value) => translateRuntimeText(value, resolveLocale(locale()));
+const componentPhaseLabels = Object.freeze({
+  preparing: 'Preparando descarga',
+  download: 'Descargando',
+  verify: 'Verificando integridad',
+  install: 'Preparando instalación',
+  activate: 'Activando componente',
+  done: 'Instalado',
+  error: 'No se pudo completar',
+  cancelled: 'Descarga cancelada'
+});
+
 
 function formatComponentBytes(value) {
   if (!Number.isSafeInteger(value) || value < 0) return '';
@@ -45,26 +59,16 @@ export function patchComponentDownloadProgress(root, componentId, operation = {}
   if (!progress || !metrics || !status || !phaseLabel) return false;
 
   const phase = String(operation.phase || '');
-  const phaseLabels = {
-    preparing: 'Preparando descarga',
-    download: 'Descargando',
-    verify: 'Verificando integridad',
-    install: 'Preparando instalación',
-    activate: 'Activando componente',
-    done: 'Instalado',
-    error: 'No se pudo completar',
-    cancelled: 'Descarga cancelada'
-  };
   const active = ['preparing', 'download', 'verify', 'install', 'activate'].includes(phase);
   const installed = phase === 'done' || ['installed', 'corrupted'].includes(row.dataset?.componentState);
-  phaseLabel.textContent = phaseLabels[phase] || 'Status unavailable';
+  phaseLabel.textContent = runtimeCopy(componentPhaseLabels[phase] || 'Estado no disponible');
   status.dataset.statusTone = phase === 'done' || (!active && installed) ? 'ok'
     : phase === 'error' ? 'error'
       : phase === 'cancelled' ? 'warn' : 'info';
   progress.hidden = !active;
   metrics.hidden = phase !== 'download';
   if (error) {
-    error.textContent = String(operation.error || 'Error de instalación');
+    error.textContent = runtimeCopy(operation.error || 'Error de instalación');
     error.hidden = phase !== 'error';
   }
   if (cancelButton) cancelButton.hidden = phase !== 'download';
@@ -274,16 +278,6 @@ function componentManagerSection() {
     installing: tr('Instalando'),
     error: tr('Falló la instalación')
   };
-  const phaseLabels = {
-    preparing: 'Preparando descarga',
-    download: 'Descargando',
-    verify: 'Verificando integridad',
-    install: 'Preparando instalación',
-    activate: 'Activando componente',
-    done: 'Instalado',
-    error: 'No se pudo completar',
-    cancelled: 'Descarga cancelada'
-  };
   const rows = ['media-tools', 'torrent-engine'].map((id) => {
     const component = components.find((item) => item.id === id) || { id, state: 'missing' };
     const operation = appState.componentOperations?.[id];
@@ -306,7 +300,7 @@ function componentManagerSection() {
     const total = formatComponentBytes(operation?.totalBytes);
     const speed = Number.isFinite(operation?.bytesPerSecond) && operation.bytesPerSecond > 0
       ? ` · ${formatComponentBytes(Math.round(operation.bytesPerSecond))}/s` : '';
-    const phaseText = phaseLabels[phase] || stateLabels[state] || 'Status unavailable';
+    const phaseText = runtimeCopy(componentPhaseLabels[phase] || stateLabels[state] || 'Estado no disponible');
     const metrics = `<small class="settings-component-metrics" data-component-metrics="${id}"${phase === 'download' ? '' : ' hidden'}>${downloaded || '—'}${total ? ` / ${total}` : ''}${ratio === null ? '' : ` · ${ratio}%`}${speed}</small>`;
     const progressMarkup = `<progress class="settings-component-progress" data-component-progress="${id}" max="100"${ratio === null ? '' : ` value="${ratio}"`}${activeOperation ? '' : ' hidden'} aria-label="Progreso de ${labels[id]}"></progress>${metrics}<small class="settings-component-error" data-component-error="${id}"${phase === 'error' ? '' : ' hidden'}>${escapeHtml(operation?.error || 'Error de instalación')}</small>`;
     const cancelAction = `<button type="button" class="settings-component-action" data-component-action="cancel" data-component-id="${id}"${phase === 'download' ? '' : ' hidden'}>${tr('Cancelar')}</button>`;

@@ -33,6 +33,8 @@ const sourceFromQuery = String(query.get('source') || '').trim();
 const abortController = new AbortController();
 const thumbnailCache = new Map();
 const analysisCache = new Map();
+const PLAYLIST_LIMIT = 1000;
+const AUTOMATIC_SIZE_LIMIT = 8;
 const subwindowLifecycle = [];
 function markSubwindowLifecycle(label) {
   const entry = { label, time: performance.now(), window: windowLabel };
@@ -207,17 +209,20 @@ const state = {
   formatError: '',
   items: [],
   sizeGeneration: 0,
-  sizeActive: 0,
   sizeQueue: [],
   submitted: false,
   analysisRequestId: 0,
   activeAnalysisRequestId: 0,
   componentProgress: null,
   closeRequested: false,
-  visibleStart: 0,
-  visibleEnd: 24,
-  visibleColumns: 2,
-  rowHeight: 111.875,
+  playlistFilter: '',
+  playlistFolder: '',
+  sizeRefine: false,
+  sizeWorkers: 0,
+  playlistRows: [],
+  visibleStart: -1,
+  visibleEnd: -1,
+  rowHeight: 76,
   listController: null
 };
 
@@ -431,22 +436,32 @@ function selectedItems() { return state.items.filter((item) => item.selected); }
 
 function playlistSummary() {
   const selected = selectedItems();
-  if (!selected.length) return '';
   const known = selected.filter((item) => Number(item.filesize) > 0);
-  const pending = selected.filter((item) => ['pending', 'analyzing'].includes(item.sizeStatus)).length;
-  const unknown = Math.max(0, selected.length - known.length - pending);
   if (!known.length) return '';
-  const total = known.reduce((sum, item) => sum + Number(item.filesize || 0), 0);
-  const partial = Boolean(pending || unknown || known.some((item) => item.filesizeEstimated));
-  return `${tr('Tamaño aprox. del origen', 'Approx. source size')}: ${formatBytes(total, partial).replace(/^~/, '')}${pending || unknown ? tr(' · parcial', ' · partial') : ''}`;
+  const total = known.reduce((sum, item) => sum + item.filesize, 0);
+  const label = known.every((item) => item.sizeBasis === 'output')
+    ? tr('Tamaño estimado de salida', 'Estimated output size')
+    : tr('Tamaño aprox. del origen', 'Approx. source size');
+  const coverage = known.length !== selected.length ? ' · ' + known.length + '/' + selected.length : '';
+  return label + ': ' + formatBytes(total, true) + coverage;
+}
+
+function primePlaylistSize(item, analysis = item) {
+  const bytes = Number(analysis?.mp3_320_estimated_output_bytes);
+  const known = state.playlistFormat === 'MP3 320 kbps' && Number.isSafeInteger(bytes) && bytes > 0;
+  item.filesize = known ? bytes : null;
+  item.sizeBasis = known ? 'output' : '';
+  item.sizeStatus = known ? 'known' : item.sourceUrl ? 'pending' : 'unknown';
+  return known;
 }
 
 function mapPlaylistItem(item, index) {
   const sourceUrl = String(item.selected_source_url || item.selectedSourceUrl || item.source_url || item.sourceUrl || '').trim();
   const sourceId = String(item.source_id || item.sourceId || `item-${index + 1}`);
-  return {
+  const mapped = {
     ...item,
-    id: sourceId,
+    id: `${index}:${sourceId}`,
+    position: index,
     sourceId,
     sourceUrl,
     selectedSourceUrl: String(item.selected_source_url || item.selectedSourceUrl || '').trim() || sourceUrl,
@@ -460,33 +475,26 @@ function mapPlaylistItem(item, index) {
     resolutionState: String(item.resolution_state || item.resolutionState || ''),
     matchScore: Number(item.match_similarity || item.matchScore || 0),
     selected: item.selected !== false,
-    filesize: Number(item.filesize || 0) || null,
-    filesizeEstimated: Boolean(item.filesize_estimated || item.filesizeEstimated),
-    sizeStatus: Number(item.filesize || 0) > 0 ? 'known' : sourceUrl ? 'pending' : 'unknown'
   };
+  primePlaylistSize(mapped);
+  return mapped;
 }
 
-function rowProgressLabel(item) {
-  if (!item.sourceUrl) return 'Origen pendiente';
-  if (item.sizeStatus === 'analyzing' || item.sizeStatus === 'pending') return 'Analizando…';
-  if (item.resolutionState && !['ready', 'download_queued', 'completed'].includes(item.resolutionState)) return 'Revisar coincidencia';
-  return item.selected ? 'Preparado' : 'No seleccionado';
-}
-
-function playlistRow(item, index) {
-  const sourceThumbnail = safeThumbnail(item.thumbnail, item.id);
+function playlistRow(item) {
+  const sourceThumbnail = safeThumbnail(item.thumbnail);
   const thumbnail = sourceThumbnail || './assets/brand/clear-download-manager-celeste.webp';
   const thumbnailClass = sourceThumbnail ? '' : ' is-placeholder';
   const unresolved = !item.sourceUrl || (item.resolutionState && !['ready', 'download_queued', 'completed'].includes(item.resolutionState));
-  return `<article class="track-card ${item.selected ? 'selected is-selected' : ''} ${unresolved ? 'is-unresolved' : ''}" data-track-id="${escapeHtml(item.id)}" data-track-index="${index}" tabindex="0" aria-selected="${item.selected ? 'true' : 'false'}">
+  return `<article class="track-card ${item.selected ? 'selected is-selected' : ''} ${unresolved ? 'is-unresolved' : ''}" data-track-id="${escapeHtml(item.id)}" data-track-index="${item.position}" tabindex="0" aria-selected="${item.selected ? 'true' : 'false'}">
     <label class="check ${item.selected ? 'on' : ''} track-check" aria-label="${item.selected ? tr('Excluir', 'Exclude') : tr('Incluir', 'Include')} ${escapeHtml(item.title)}"><input type="checkbox" data-role="item-check" ${item.selected ? 'checked' : ''}><span aria-hidden="true">${item.selected ? icon('check', 14) : ''}</span></label>
+    <span class="track-number" aria-hidden="true">${item.position + 1}</span>
     <span class="track-thumb"><img class="${thumbnailClass.trim()}" src="${escapeHtml(thumbnail)}" data-role="track-thumbnail" data-track-thumb-key="${escapeHtml(item.id)}" data-thumbnail-placeholder="${sourceThumbnail ? '0' : '1'}" alt="" loading="lazy" decoding="async"><button type="button" class="preview-play" data-action="preview-track" data-role="track-preview" aria-label="${tr('Reproducir', 'Play')} ${escapeHtml(item.title)}" title="${tr('Vista previa', 'Preview')}">${icon('play')}</button><b class="duration">${escapeHtml(item.durationLabel)}</b></span>
     <span class="track-copy"><strong data-i18n-skip>${escapeHtml(item.title)}</strong><span data-i18n-skip>${escapeHtml(item.creator)}</span></span>
   </article>`;
 }
 
 function playlistListMarkup() {
-  return `<div class="track-scroll" data-role="track-scroll" tabindex="0" aria-label="${tr('Elementos de la playlist', 'Playlist items')}"><div class="track-grid" data-role="track-content"></div></div>`;
+  return `<div class="track-scroll" data-role="track-scroll" tabindex="0" aria-label="${tr('Elementos de la playlist', 'Playlist items')}"><div class="track-grid" data-role="track-content"></div><p class="no-playlist-matches" data-role="no-playlist-matches" hidden>${tr('No hay coincidencias.', 'No matching items.')}</p></div>`;
 }
 
 function selectField(role, label, options, { description = '', disabled = false } = {}) {
@@ -548,6 +556,10 @@ function normalizeMediaAvailability() {
 function estimateMediaDownload() {
   if (!state.analysis || state.kind === 'playlist' || state.direct) return '';
   let source;
+  if (state.outputMode === 'audio_mp3') {
+    const output = formatBytes(state.analysis.mp3_320_estimated_output_bytes, true);
+    if (output) return tr('Tamaño estimado de salida', 'Estimated output size') + ': ' + output;
+  }
   if (outputModeIsAudio()) source = state.analysis.source_audio;
   else {
     const height = Number(state.videoQuality);
@@ -557,7 +569,8 @@ function estimateMediaDownload() {
     // Auto may pick either stream, so do not show one arbitrary size.
     if (matching.length === 1) source = matching[0];
   }
-  return formatBytes(source?.filesize, true);
+  const bytes = formatBytes(source?.filesize, true);
+  return bytes ? tr('Tamaño aprox. del origen', 'Approx. source size') + ': ' + bytes : '';
 }
 
 function audioSourceDescription() {
@@ -588,18 +601,19 @@ function mediaMarkup() {
   const thumbnail = sourceThumbnail || './assets/brand/clear-download-manager-celeste.webp';
   return `<div class="multimedia-grid">
     <article class="panel media-hero">
-      <div class="media-thumb"><img class="${sourceThumbnail ? '' : 'is-placeholder'}" src="${escapeHtml(thumbnail)}" data-role="thumbnail" data-thumbnail-placeholder="${sourceThumbnail ? '0' : '1'}" alt="" loading="eager" decoding="async"><button type="button" class="preview-play" data-action="preview" aria-label="${tr('Reproducir vista previa', 'Play preview')}">${icon('play')}</button></div>
-      <div class="media-copy"><h2 class="media-title" data-i18n-skip>${escapeHtml(analysis.title || tr('Contenido multimedia', 'Media content'))}</h2><p class="media-meta" data-i18n-skip>${escapeHtml(analysis.creator || tr('Origen multimedia', 'Media source'))} · ${escapeHtml(analysis.duration_label || '—')}</p></div>
+      <div class="media-thumb"><img class="${sourceThumbnail ? '' : 'is-placeholder'}" src="${escapeHtml(thumbnail)}" data-role="thumbnail" data-thumbnail-placeholder="${sourceThumbnail ? '0' : '1'}" alt="" loading="eager" decoding="async">${analysis.duration_label ? `<b class="duration">${escapeHtml(analysis.duration_label)}</b>` : ''}</div>
+      <div class="media-copy"><h2 class="media-title" data-i18n-skip>${escapeHtml(analysis.title || tr('Contenido multimedia', 'Media content'))}</h2><p class="media-meta" data-i18n-skip>${escapeHtml(analysis.creator || tr('Origen multimedia', 'Media source'))}</p></div>
+      <button type="button" class="btn media-preview-button" data-action="preview" aria-label="${tr('Reproducir vista previa', 'Play preview')}">${icon('play')} ${tr('Vista previa', 'Preview')}</button>
     </article>
-    <section class="panel media-options" aria-label="${tr('Opciones de descarga', 'Download options')}">
+    <section class="media-options" aria-label="${tr('Opciones de descarga', 'Download options')}">
       ${choiceChips('media-type', tr('Contenido', 'Content'), [['video', 'Video'], ['audio', 'Audio']], audio ? 'audio' : 'video')}
       <div class="media-fields">${outputControl}${audio ? '' : qualityControl + rateControl}</div>
       ${audio && audioSourceDescription() ? `<p class="inline-note">${escapeHtml(audioSourceDescription())}</p>` : ''}
       ${state.outputMode === 'audio_flac' ? `<p class="inline-note">${tr('FLAC no recupera calidad perdida en el audio de origen.', 'FLAC cannot restore audio quality lost in the source.')}</p>` : ''}
       ${rates.length > 1 && !audio ? `<p class="inline-note">${tr('Frecuencias originales. 30 y 60 incluyen 29,97 y 59,94 respectivamente.', 'Original frame rates. 30 and 60 include 29.97 and 59.94, respectively.')}</p>` : ''}
       ${state.formatError ? `<p class="inline-note" role="alert">${escapeHtml(state.formatError)}</p>` : ''}
-      <div class="field-group"><span class="field-label">${tr('Guardar en', 'Save to')}</span>${destinationControl()}</div>
-      <label class="field-group"><span class="field-label">${tr('Nombre del archivo', 'File name')}</span><div class="control"><input data-role="filename" value="${escapeHtml(state.filenameTouched ? state.filename : (state.useOriginalFileNames ? handoffFilename : ''))}" placeholder="${state.useOriginalFileNames ? tr('Automático (título original)', 'Automatic (original title)') : tr('Nombre asignado por Clear', 'Name assigned by Clear')}" maxlength="180" autocomplete="off"></div></label>
+      <div class="media-destination field-group"><span class="field-label">${tr('Guardar en', 'Save to')}</span>${destinationControl()}</div>
+      <label class="media-name field-group"><span class="field-label">${tr('Nombre del archivo', 'File name')}</span><div class="control"><input data-role="filename" value="${escapeHtml(state.filenameTouched ? state.filename : (state.useOriginalFileNames ? handoffFilename : ''))}" placeholder="${state.useOriginalFileNames ? tr('Automático (título original)', 'Automatic (original title)') : tr('Nombre asignado por Clear', 'Name assigned by Clear')}" maxlength="180" autocomplete="off"></div></label>
     </section>
   </div>`;
 }
@@ -670,6 +684,13 @@ function directMarkup() {
   </div>`;
 }
 
+function playlistFooterStatus() {
+  const estimate = playlistSummary();
+  const count = selectedItems().length;
+  const selection = tr(`${count} seleccionados`, `${count} selected`);
+  return estimate ? `${selection} · ${estimate}` : selection;
+}
+
 function playlistConfirmLabel() {
   const count = selectedItems().length;
   return tr(`Descargar (${count})`, `Download (${count})`);
@@ -679,30 +700,54 @@ function playlistIsAudio() {
   return !normalizedFormatLabel(state.playlistFormat).startsWith('video');
 }
 
+function playlistSelectionButton(all) {
+  const count = selectedItems().length;
+  return `<span class="check ${all ? 'on' : ''}" aria-hidden="true">${all ? icon('check', 14) : ''}</span><span data-role="selected-count">${tr(`${count} seleccionados`, `${count} selected`)}</span>`;
+}
+
 function playlistMarkup() {
-  const selected = selectedItems();
-  const allSelected = selected.length === state.items.length && state.items.length > 0;
+  const allSelected = selectedItems().length === state.items.length && state.items.length > 0;
   const audio = playlistIsAudio();
-  const formatControl = selectField('playlist-format', tr('Formato', 'Format'), playlistFormatOptions(),
-    { description: audio ? '' : tr('Cada elemento utiliza la mejor resolución disponible hasta el límite elegido.', 'Each item uses its best available resolution up to the selected limit.') });
+  const videoCaps = PLAYLIST_FORMAT_OPTIONS.filter(([value]) => normalizedFormatLabel(value).startsWith('video'));
+  const formatControl = audio
+    ? selectField('playlist-format', tr('Formato', 'Format'), playlistFormatOptions())
+    : selectField('playlist-format', tr('Resolución máxima · MP4', 'Maximum resolution · MP4'), videoCaps.map(([value]) => {
+      const height = qualityFromText(value);
+      return mediaOption(value, height && height !== 'best' ? height + 'p' : tr('Mejor disponible', 'Best available'), state.playlistFormat);
+    }).join(''), { description: tr('Cada video conserva sus FPS de origen.', 'Each video keeps its source frame rate.') });
+  const cover = safeThumbnail(state.analysis?.thumbnail || state.items.find((item) => item.thumbnail)?.thumbnail);
+  const total = state.analysis?.playlist_total_count;
+  const length = state.items.length;
+  const durations = state.items.map((item) => item.expectedDurationSeconds);
+  const minuteCount = durations.length && durations.every((value) => value > 0)
+    ? Math.round(durations.reduce((sum, value) => sum + value, 0) / 60) : 0;
+  const runtime = !minuteCount ? '' : (minuteCount >= 60 ? Math.floor(minuteCount / 60) + ' h ' : '') + (minuteCount % 60) + ' min';
+  const limited = state.analysis?.playlist_truncated
+    ? tr('Primeros ', 'First ') + length + (total > length ? tr(' de ', ' of ') + total : tr(' elementos', ' items'))
+    : length + tr(' elementos', ' items');
   return `<div class="playlist-layout">
-    <article class="panel playlist-main">
-      <div class="playlist-summary">
-        <div class="playlist-cover" aria-hidden="true">${playlistPrepLogo(24)}</div>
-        <div><h2 class="playlist-title" data-i18n-skip>${escapeHtml(state.analysis?.title || 'Playlist')}</h2>
-        <div class="playlist-meta"><span data-i18n-skip>${escapeHtml(state.analysis?.creator || tr('Origen multimedia', 'Media source'))}</span> · ${tr(`${state.items.length} elementos`, `${state.items.length} items`)}</div></div>
-        <div class="selection-count"><strong data-role="selected-count">${selected.length} / ${state.items.length}</strong><span>${tr('seleccionados', 'selected')}</span></div>
+    <section class="playlist-main">
+      <article class="panel playlist-summary">
+        <div class="playlist-cover" aria-hidden="true">${cover ? `<img src="${escapeHtml(cover)}" data-role="thumbnail" alt="" decoding="async">` : playlistPrepLogo(24)}</div>
+        <div class="playlist-copy"><h2 class="playlist-title" data-i18n-skip>${escapeHtml(state.analysis?.title || 'Playlist')}</h2>
+        <div class="playlist-meta"><span data-i18n-skip>${escapeHtml(state.analysis?.creator || tr('Origen multimedia', 'Media source'))}</span> · ${limited}${runtime ? " · " + runtime : ""}</div></div>
+      </article>
+      <div class="panel playlist-list">
+        <div class="playlist-prep-toolbar">
+          <button type="button" class="select-all" data-action="select-all" aria-pressed="${allSelected}" aria-label="${tr('Seleccionar todo', 'Select all')}">${playlistSelectionButton(allSelected)}</button>
+          <input type="search" data-role="playlist-filter" value="${escapeHtml(state.playlistFilter)}" placeholder="${tr('Buscar en la playlist…', 'Search in playlist…')}" aria-label="${tr('Buscar en la playlist', 'Search in playlist')}">
+        </div>
+        ${playlistListMarkup()}
       </div>
-      <button type="button" class="select-all" data-action="select-all" aria-pressed="${allSelected}"><span class="check ${allSelected ? 'on' : ''}" data-role="select-all-check">${allSelected ? icon('check', 14) : ''}</span><span>${allSelected ? tr('Todo seleccionado', 'All selected') : tr('Seleccionar todo', 'Select all')}</span></button>
-      ${playlistListMarkup()}
-    </article>
+    </section>
     <aside class="panel playlist-side">
-      <h3>${tr('Opciones comunes', 'Shared options')}</h3>
+      <h3>${tr('Opciones de descarga', 'Download options')}</h3>
       ${choiceChips('playlist-type', tr('Contenido', 'Content'), [['video', 'Video'], ['audio', 'Audio']], audio ? 'audio' : 'video')}
       ${formatControl}
       ${state.playlistFormat === 'FLAC' ? `<p class="inline-note">${tr('FLAC no recupera calidad perdida en el audio de origen.', 'FLAC cannot restore audio quality lost in the source.')}</p>` : ''}
-      <div class="field-group"><span class="field-label">${tr('Guardar en', 'Save to')}</span>${destinationControl()}</div>
-      <div class="summary-box" data-role="playlist-estimate" ${playlistSummary() ? '' : 'hidden'}>${escapeHtml(playlistSummary())}</div>
+      <div class="field-group playlist-destination"><span class="field-label">${tr('Guardar en', 'Save to')}</span>${destinationControl()}</div>
+      <label class="field-group"><span class="field-label">${tr('Nombre de la carpeta', 'Folder name')}</span><div class="control"><input data-role="playlist-folder" maxlength="120" value="${escapeHtml(state.playlistFolder)}" autocomplete="off"></div></label>
+      <button type="button" class="btn playlist-size-button" data-action="refine-sizes" ${canRefineSizes() ? '' : 'hidden'}>${tr('Completar estimación de tamaño', 'Refine size estimate')}</button>
     </aside>
   </div>`;
 }
@@ -720,12 +765,8 @@ function changePlaylistFormat(value, role) {
   else state.playlistVideo = value;
   persistMediaDownloadPreferences();
   state.sizeGeneration += 1;
-  state.sizeActive = 0;
-  for (const item of state.items) {
-    item.filesize = null;
-    item.filesizeEstimated = false;
-    item.sizeStatus = item.sourceUrl ? 'pending' : 'unknown';
-  }
+  state.sizeRefine = false;
+  for (const item of state.items) primePlaylistSize(item);
   render();
   restoreControlFocus(role, role === 'playlist-type' ? playlistIsAudio() ? 'audio' : 'video' : value);
   startSizeAnalysis(state.sizeGeneration);
@@ -752,16 +793,17 @@ function render() {
       ? `<section class="state-message">${icon('link')}<h2>Preparar una descarga</h2><p>Pega un enlace multimedia, playlist o archivo directo y pulsa Analizar.</p></section>`
       : isPlaylist ? playlistMarkup() : isDirect ? directMarkup() : mediaMarkup();
   const confirmLabel = isPlaylist ? playlistConfirmLabel() : isDirect ? tr('Iniciar descarga', 'Start download') : tr('Descargar', 'Download');
-  const titlebar = `<header class="titlebar" data-tauri-drag-region><div class="titlebar-left" data-tauri-drag-region><img class="cdm-brand-logo" data-cdm-brand-logo data-brand-icon-base="./assets/brand" src="./assets/brand/clear-download-manager-${brandIconVariant}.webp" alt="Clear Download Manager"><span>${title} - Clear Download Manager</span></div><div class="window-buttons">${httpCompact ? '' : `<button type="button" data-action="maximize" aria-label="Maximizar/restaurar" title="Maximizar/restaurar">${icon('maximize')}</button>`}<button type="button" data-action="close" aria-label="Cerrar" title="Cerrar">${icon('x')}</button></div></header>`;
+  const titlebar = `<header class="titlebar" data-tauri-drag-region><div class="titlebar-left" data-tauri-drag-region><img class="cdm-brand-logo" data-cdm-brand-logo data-brand-icon-base="./assets/brand" src="./assets/brand/clear-download-manager-${brandIconVariant}.webp" alt="Clear Download Manager"><span>Clear Download Manager</span></div><div class="window-buttons">${httpCompact ? '' : `<button type="button" data-action="maximize" aria-label="Maximizar/restaurar" title="Maximizar/restaurar">${icon('maximize')}</button>`}<button type="button" data-action="close" aria-label="Cerrar" title="Cerrar">${icon('x')}</button></div></header>`;
   if (httpCompact) {
     root.innerHTML = `<section class="app-window http-compact-window" data-window-type="http" aria-labelledby="window-title">${titlebar}<main class="content http-compact-content"><h1 id="window-title" class="visually-hidden">${title}</h1>${body}</main></section>`;
   } else {
     const estimate = estimateMediaDownload();
     const footerStatus = state.busy ? tr('Analizando contenido', 'Analyzing content')
       : state.error ? tr('No se puede confirmar esta fuente', 'This source cannot be confirmed')
-      : estimate ? `${tr('Tamaño aprox. del origen', 'Approx. source size')}: ${estimate.replace(/^~/, '')}`
+      : isPlaylist && state.analysis ? playlistFooterStatus()
+      : estimate ? estimate
       : tr('Listo para confirmar', 'Ready to confirm');
-    root.innerHTML = `<section class="app-window" data-window-type="${isPlaylist ? 'playlist' : 'multimedia'}" aria-labelledby="window-title">${titlebar}<h1 id="window-title" class="visually-hidden">${title}</h1><form class="url-row" data-role="source-form"><div>${platformLogo(state.source)}</div><input class="url-input" data-role="url" value="${escapeHtml(state.source)}" placeholder="Pega un enlace multimedia, playlist o archivo directo" aria-label="Enlace de descarga"><button type="submit" class="btn" data-action="analyze" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Analizando…' : 'Analizar'}</button></form><main class="content" style="position:relative">${body}<div class="loading-overlay" data-role="loading-overlay" ${state.busy ? '' : 'hidden'}><div class="loading-card">${state.componentProgress ? renderOptionalComponentProgress(state.componentProgress) : `<div class="spinner"></div><strong data-role="loading-title">${escapeHtml(state.phase)}</strong><span data-role="loading-detail">Espera a que termine el análisis para confirmar la descarga.</span>`}</div></div></main><footer class="footer"><div class="status"><span class="status-dot"></span><span>${footerStatus}</span></div><div class="actions"><button type="button" class="btn" data-action="close">Cerrar</button><button type="button" class="btn primary strong" data-action="download" ${confirmBlocked ? 'disabled' : ''}>${confirmLabel}</button></div></footer></section>`;
+    root.innerHTML = `<section class="app-window" data-window-type="${isPlaylist ? 'playlist' : 'multimedia'}" aria-labelledby="window-title">${titlebar}<h1 id="window-title" class="visually-hidden">${title}</h1><form class="url-row" data-role="source-form"><div>${platformLogo(state.source)}</div><input class="url-input" data-role="url" value="${escapeHtml(state.source)}" placeholder="Pega un enlace multimedia, playlist o archivo directo" aria-label="Enlace de descarga"><button type="submit" class="btn" data-action="analyze" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Analizando…' : 'Analizar'}</button></form><main class="content" style="position:relative">${body}<div class="loading-overlay" data-role="loading-overlay" ${state.busy ? '' : 'hidden'}><div class="loading-card">${state.componentProgress ? renderOptionalComponentProgress(state.componentProgress) : `<div class="spinner"></div><strong data-role="loading-title">${escapeHtml(state.phase)}</strong><span data-role="loading-detail">Espera a que termine el análisis para confirmar la descarga.</span>`}</div></div></main><footer class="footer"><div class="status"><span class="status-dot"></span><span data-role="footer-status">${escapeHtml(footerStatus)}</span></div><div class="actions"><button type="button" class="btn" data-action="close">${tr('Cancelar', 'Cancel')}</button><button type="button" class="btn primary strong" data-action="download" ${confirmBlocked ? 'disabled' : ''}>${confirmLabel}</button></div></footer></section>`;
   }
   // HTTP and multimedia renderers share the same runtime catalog.  Applying
   // it after either branch prevents compact HTTP states from retaining the
@@ -802,7 +844,7 @@ function render() {
 
 function paintRow(itemId) {
   const row = document.querySelector(`[data-track-id="${CSS.escape(String(itemId))}"]`);
-  const item = state.items.find((entry) => String(entry.id) === String(itemId));
+  const item = state.items[Number(row?.dataset.trackIndex)];
   if (!row || !item) return;
   row.classList.toggle('selected', Boolean(item.selected));
   row.classList.toggle('is-selected', Boolean(item.selected));
@@ -820,22 +862,21 @@ function paintRow(itemId) {
 
 function paintSummary() {
   const selected = selectedItems().length;
-  document.querySelectorAll('[data-role="selected-count"]').forEach((element) => { element.textContent = `${selected} / ${state.items.length}`; });
-  document.querySelectorAll('[data-role="selected-summary"]').forEach((element) => { element.textContent = `${selected} de ${state.items.length}`; });
   const submit = document.querySelector('[data-action="download"]');
   if (submit) {
     submit.disabled = state.busy || Boolean(state.error) || !selected;
     submit.textContent = playlistConfirmLabel();
   }
-  const estimate = document.querySelector('[data-role="playlist-estimate"]');
-  if (estimate) {
-    const value = playlistSummary();
-    estimate.hidden = !value;
-    estimate.textContent = value;
-  }
+  const refine = root.querySelector('[data-action="refine-sizes"]');
+  if (refine) refine.hidden = !canRefineSizes();
+  const summary = document.querySelector('[data-role="footer-status"]');
+  if (summary && !state.busy && !state.error) summary.textContent = playlistFooterStatus();
   const selectAll = document.querySelector('[data-action="select-all"]');
   const allSelected = selected === state.items.length && state.items.length > 0;
-  if (selectAll) { selectAll.setAttribute('aria-pressed', String(allSelected)); selectAll.innerHTML = `<span class="check ${allSelected ? 'on' : ''}" data-role="select-all-check">${allSelected ? icon('check', 14) : ''}</span><span>${allSelected ? tr('Todo seleccionado', 'All selected') : tr('Seleccionar todo', 'Select all')}</span>`; }
+  if (selectAll) {
+    selectAll.setAttribute('aria-pressed', String(allSelected));
+    selectAll.innerHTML = playlistSelectionButton(allSelected);
+  }
 }
 
 function bindSubwindowThumbnailLifecycle() {
@@ -865,31 +906,30 @@ function bindSubwindowThumbnailLifecycle() {
   });
 }
 
+function filterPlaylistRows() {
+  const fold = (value) => String(value).normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
+  const query = fold(state.playlistFilter);
+  state.playlistRows = query ? state.items.filter(({title, creator}) => fold(`${title} ${creator}`).includes(query)) : state.items;
+  state.visibleStart = -1;
+  const list = root.querySelector('[data-role="track-scroll"]');
+  const empty = list?.querySelector('[data-role="no-playlist-matches"]');
+  if (empty) empty.hidden = state.playlistRows.length > 0;
+}
+
 function renderVisibleRows() {
-  const list = document.querySelector('[data-role="track-scroll"]');
-  const content = document.querySelector('[data-role="track-content"]');
+  const list = root.querySelector('[data-role="track-scroll"]');
+  const content = root.querySelector('[data-role="track-content"]');
   if (!list || !content) return;
-  const columns = 2;
-  // V5 track pitch is the fixed card height plus the grid gap. Keeping this
-  // measured pitch preserves the two-column virtualizer without inflating
-  // the visible grid or changing selection/scroll semantics.
-  const compact = list.clientWidth < 720;
-  const scale = Number.parseFloat(getComputedStyle(document.querySelector('#subwindow-root')).getPropertyValue('--ui-scale')) || 1;
-  const cardHeight = compact ? 92.875 : 101.875;
-  const rowGap = 10 * scale;
-  state.rowHeight = (cardHeight + 10) * scale;
-  const startRow = Math.max(0, Math.floor(list.scrollTop / state.rowHeight) - 2);
-  const endRow = startRow + Math.ceil(list.clientHeight / state.rowHeight) + 5;
-  const start = startRow * columns;
-  const end = Math.min(state.items.length, endRow * columns);
-  const totalRows = Math.max(1, Math.ceil(state.items.length / columns));
-  content.style.setProperty('--track-columns', String(columns));
-  content.style.height = `${Math.max(0, totalRows * state.rowHeight - rowGap)}px`;
-  content.style.paddingTop = `${startRow * state.rowHeight}px`;
-  content.style.paddingBottom = `${Math.max(0, (totalRows - endRow) * state.rowHeight)}px`;
-  if (state.visibleStart === start && state.visibleEnd === end && state.visibleColumns === columns && content.childElementCount) return;
-  state.visibleStart = start; state.visibleEnd = end; state.visibleColumns = columns;
-  content.innerHTML = state.items.slice(start, end).map((item, offset) => playlistRow(item, start + offset)).join('');
+  const scale = Number.parseFloat(getComputedStyle(root).getPropertyValue('--ui-scale')) || 1;
+  state.rowHeight = Number(getComputedStyle(list).getPropertyValue('--track-row-base')) * scale;
+  const start = Math.max(0, Math.floor(list.scrollTop / state.rowHeight) - 3);
+  const end = Math.min(state.playlistRows.length, start + Math.ceil(list.clientHeight / state.rowHeight) + 7);
+  if (state.visibleStart === start && state.visibleEnd === end) return;
+  state.visibleStart = start;
+  state.visibleEnd = end;
+  content.style.height = `${state.playlistRows.length * state.rowHeight}px`;
+  content.style.paddingTop = `${start * state.rowHeight}px`;
+  content.innerHTML = state.playlistRows.slice(start, end).map(playlistRow).join('');
   localizeDom(content, activeLocale());
   bindSubwindowThumbnailLifecycle();
   content.querySelectorAll('img[data-track-thumb-key]').forEach((image) => {
@@ -902,6 +942,7 @@ function bindVirtualList() {
   state.listController = new AbortController();
   const list = document.querySelector('[data-role="track-scroll"]');
   if (!list) return;
+  filterPlaylistRows();
   list.addEventListener('scroll', () => { renderVisibleRows(); }, { passive: true, signal: state.listController.signal });
   list.addEventListener('wheel', (event) => { if (list.scrollHeight > list.clientHeight) event.stopPropagation(); }, { passive: true, signal: state.listController.signal });
   window.addEventListener('resize', () => { state.visibleStart = -1; renderVisibleRows(); }, { passive: true, signal: state.listController.signal });
@@ -950,17 +991,21 @@ async function analyzeSource() {
   state.activeAnalysisRequestId = requestId;
   state.sizeGeneration += 1;
   state.sizeQueue = [];
-  state.sizeActive = 0;
   state.error = '';
   state.componentProgress = null;
   state.analysis = null;
   state.direct = null;
+  state.playlistFilter = '';
+  state.playlistFolder = '';
+  state.sizeRefine = false;
+  analysisCache.clear();
   state.busy = true;
   state.phase = tr('Analizando la fuente…', 'Analyzing source…');
   render();
   const generation = state.sizeGeneration;
   try {
     const inspected = await invoke('inspect_download_url', { url: source });
+    if (!analysisIsCurrent(requestId, generation)) return;
     const inspectedContentType = String(inspected?.content_type || '').toLowerCase();
     const inspectedIsHtml = inspected?.kind === 'html_page'
       || inspectedContentType.includes('text/html')
@@ -982,7 +1027,8 @@ async function analyzeSource() {
       state.kind = media?.kind === 'playlist' ? 'playlist' : 'media';
       state.title = String(media?.title || 'Contenido multimedia');
       state.creator = String(media?.creator || tr('Origen multimedia', 'Media source'));
-      state.items = Array.isArray(media?.items) ? media.items.slice(0, 500).map(mapPlaylistItem) : [];
+      state.playlistFolder = String(media?.title || '').slice(0, 120);
+      state.items = Array.isArray(media?.items) ? media.items.slice(0, PLAYLIST_LIMIT).map(mapPlaylistItem) : [];
       state.busy = false;
       render();
       if (state.kind === 'playlist') startSizeAnalysis(generation);
@@ -1017,40 +1063,52 @@ function selectedFormatForItem(result) {
   return formats.find((format) => format.audio_only) || formats[0];
 }
 
-async function pumpSizeAnalysis(generation) {
-  if (generation !== state.sizeGeneration) return;
-  while (state.sizeActive < 2 && state.sizeQueue.length) {
-    const nextId = state.sizeQueue.shift();
-    const item = state.items.find((entry) => entry.id === nextId);
-    if (!item || !item.selected || !item.sourceUrl) continue;
+function canRefineSizes() {
+  return !state.sizeRefine && state.items.some((item) => item.selected && item.sourceUrl && item.sizeStatus === 'pending' && !state.sizeQueue.includes(item));
+}
+
+function pumpSizeAnalysis(generation) {
+  if (generation !== state.sizeGeneration || state.closeRequested) return;
+  while (state.sizeWorkers < 2 && state.sizeQueue.length) {
+    const item = state.sizeQueue.shift();
+    if (!item.selected || !item.sourceUrl || item.sizeStatus !== 'pending') continue;
     const url = item.selectedSourceUrl || item.sourceUrl;
-    item.sizeStatus = 'analyzing'; state.sizeActive += 1; paintRow(item.id); paintSummary();
+    item.sizeStatus = 'analyzing';
+    state.sizeWorkers += 1;
     const cached = analysisCache.get(url);
     const task = cached
       ? Promise.resolve(cached)
       : invokeMediaAnalysisWithRetry(url, generation).then((result) => {
-        if (result) analysisCache.set(url, result);
+        if (result && generation === state.sizeGeneration) {
+          analysisCache.set(url, result);
+          while (analysisCache.size > 160) analysisCache.delete(analysisCache.keys().next().value);
+        }
         return result;
       });
     task.then((result) => {
       if (generation !== state.sizeGeneration) return;
-      const format = selectedFormatForItem(result);
+      if (primePlaylistSize(item, result)) return;
+      const format = state.playlistFormat === 'MP3 320 kbps' ? null : selectedFormatForItem(result);
       item.filesize = Number(format?.filesize || 0) || null;
-      item.filesizeEstimated = Boolean(format?.filesize_estimated) || /mp3|opus/i.test(state.playlistFormat);
+      item.sizeBasis = item.filesize ? 'source' : '';
       item.sizeStatus = item.filesize ? 'known' : 'unknown';
     }).catch(() => { if (generation === state.sizeGeneration) item.sizeStatus = 'unknown'; }).finally(() => {
-      if (generation === state.sizeGeneration) {
-        state.sizeActive = Math.max(0, state.sizeActive - 1);
-        paintRow(item.id); paintSummary(); window.setTimeout(() => pumpSizeAnalysis(generation), 80);
+      state.sizeWorkers = Math.max(0, state.sizeWorkers - 1);
+      if (generation === state.sizeGeneration) paintSummary();
+      if (!state.closeRequested) {
+        const current = state.sizeGeneration;
+        window.setTimeout(() => pumpSizeAnalysis(current), 80);
       }
     });
   }
 }
 
 function startSizeAnalysis(generation = state.sizeGeneration) {
-  state.sizeGeneration = generation;
-  state.sizeQueue = state.items.filter((item) => item.selected && item.sourceUrl && item.sizeStatus !== 'known').map((item) => item.id);
-  window.setTimeout(() => pumpSizeAnalysis(generation), 150);
+  if (generation !== state.sizeGeneration) return;
+  const candidates = state.items.filter((item) => item.selected && item.sourceUrl && item.sizeStatus === 'pending');
+  state.sizeQueue = state.sizeRefine ? candidates : candidates.slice(0, AUTOMATIC_SIZE_LIMIT);
+  paintSummary();
+  if (state.sizeQueue.length) window.setTimeout(() => pumpSizeAnalysis(generation), 150);
 }
 
 async function chooseDestination() {
@@ -1102,7 +1160,7 @@ async function confirmDownload() {
   try {
     if (state.kind === 'playlist') {
       const items = selectedItems().map((item) => ({ sourceId: item.sourceId, sourceUrl: item.sourceUrl, metadataUrl: item.metadataUrl, selectedSourceUrl: item.selectedSourceUrl, resolutionState: item.resolutionState || 'ready', providerId: item.providerId, title: item.title, creator: item.creator, thumbnail: item.thumbnail, durationLabel: item.durationLabel, expectedDurationSeconds: item.expectedDurationSeconds }));
-      await invokeWithOptionalComponent(invoke, 'queue_playlist_selection', { playlistTitle: state.analysis?.title || 'Playlist', items, format: state.playlistFormat }, { onProgress: updateComponentInstallProgress });
+      await invokeWithOptionalComponent(invoke, 'queue_playlist_selection', { playlistTitle: state.analysis?.title || 'Playlist', folderName: state.playlistFolder.trim() || null, items, format: state.playlistFormat }, { onProgress: updateComponentInstallProgress });
     } else if (state.direct) {
       await invoke('queue_http_download', { url: state.direct.url, filename: state.filenameTouched && state.filename.trim() ? httpFilenameForQueue() : null, extensionFilename: handoffFilename || state.direct.filename, extensionMime: null, extensionExpectedExtension: null });
     } else {
@@ -1150,6 +1208,12 @@ document.addEventListener('click', (event) => {
   }
   if (action === 'download') { void confirmDownload(); return; }
   if (action === 'retry-analysis') { void analyzeSource(); return; }
+  if (action === 'refine-sizes') {
+    state.sizeRefine = true;
+    startSizeAnalysis();
+    root.querySelector('[data-action="download"]')?.focus({preventScroll:true});
+    return;
+  }
   if (action === 'change-folder') { void chooseDestination(); return; }
   if (action === 'preview-track') {
     const preview = actionNode;
@@ -1224,6 +1288,14 @@ document.addEventListener('change', (event) => {
 }, { signal: abortController.signal });
 
 document.addEventListener('input', (event) => {
+  if (event.target.matches('[data-role="playlist-filter"]')) {
+    state.playlistFilter = event.target.value;
+    filterPlaylistRows();
+    const list = root.querySelector('[data-role="track-scroll"]');
+    if (list) list.scrollTop = 0;
+    renderVisibleRows();
+  }
+  if (event.target.matches('[data-role="playlist-folder"]')) state.playlistFolder = event.target.value;
   if (event.target.matches('[data-role="filename"]')) {
     state.filename = String(event.target.value || '').slice(0, 180);
     state.filenameTouched = true;

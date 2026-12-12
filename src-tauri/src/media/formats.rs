@@ -25,6 +25,48 @@ fn media_format_size(value: &Value) -> Option<MediaFormatSize> {
         })
 }
 
+fn media_duration(value: &Value) -> Option<f64> {
+    if value.get("is_live").and_then(Value::as_bool) == Some(true)
+        || matches!(
+            value.get("live_status").and_then(Value::as_str),
+            Some("is_live" | "is_upcoming" | "post_live")
+        )
+    {
+        return None;
+    }
+    positive_number(value.get("duration")).filter(|seconds| *seconds <= 7.0 * 86_400.0)
+}
+
+/// The 320 kb/s audio payload, excluding small encoder/container/tag overhead.
+/// This is not an estimate of the downloaded source bytes.
+pub(super) fn mp3_320_estimated_output_bytes(value: &Value) -> Option<u64> {
+    media_duration(value).map(|seconds| (seconds * 40_000.0).ceil() as u64)
+}
+
+fn estimated_source_size(value: &Value, item_duration: Option<f64>) -> Option<MediaFormatSize> {
+    media_format_size(value).or_else(|| {
+        let duration = media_duration(value).or(item_duration)?;
+        let video_codec = first_string(value, &["vcodec"]);
+        let audio_codec = first_string(value, &["acodec"]);
+        let total = positive_number(value.get("tbr"));
+        let video = positive_number(value.get("vbr"));
+        let audio = positive_number(value.get("abr"));
+        let bitrate = match (video_codec.as_str(), audio_codec.as_str()) {
+            ("none", codec) if known_codec(codec) => audio.or(total),
+            (codec, "none") if known_codec(codec) => video.or(total),
+            (video_codec, audio_codec) if known_codec(video_codec) && known_codec(audio_codec) => {
+                total.or_else(|| Some(video? + audio?))
+            }
+            _ => None,
+        }
+        .filter(|rate| *rate <= 1_000_000.0)?;
+        Some(MediaFormatSize {
+            bytes: (duration * bitrate * 125.0).ceil() as u64,
+            estimated: true,
+        })
+    })
+}
+
 fn merge_media_format_sizes(
     first: Option<MediaFormatSize>,
     second: Option<MediaFormatSize>,
@@ -32,7 +74,7 @@ fn merge_media_format_sizes(
     let first = first?;
     let second = second?;
     Some(MediaFormatSize {
-        bytes: first.bytes.saturating_add(second.bytes),
+        bytes: first.bytes.checked_add(second.bytes)?,
         estimated: first.estimated || second.estimated,
     })
 }
@@ -102,11 +144,28 @@ fn best_combined_format(entries: &[Value], max_height: u64) -> Option<&Value> {
 }
 
 pub(crate) fn video_selection_size(entries: &[Value], max_height: u64) -> Option<MediaFormatSize> {
-    let separated = merge_media_format_sizes(
-        best_video_format(entries, max_height).and_then(media_format_size),
-        best_audio_format(entries, None).and_then(media_format_size),
-    );
-    separated.or_else(|| best_combined_format(entries, max_height).and_then(media_format_size))
+    video_selection_size_with_duration(entries, max_height, None)
+}
+
+fn video_selection_size_with_duration(
+    entries: &[Value],
+    max_height: u64,
+    duration: Option<f64>,
+) -> Option<MediaFormatSize> {
+    if let (Some(video), Some(audio)) = (
+        best_video_format(entries, max_height).filter(|track| media_format_id(track).is_some()),
+        best_audio_format(entries, None).filter(|track| media_format_id(track).is_some()),
+    ) {
+        // Same first branch as video_selection_selector. An unrelated muxed
+        // fallback has a different size and must not stand in for this pair.
+        return merge_media_format_sizes(
+            estimated_source_size(video, duration),
+            estimated_source_size(audio, duration),
+        );
+    }
+    best_combined_format(entries, max_height)
+        .filter(|track| media_format_id(track).is_some())
+        .and_then(|track| estimated_source_size(track, duration))
 }
 
 fn media_format_id(value: &Value) -> Option<String> {
@@ -199,6 +258,11 @@ pub(crate) fn media_formats(value: &Value) -> Vec<MediaFormatSnapshot> {
         return Vec::new();
     };
 
+    let duration = media_duration(value);
+    let selected_size = |height| match duration {
+        Some(_) => video_selection_size_with_duration(entries, height, duration),
+        None => video_selection_size(entries, height),
+    };
     let mut video_heights = entries
         .iter()
         .filter_map(|entry| {
@@ -225,7 +289,7 @@ pub(crate) fn media_formats(value: &Value) -> Vec<MediaFormatSnapshot> {
                 "mp4".into(),
                 String::new(),
                 false,
-                media_format_size(entry),
+                estimated_source_size(entry, duration),
                 Some(entry),
             ));
         }
@@ -238,7 +302,7 @@ pub(crate) fn media_formats(value: &Value) -> Vec<MediaFormatSnapshot> {
             "auto".into(),
             format!("{max_height}p"),
             false,
-            video_selection_size(entries, max_height),
+            selected_size(max_height),
             best_audio,
         ));
     }
@@ -251,7 +315,7 @@ pub(crate) fn media_formats(value: &Value) -> Vec<MediaFormatSnapshot> {
             "auto".into(),
             format!("{height}p"),
             false,
-            video_selection_size(entries, height),
+            selected_size(height),
             best_audio,
         ));
     }
@@ -265,7 +329,7 @@ pub(crate) fn media_formats(value: &Value) -> Vec<MediaFormatSnapshot> {
         "audio".into(),
         String::new(),
         true,
-        best_audio.and_then(media_format_size),
+        best_audio.and_then(|track| estimated_source_size(track, duration)),
         best_audio,
     ));
     let m4a_audio = best_audio_format(entries, Some("m4a")).or(best_audio);
@@ -278,7 +342,7 @@ pub(crate) fn media_formats(value: &Value) -> Vec<MediaFormatSnapshot> {
         "m4a".into(),
         String::new(),
         true,
-        m4a_audio.and_then(media_format_size),
+        m4a_audio.and_then(|track| estimated_source_size(track, duration)),
         m4a_audio,
     ));
 
@@ -323,7 +387,7 @@ pub(crate) fn media_formats(value: &Value) -> Vec<MediaFormatSnapshot> {
             first_string(entry, &["ext", "container"]),
             "audio".into(),
             true,
-            media_format_size(entry),
+            estimated_source_size(entry, duration),
             Some(entry),
         ));
     }
@@ -343,6 +407,7 @@ pub(super) fn source_download_choices(
     if value.get("entries").is_some_and(Value::is_array) {
         return (Vec::new(), None);
     }
+    let duration = media_duration(value);
     let streams = entries.iter().filter(|entry| {
         !first_string(entry, &["url"]).is_empty()
             && !entry
@@ -362,11 +427,11 @@ pub(super) fn source_download_choices(
         let video_codec = first_string(stream, &["vcodec"]);
         if video_codec == "none" {
             let extension = first_string(stream, &["ext"]);
-            separate_audio[2].add(stream);
+            separate_audio[2].add(estimated_source_size(stream, duration));
             if extension == "m4a" {
-                separate_audio[0].add(stream);
+                separate_audio[0].add(estimated_source_size(stream, duration));
             } else if extension == "webm" {
-                separate_audio[1].add(stream);
+                separate_audio[1].add(estimated_source_size(stream, duration));
             }
             if best_audio
                 .is_none_or(|best| media_format_bitrate(stream) >= media_format_bitrate(best))
@@ -382,14 +447,14 @@ pub(super) fn source_download_choices(
         }
     }
     let source_audio = if let Some(stream) = best_audio {
-        Some(source_audio_choice(stream, true))
+        Some(source_audio_choice(stream, true, duration))
     } else if mixed_audio_codecs {
         None
     } else {
         muxed_audio.map(|stream| {
             // The eventual quality is not yet selected. Do not inherit even
             // an audio bitrate from an arbitrary muxed stream.
-            let mut audio = source_audio_choice(stream, false);
+            let mut audio = source_audio_choice(stream, false, duration);
             audio.bitrate_kbps = None;
             audio
         })
@@ -431,7 +496,7 @@ pub(super) fn source_download_choices(
             } else {
                 &mut variants.muxed
             };
-            candidates.add(fps, media_format_size(stream));
+            candidates.add(fps, estimated_source_size(stream, duration));
         }
     }
 
@@ -448,12 +513,12 @@ pub(super) fn source_download_choices(
                 (
                     candidates.separate,
                     merge_media_format_sizes(
-                        candidates.separate.unique_size(),
-                        separate_audio[mode].unique_size(),
+                        candidates.separate.selected_size(),
+                        separate_audio[mode].selected_size(),
                     ),
                 )
             } else {
-                (candidates.muxed, candidates.muxed.unique_size())
+                (candidates.muxed, candidates.muxed.selected_size())
             };
             // Auto may choose a different codec/rate than the first candidate.
             // For an explicit FPS group, the worker accepts the documented
@@ -479,9 +544,11 @@ fn positive_number(value: Option<&Value>) -> Option<f64> {
     json_number(value).filter(|number| number.is_finite() && *number > 0.0)
 }
 
-fn source_audio_choice(stream: &Value, separate: bool) -> SourceAudioChoice {
+fn source_audio_choice(stream: &Value, separate: bool, duration: Option<f64>) -> SourceAudioChoice {
     let audio_codec = first_string(stream, &["acodec"]);
-    let size = separate.then(|| media_format_size(stream)).flatten();
+    let size = separate
+        .then(|| estimated_source_size(stream, duration))
+        .flatten();
     let bitrate_kbps = positive_number(stream.get("abr")).or_else(|| {
         separate
             .then(|| positive_number(stream.get("tbr")))
@@ -507,15 +574,16 @@ struct AudioCandidates {
 }
 
 impl AudioCandidates {
-    fn add(&mut self, stream: &Value) {
+    fn add(&mut self, size: Option<MediaFormatSize>) {
         self.count += 1;
-        if self.count == 1 {
-            self.size = media_format_size(stream);
-        }
+        self.size = size;
     }
 
-    fn unique_size(self) -> Option<MediaFormatSize> {
-        (self.count == 1).then_some(self.size).flatten()
+    fn selected_size(self) -> Option<MediaFormatSize> {
+        self.size.map(|size| MediaFormatSize {
+            estimated: size.estimated || self.count > 1,
+            ..size
+        })
     }
 }
 
@@ -529,16 +597,21 @@ struct StreamCandidates {
 impl StreamCandidates {
     fn add(&mut self, fps: Option<f64>, size: Option<MediaFormatSize>) {
         self.count += 1;
+        // yt-dlp serializes formats worst-to-best. For multiple matching
+        // tracks take the highest ranked estimate, not an arbitrary fallback.
+        self.size = size;
         if self.count == 1 {
             self.fps = fps;
-            self.size = size;
         } else if self.fps != fps {
             self.fps = None;
         }
     }
 
-    fn unique_size(self) -> Option<MediaFormatSize> {
-        (self.count == 1).then_some(self.size).flatten()
+    fn selected_size(self) -> Option<MediaFormatSize> {
+        self.size.map(|size| MediaFormatSize {
+            estimated: size.estimated || self.count > 1,
+            ..size
+        })
     }
 }
 
@@ -609,7 +682,8 @@ mod source_choice_tests {
             .unwrap();
         assert_eq!(sixty.frame_rate, Some(60));
         assert_eq!(sixty.fps, None);
-        assert_eq!(sixty.filesize, None);
+        assert_eq!(sixty.filesize, Some(1300));
+        assert!(sixty.filesize_estimated);
         let unknown = choices
             .iter()
             .find(|choice| choice.output_mode == "video_webm" && choice.height == 360)
@@ -620,6 +694,54 @@ mod source_choice_tests {
         assert_eq!(audio.audio_codec, "opus");
         assert_eq!(audio.bitrate_kbps, None); // tbr includes video
         assert_eq!(audio.filesize, None); // muxed size is not audio size
+    }
+
+    #[test]
+    fn output_size_is_estimated_for_fixed_rate_mp3_only_with_finite_duration() {
+        assert_eq!(
+            mp3_320_estimated_output_bytes(&json!({"duration":2.5})),
+            Some(100_000)
+        );
+        assert_eq!(
+            mp3_320_estimated_output_bytes(&json!({"duration":2.5, "is_live":true})),
+            None
+        );
+        assert_eq!(mp3_320_estimated_output_bytes(&json!({"duration":0})), None);
+        assert_eq!(
+            mp3_320_estimated_output_bytes(&json!({"duration":1e20})),
+            None
+        );
+    }
+
+    #[test]
+    fn transfer_estimates_use_track_specific_bitrates_and_keep_reported_bytes() {
+        let combined = json!({"vcodec":"h264","acodec":"aac","tbr":1128,"filesize":12345});
+        let video = json!({"vcodec":"h264","acodec":"none","vbr":1000});
+        let audio = json!({"vcodec":"none","acodec":"aac","abr":128});
+        let incomplete = json!({"vcodec":"h264","acodec":"aac","vbr":1000});
+        assert_eq!(
+            estimated_source_size(&combined, Some(10.0)).unwrap().bytes,
+            12_345
+        );
+        assert_eq!(
+            estimated_source_size(&video, Some(10.0)).unwrap().bytes,
+            1_250_000
+        );
+        assert_eq!(
+            estimated_source_size(&audio, Some(10.0)).unwrap().bytes,
+            160_000
+        );
+        assert!(estimated_source_size(&incomplete, Some(10.0)).is_none());
+    }
+
+    #[test]
+    fn estimates_do_not_borrow_the_size_of_an_unselected_fallback() {
+        let entries = json!([
+            {"format_id":"v","height":1080,"vcodec":"h264","acodec":"none"},
+            {"format_id":"a","vcodec":"none","acodec":"aac","filesize":1234},
+            {"format_id":"b","height":720,"vcodec":"h264","acodec":"aac","filesize":5678}
+        ]);
+        assert!(video_selection_size(entries.as_array().unwrap(), 1080).is_none());
     }
 
     #[test]

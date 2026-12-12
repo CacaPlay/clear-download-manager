@@ -2932,3 +2932,22 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
   border: 1px solid var(--dm-border); background: var(--dm-window); color: var(--dm-text); font: inherit;
 }
 .dm-torrent-inputs input:focus-visible { outline: 2px solid var(--dm-accent); outline-offset: 2px; }
+
+/* Torrent file selection remains within the optional review section. */
+.dm-torrent-source > label { color: var(--dm-muted); font-size: .8rem; font-weight: 650; }
+.dm-torrent-file-toolbar,
+.dm-torrent-file-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.dm-torrent-file-toolbar small,
+.dm-torrent-files p { color: var(--dm-muted); line-height: 1.4; margin: 0; }
+.dm-torrent-file-toolbar button,
+.dm-torrent-file-heading button { min-height: 2.25rem; padding: .25rem .65rem; border: 1px solid var(--dm-border); border-radius: .5rem; background: var(--dm-window); }
+.dm-torrent-file-toolbar button:disabled { opacity: .55; }
+.dm-torrent-file-heading strong { flex: 1 1 auto; }
+.dm-torrent-files { display: grid; gap: .55rem; min-width: 0; }
+.dm-torrent-file-scroll { display: grid; max-height: 14rem; overflow: auto; border: 1px solid var(--dm-border); border-radius: .55rem; }
+.dm-torrent-file-scroll label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .5rem; min-height: 2.4rem; padding: .25rem .6rem; }
+.dm-torrent-file-scroll label + label { border-top: 1px solid var(--dm-border-soft); }
+.dm-torrent-file-scroll input { accent-color: var(--dm-accent); width: 1.05rem; height: 1.05rem; }
+.dm-torrent-file-scroll label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-torrent-file-scroll label > small, [data-dm-torrent-selected-count] { color: var(--dm-muted); font-variant-numeric: tabular-nums; }
+.dm-torrent-dialog [data-dm-torrent-files-error] { color: var(--dm-danger); margin: 0; }

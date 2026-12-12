@@ -34,6 +34,8 @@ pub(crate) struct MediaItemSnapshot {
     pub(crate) creator: String,
     pub(crate) duration_label: String,
     pub(crate) duration_seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mp3_320_estimated_output_bytes: Option<u64>,
     pub(crate) thumbnail: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) provider: String,
@@ -72,10 +74,15 @@ pub(crate) struct MediaAnalysisSnapshot {
     pub(crate) thumbnail: String,
     pub(crate) duration_label: String,
     pub(crate) duration_seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mp3_320_estimated_output_bytes: Option<u64>,
     pub(crate) formats: Vec<MediaFormatSnapshot>,
     pub(crate) video_choices: Vec<SourceVideoChoice>,
     pub(crate) source_audio: Option<SourceAudioChoice>,
     pub(crate) items: Vec<MediaItemSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) playlist_total_count: Option<u64>,
+    pub(crate) playlist_truncated: bool,
     pub(crate) resolver: String,
 }
 

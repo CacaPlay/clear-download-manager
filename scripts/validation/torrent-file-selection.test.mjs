@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fileSelectionPayload, torrentFileListMarkup } from '../../app-ui/download-manager/view/torrent-files.js';
+
+const source = 'C:\\fixture\\sample.torrent';
+const preview = {source, fingerprint:'a'.repeat(64), files:[{index:1,path:'lesson/<notes>.txt',bytes:128},{index:2,path:'lesson/example.bin',bytes:456}]};
+
+test('serializes only a current, nonempty, explicit selection by stable one-based engine indices', () => {
+  assert.deepEqual(fileSelectionPayload(source, preview, new Set([2])), {fingerprint:preview.fingerprint, indexes:[2]});
+  assert.deepEqual(fileSelectionPayload(source, preview, new Set([2,1])), {fingerprint:preview.fingerprint, indexes:[1,2]});
+  assert.equal(fileSelectionPayload(source + '.old', preview, new Set([2])), null);
+  assert.throws(() => fileSelectionPayload(source, preview, new Set()));
+  assert.throws(() => fileSelectionPayload(source, preview, new Set([2,99])));
+});
+
+test('preview uses accessible selectable labels, escapes metadata and warns about shared pieces', () => {
+  const en = torrentFileListMarkup({torrentSource:source, torrentFilesPreview:preview, torrentSelectedFiles:new Set([2]),locale:'en'});
+  assert.match(en,/type="checkbox"[^>]*data-dm-torrent-select-file="2"[^>]* checked/);
+  assert.match(en,/&lt;notes&gt;/);
+  assert.doesNotMatch(en,/<notes>/);
+  assert.match(en,/shared pieces/i);
+  assert.equal(torrentFileListMarkup({torrentSource:'magnet:example', torrentFilesPreview:preview,locale:'en'}), '');
+});

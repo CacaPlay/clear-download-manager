@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 use url::Url;
 
@@ -212,6 +212,43 @@ fn resolve_uncached(
     }
 }
 
+/// Once results are usable, discovering optional provider formats is bounded
+/// independently of the longer budget for recovering from primary failures.
+struct AnalysisTiming {
+    started: Instant,
+    first_usable: Option<Instant>,
+    attempt_limit: Duration,
+    total_limit: Duration,
+}
+
+impl AnalysisTiming {
+    fn attempt_budget(&self, now: Instant) -> Option<Duration> {
+        let remaining = self
+            .total_limit
+            .saturating_sub(now.saturating_duration_since(self.started));
+        let optional_remaining = self.first_usable.map_or(remaining, |usable| {
+            Duration::from_secs(4).saturating_sub(now.saturating_duration_since(usable))
+        });
+        let budget = self.attempt_limit.min(remaining).min(optional_remaining);
+        (!budget.is_zero()).then_some(budget)
+    }
+}
+
+fn flat_playlist_ready(value: &Value) -> bool {
+    value
+        .get("entries")
+        .and_then(Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().any(|item| {
+                ["url", "webpage_url", "id"].into_iter().any(|field| {
+                    item.get(field)
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| !name.trim().is_empty())
+                })
+            })
+        })
+}
+
 fn resolve_analysis_uncached(
     parsed: &Url,
     app: &AppHandle,
@@ -226,18 +263,25 @@ fn resolve_analysis_uncached(
     let is_tiktok = media_host_is(parsed, "tiktok.com");
     let analysis_retries = if is_tiktok { "3" } else { "1" };
     let extractor_retries = if is_tiktok { "3" } else { "1" };
-    let analysis_timeout = if likely_playlist || is_tiktok { 45 } else { 28 };
+    let mut timing = AnalysisTiming {
+        started: Instant::now(),
+        first_usable: None,
+        attempt_limit: Duration::from_secs(if likely_playlist || is_tiktok { 45 } else { 28 }),
+        total_limit: Duration::from_secs(if likely_playlist || is_tiktok { 65 } else { 50 }),
+    };
     let binary = resolver_binary(app)?;
     let mut active_session = session;
     let mut selected: Option<AnalysisResolution> = None;
     let mut last_error = String::new();
-    let mut previous_signature = None;
     let mut stable_attempts = 0_u8;
 
     for extractor_args in media_extraction_profiles(parsed) {
         if shared_operation_cancelled(flight, operation) {
             return Err("preparation_cancelled".into());
         }
+        let Some(analysis_timeout) = timing.attempt_budget(Instant::now()) else {
+            break;
+        };
         let attempt = extraction::run_analysis_attempt(
             &binary,
             parsed,
@@ -286,45 +330,54 @@ fn resolve_analysis_uncached(
                 continue;
             }
         };
-        let raw_value = value.clone();
-        let mut candidate = selected.as_ref().map(|resolution| resolution.json.clone());
-        retain_richer_media_metadata(&mut candidate, value);
-        let Some(json) = candidate else { continue };
-        let signature = analysis_selectable_signature(&json);
-        let contract_complete = analysis_contract_complete(&json);
-        if contract_complete && previous_signature.as_ref() == Some(&signature) {
-            stable_attempts = stable_attempts.saturating_add(1);
-        } else {
-            stable_attempts = 0;
-        }
-        previous_signature = Some(signature);
         let profile = extractor_args.to_string();
-        let mut artifacts = selected
-            .as_ref()
-            .map(|resolution| resolution.artifacts.clone())
-            .unwrap_or_default();
-        artifacts.push(raw_extraction_artifact(
+        if flat_playlist_ready(&value) {
+            // Flat playlists have no video tracks by design. Do not spawn
+            // any compatibility player profiles or clone an unused artifact.
+            return Ok(AnalysisResolution {
+                json: value,
+                profile,
+                artifacts: vec![],
+            });
+        }
+
+        let artifact = raw_extraction_artifact(
             parsed,
             parsed.as_str(),
             &profile,
             &active_session,
             ResolutionPolicy::Analysis,
-            raw_value,
-        ));
-        selected = Some(AnalysisResolution {
-            json,
-            profile,
-            artifacts,
-        });
+            value.clone(),
+        );
+        let merged = match &mut selected {
+            Some(resolution) => {
+                let quality = media_metadata_quality(&value);
+                let current_quality = media_metadata_quality(&resolution.json);
+                if quality > current_quality
+                    || (quality == current_quality
+                        && selectable_video_count(&value)
+                            > selectable_video_count(&resolution.json))
+                {
+                    resolution.json = value;
+                    resolution.profile = profile;
+                    stable_attempts = 0;
+                } else {
+                    stable_attempts = stable_attempts.saturating_add(1);
+                }
+                resolution.artifacts.push(artifact);
+                resolution
+            }
+            slot @ None => slot.insert(AnalysisResolution {
+                json: value,
+                profile,
+                artifacts: vec![artifact],
+            }),
+        };
 
-        // High-quality first results already satisfy the baseline's existing
-        // stop rule. For limited results, stop only after two consecutive
-        // attempts leave the user-selectable contract unchanged. This retains
-        // the measured P2 contribution while avoiding redundant late profiles.
-        if selected
-            .as_ref()
-            .is_some_and(|resolution| quality_discovery_complete(&resolution.json, stable_attempts))
-        {
+        if analysis_contract_complete(&merged.json) {
+            timing.first_usable.get_or_insert_with(Instant::now);
+        }
+        if quality_discovery_complete(&merged.json, stable_attempts) {
             break;
         }
     }
@@ -1002,11 +1055,8 @@ fn quality_discovery_complete(value: &Value, stable_attempts: u8) -> bool {
     !media_metadata_needs_quality_fallback(value) || stable_attempts >= 2
 }
 
-fn analysis_selectable_signature(value: &Value) -> Vec<(String, String, bool)> {
-    media_formats(value)
-        .into_iter()
-        .map(|format| (format.id, format.resolution, format.audio_only))
-        .collect()
+fn selectable_video_count(value: &Value) -> usize {
+    super::formats::source_download_choices(value).0.len()
 }
 
 #[cfg(test)]
@@ -1214,6 +1264,40 @@ mod tests {
             "formats":[{"url":"https://cdn.example.test/x?expire=4102444800"}]
         });
         assert!(effective_stream_expiration(&value).is_some());
+    }
+
+    #[test]
+    fn nonempty_flat_playlist_needs_no_video_profiles() {
+        let inventory = serde_json::json!({
+            "_type":"playlist", "title":"Local example",
+            "entries":[null, {"id":"test", "url":"https://video.example.test/watch"}]
+        });
+        assert!(flat_playlist_ready(&inventory));
+        assert!(!flat_playlist_ready(
+            &serde_json::json!({"entries":[null, {"title":"Unavailable"}]})
+        ));
+        assert!(!flat_playlist_ready(
+            &serde_json::json!({"formats":[{"url":"https://video.example.test/file"}]})
+        ));
+    }
+
+    #[test]
+    fn successful_analysis_limits_optional_profiles_to_four_seconds() {
+        let timing = AnalysisTiming {
+            started: Instant::now(),
+            first_usable: None,
+            attempt_limit: Duration::from_secs(28),
+            total_limit: Duration::from_secs(50),
+        };
+        let at_10 = timing.started + Duration::from_secs(10);
+        assert_eq!(timing.attempt_budget(at_10), Some(Duration::from_secs(28)));
+        let mut timing = timing;
+        timing.first_usable = Some(at_10);
+        assert_eq!(
+            timing.attempt_budget(at_10 + Duration::from_millis(1500)),
+            Some(Duration::from_millis(2500))
+        );
+        assert_eq!(timing.attempt_budget(at_10 + Duration::from_secs(4)), None);
     }
 
     #[test]

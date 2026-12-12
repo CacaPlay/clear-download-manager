@@ -1,13 +1,17 @@
 use crate::*;
 
 #[tauri::command]
-pub(crate) fn choose_torrent_file(app: AppHandle) -> Result<Option<String>, String> {
-    crate::torrents::choose_torrent_file(app)
+pub(crate) fn choose_torrent_file(
+    app: AppHandle,
+    locale: Option<String>,
+) -> Result<Option<String>, String> {
+    crate::torrents::choose_torrent_file(app, locale.as_deref())
 }
 
 #[tauri::command]
 pub(crate) fn queue_torrent_download(
     source: String,
+    selection: Option<RequestedTorrentFiles>,
     app: AppHandle,
     state: State<'_, LocalState>,
 ) -> Result<DownloadQueueReceipt, String> {
@@ -15,7 +19,14 @@ pub(crate) fn queue_torrent_download(
         return Err(crate::components::torrent_engine_required_error());
     }
     let destination_root = crate::downloads::choose_job_download_root(&app, &state)?;
-    crate::torrents::queue_torrent_download(source, destination_root, state)
+    crate::torrents::queue_torrent_download(source, selection, destination_root, state)
+}
+
+#[tauri::command]
+pub(crate) async fn preview_torrent_files(source: String) -> Result<TorrentFilesPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::torrents::inspect_torrent_files(&source))
+        .await
+        .map_err(|_| "torrent_preview_unavailable".to_string())?
 }
 
 #[tauri::command]

@@ -10,7 +10,7 @@ pub(super) fn run_analysis_attempt<F>(
     is_tiktok: bool,
     analysis_retries: &str,
     extractor_retries: &str,
-    analysis_timeout: u64,
+    analysis_timeout: Duration,
     should_cancel: F,
 ) -> Result<Output, String>
 where
@@ -35,14 +35,14 @@ where
         command
             .arg("--flat-playlist")
             .arg("--playlist-end")
-            .arg("500");
+            .arg((super::MAX_PLAYLIST_ITEMS + 1).to_string());
     } else {
         command.arg("--no-playlist");
     }
     command.arg(parsed.as_str());
     command_output_with_timeout_cancelable_owned(
         &mut command,
-        Duration::from_secs(analysis_timeout),
+        analysis_timeout,
         "el análisis multimedia",
         should_cancel,
         None,

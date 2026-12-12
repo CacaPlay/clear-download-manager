@@ -435,7 +435,10 @@ function playlistItemStateLabel(item, active = false) {
 
 function renderPlaylistQueue() {
   if (!playlistList) return;
-  if (playlistTitle) playlistTitle.textContent = activePlaylistTitle || 'Playlist';
+  if (playlistTitle) {
+    playlistTitle.toggleAttribute('data-i18n-skip', Boolean(activePlaylistTitle));
+    playlistTitle.textContent = activePlaylistTitle || 'Playlist';
+  }
   const playableCount = activePlaylistQueue.filter(playlistItemPlayable).length;
   if (playlistSummary) {
     playlistSummary.textContent = activePlaylistQueue.length
@@ -451,7 +454,7 @@ function renderPlaylistQueue() {
     return `<button type="button" class="player-playlist-item ${active ? 'is-active' : ''} ${playable ? '' : 'is-unavailable'}" data-player-playlist-index="${index}" aria-current="${active ? 'true' : 'false'}" ${playable ? '' : 'disabled aria-disabled="true"'}>
       <span class="player-playlist-index">${index + 1}</span>
       <span class="player-playlist-thumb">${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ICONS.play}</span>
-      <span class="player-playlist-copy"><strong>${escapeHtml(item.title || `Elemento ${index + 1}`)}</strong><small>${escapeHtml(creator || 'Elemento de la playlist')}</small></span>
+      <span class="player-playlist-copy"><strong${item.title ? ' data-i18n-skip' : ''}>${escapeHtml(item.title || `Elemento ${index + 1}`)}</strong><small${creator ? ' data-i18n-skip' : ''}>${escapeHtml(creator || 'Elemento de la playlist')}</small></span>
       <span class="player-playlist-state">${escapeHtml(state)}</span>
     </button>`;
   }).join('');
@@ -892,8 +895,10 @@ function setAudioCard(snapshot = {}) {
   const thumbnail = String(snapshot.thumbnail || '').trim();
   audioCard.classList.toggle('has-artwork', Boolean(thumbnail));
   audioArtwork.src = thumbnail || '../assets/brand/clear-download-manager-celeste.webp';
-  audioArtwork.alt = snapshot.title ? `Carátula de ${snapshot.title}` : '';
+  // The adjoining title already names the audio item, so the artwork is decorative.
+  audioArtwork.alt = '';
   audioSourceLabel.textContent = currentSource === 'playlist' ? 'PLAYLIST' : 'ARCHIVO LOCAL';
+  audioTitleLabel.toggleAttribute('data-i18n-skip', Boolean(snapshot.title));
   audioTitleLabel.textContent = String(snapshot.title || 'Contenido de audio');
   audioSubtitleLabel.textContent = String(snapshot.detail || snapshot.message || 'Reproducción de audio local.');
 }
