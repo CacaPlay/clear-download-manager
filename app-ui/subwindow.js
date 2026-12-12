@@ -1,13 +1,17 @@
+import { MEDIA_OUTPUT_OPTIONS, constrainedVideoSelector, videoChoices } from './modules/media/output-options.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
 import { lucideIcon, playlistPrepLogo } from './assets/icons/lucide.js';
 import { applyAppearance, iconVariantForColor, loadStoredAppearance, storeAppearanceLocally } from './modules/appearance/index.js?v=0.95.0-verify-20260911-r4';
 import { bindAppearanceSync } from './modules/appearance/sync.js?v=0.95.0-verify-20260911-r4';
 import { bindDestinationPickerState, chooseDestinationDirectory } from './modules/downloads/destination-picker.js?v=0.45.1';
-import { loadLocale, resolveLocale } from './modules/i18n/index.js';
-import { localizeDom } from './modules/i18n/runtime.js';
+import { loadLocale, resolveLocale, saveLocale, setSystemLocale } from './modules/i18n/index.js';
+import { localizeDom, translateRuntimeText } from './modules/i18n/runtime.js';
 import { invokeWithOptionalComponent, optionalComponentProgressLabel, renderOptionalComponentProgress } from './modules/components/optional-install.js';
 
 migrateLegacyStorageNamespace();
+
+function activeLocale() { return resolveLocale(loadLocale()); }
+function tr(es, en) { return activeLocale() === 'en' ? en : es; }
 
 document.addEventListener('contextmenu', (event) => event.preventDefault(), true);
 
@@ -29,6 +33,8 @@ const sourceFromQuery = String(query.get('source') || '').trim();
 const abortController = new AbortController();
 const thumbnailCache = new Map();
 const analysisCache = new Map();
+const PLAYLIST_LIMIT = 1000;
+const AUTOMATIC_SIZE_LIMIT = 8;
 const subwindowLifecycle = [];
 function markSubwindowLifecycle(label) {
   const entry = { label, time: performance.now(), window: windowLabel };
@@ -85,25 +91,14 @@ function armSubwindowEntryFailSafe() {
   subwindowEntryStartTimer = window.setTimeout(() => startSubwindowEntry('entry-failsafe'), 700);
 }
 
-function applySubwindowLayoutTokens() {
-  const interfaceRatio = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ui-scale')) || 1;
-  const mediaThumbRatio = Math.max(36, 44 - Math.max(0, interfaceRatio - 1) * 32);
-  const mediaHeroPadding = Math.max(16, 22 - Math.max(0, interfaceRatio - 1) * 25);
-  const mediaUsesNaturalHeight = interfaceRatio > 1.08;
-  const rootStyle = document.querySelector('#subwindow-root')?.style || document.documentElement.style;
-  rootStyle.setProperty('--media-thumb-ratio', `${mediaThumbRatio.toFixed(2)}%`);
-  rootStyle.setProperty('--media-hero-padding', `${mediaHeroPadding.toFixed(2)}px`);
-  rootStyle.setProperty('--multimedia-grid-height', mediaUsesNaturalHeight ? 'auto' : '100%');
-  rootStyle.setProperty('--multimedia-grid-rows', mediaUsesNaturalHeight ? 'auto auto' : 'minmax(0,1.16fr) minmax(0,.94fr)');
-}
 const MEDIA_DOWNLOAD_PREFERENCES_KEY = 'cdm.media-download-preferences.v1';
-const MEDIA_OUTPUT_MODES = new Set(['video_mp4', 'video_webm', 'audio_best', 'audio_mp3', 'audio_m4a']);
-const VIDEO_QUALITY_VALUES = new Set(['best', '2160', '1440', '1080', '720', '480', '360', '240', '144']);
+const MEDIA_OUTPUT_MODES = new Set(MEDIA_OUTPUT_OPTIONS.map(([mode]) => mode));
 const PLAYLIST_FORMAT_OPTIONS = [
+  ['Original', 'Original'],
   ['MP3 320 kbps', 'MP3 320 kbps'],
   ['M4A', 'M4A'],
   ['Opus', 'Opus'],
-  ['MP3 V0', 'MP3 V0'],
+  ['FLAC', 'FLAC'],
   ['Video · MP4 720p', 'Video · MP4 720p'],
   ['Video · MP4 480p', 'Video · MP4 480p'],
   ['Video · MP4 1080p', 'Video · MP4 1080p'],
@@ -112,7 +107,7 @@ const PLAYLIST_FORMAT_OPTIONS = [
 
 function normalizeVideoQuality(value) {
   const quality = String(value || 'best');
-  return VIDEO_QUALITY_VALUES.has(quality) ? quality : 'best';
+  return /^\d{1,4}$/.test(quality) && Number(quality) > 0 && Number(quality) <= 8640 ? quality : 'best';
 }
 
 function videoSelectorForQuality(value) {
@@ -149,11 +144,18 @@ function loadMediaDownloadPreferences() {
     const outputMode = MEDIA_OUTPUT_MODES.has(value.outputMode) ? value.outputMode : 'video_mp4';
     return {
       outputMode,
+      audioMode: String(value.audioMode || '').startsWith('audio_') && MEDIA_OUTPUT_MODES.has(value.audioMode) ? value.audioMode : 'audio_best',
+      videoMode: String(value.videoMode || '').startsWith('video_') && MEDIA_OUTPUT_MODES.has(value.videoMode) ? value.videoMode : 'video_mp4',
       formatSelector: typeof value.formatSelector === 'string' ? value.formatSelector : '',
       videoQuality: normalizeVideoQuality(value.videoQuality || qualityFromText(value.formatSelector)),
       playlistFormat: typeof value.playlistFormat === 'string' && value.playlistFormat.trim()
+        && PLAYLIST_FORMAT_OPTIONS.some(([option]) => option === value.playlistFormat)
         ? value.playlistFormat
-        : 'MP3 320 kbps'
+        : value.playlistFormat === 'MP3 V0' ? 'MP3 320 kbps' : 'Original',
+      playlistAudio: PLAYLIST_FORMAT_OPTIONS.some(([option]) => option === value.playlistAudio && !option.startsWith('Video'))
+        ? value.playlistAudio : null,
+      playlistVideo: PLAYLIST_FORMAT_OPTIONS.some(([option]) => option === value.playlistVideo && option.startsWith('Video'))
+        ? value.playlistVideo : null
     };
   } catch {
     return { outputMode: 'video_mp4', formatSelector: '', videoQuality: 'best', playlistFormat: 'MP3 320 kbps' };
@@ -186,44 +188,52 @@ const state = {
   phase: 'Preparando enlace…',
   error: '',
   outputMode: handoffMediaPreferences.outputMode,
+  audioMode: storedMediaDownloadPreferences.audioMode || 'audio_best',
+  videoMode: storedMediaDownloadPreferences.videoMode || 'video_mp4',
+  videoFrameRate: 'auto',
   selectedFormat: handoffHasMediaPreference ? '' : storedMediaDownloadPreferences.formatSelector,
   videoQuality: handoffMediaPreferences.videoQuality,
   sessionConsent: false,
   cookiesPath: '',
   playlistFormat: storedMediaDownloadPreferences.playlistFormat,
+  playlistAudio: storedMediaDownloadPreferences.playlistAudio
+    || (!String(storedMediaDownloadPreferences.playlistFormat).startsWith('Video') ? storedMediaDownloadPreferences.playlistFormat : 'Original'),
+  playlistVideo: storedMediaDownloadPreferences.playlistVideo
+    || (String(storedMediaDownloadPreferences.playlistFormat).startsWith('Video') ? storedMediaDownloadPreferences.playlistFormat : 'Video · mejor disponible'),
   destination: 'Descargas\\Clear Download Manager',
+  mediaDirectories: {},
+  askForDownloadLocation: false,
   filename: handoffFilename,
   filenameTouched: false,
   useOriginalFileNames: true,
   formatError: '',
   items: [],
   sizeGeneration: 0,
-  sizeActive: 0,
   sizeQueue: [],
   submitted: false,
   analysisRequestId: 0,
   activeAnalysisRequestId: 0,
   componentProgress: null,
   closeRequested: false,
-  visibleStart: 0,
-  visibleEnd: 24,
-  visibleColumns: 2,
-  rowHeight: 111.875,
+  playlistFilter: '',
+  playlistFolder: '',
+  sizeRefine: false,
+  sizeWorkers: 0,
+  playlistRows: [],
+  visibleStart: -1,
+  visibleEnd: -1,
+  rowHeight: 76,
   listController: null
 };
 
 const invoke = async (command, args = {}) => {
   const call = window.__TAURI__?.core?.invoke;
-  if (!call) throw new Error('Tauri no disponible');
+  if (!call) throw new Error(tr('Tauri no disponible', 'Tauri is unavailable'));
   return call(command, args);
 };
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[character]));
-}
-
-function mediaReferenceIcon(kind) {
-  return `<span class="media-reference-art" data-media-art="${kind}" aria-hidden="true"></span>`;
 }
 
 function normalizedFormatLabel(value) {
@@ -237,7 +247,9 @@ function normalizedFormatLabel(value) {
 
 function playlistFormatOptions() {
   const selected = normalizedFormatLabel(state.playlistFormat);
-  return PLAYLIST_FORMAT_OPTIONS.map(([value, label]) => `<option value="${escapeHtml(value)}" ${normalizedFormatLabel(value) === selected ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+  return PLAYLIST_FORMAT_OPTIONS.filter(([value]) => normalizedFormatLabel(value).startsWith('video') !== playlistIsAudio())
+    .map(([value, label]) => mediaOption(value, label === 'Video · mejor disponible' ? tr('Mejor disponible', 'Best available') : label,
+      normalizedFormatLabel(value) === selected ? value : '')).join('');
 }
 
 function isTikTokSource(value) {
@@ -299,7 +311,7 @@ async function invokeMediaAnalysisWithRetry(url, generation = state.sizeGenerati
       lastError = error;
       if (error?.code === 'CDM_OPTIONAL_COMPONENT_FLOW_STOP') break;
       if (attempt >= attempts) break;
-      state.phase = `Reintentando análisis (${attempt + 1}/${attempts})…`;
+      state.phase = tr(`Reintentando análisis (${attempt + 1}/${attempts})…`, `Retrying analysis (${attempt + 1}/${attempts})…`);
       if (analysisIsCurrent(requestId, generation) && state.busy) render();
       await waitForAnalysisRetry(450 * attempt);
     }
@@ -373,7 +385,7 @@ function formatsForOutputMode(formats = mediaFormats(), mode = state.outputMode)
   if (mode === 'source') return source;
   const audio = outputModeIsAudio(mode);
   const matching = source.filter((format) => Boolean(format.audio_only) === audio);
-  return matching.length ? matching : source;
+  return matching;
 }
 
 function formatVideoHeight(format = {}) {
@@ -381,30 +393,21 @@ function formatVideoHeight(format = {}) {
   return match ? Number(match[1]) : 0;
 }
 
-function formatName(format = {}) {
-  return String(format.label || format.resolution || format.ext || 'Mejor disponible')
-    .replace(/\s*·?\s*vídeo\s*\+\s*audio/gi, '')
-    .trim() || 'Mejor disponible';
-}
-
-function formatLabel(format = {}) {
-  const label = formatName(format);
-  const size = formatBytes(format.filesize).replace(/^~/, '');
-  return size ? `${label} · aprox. ${size}` : label;
-}
-
-function formatCompatibilityMessage() {
-  return state.formatError ? 'Selecciona un formato y calidad compatibles.' : '';
-}
-
-function persistMediaDownloadPreferences() {
+function persistMediaDownloadPreferences(scope = 'media') {
   try {
-    localStorage.setItem(MEDIA_DOWNLOAD_PREFERENCES_KEY, JSON.stringify({
+    const previous = loadMediaDownloadPreferences();
+    const patch = scope === 'playlist' ? {
+      playlistFormat: state.playlistFormat || 'Original',
+      playlistAudio: state.playlistAudio,
+      playlistVideo: state.playlistVideo
+    } : {
       outputMode: MEDIA_OUTPUT_MODES.has(state.outputMode) ? state.outputMode : 'video_mp4',
+      audioMode: state.audioMode,
+      videoMode: state.videoMode,
       formatSelector: state.selectedFormat || '',
-      videoQuality: normalizeVideoQuality(state.videoQuality || qualityFromText(state.selectedFormat)),
-      playlistFormat: state.playlistFormat || 'MP3 320 kbps'
-    }));
+      videoQuality: normalizeVideoQuality(state.videoQuality || qualityFromText(state.selectedFormat))
+    };
+    localStorage.setItem(MEDIA_DOWNLOAD_PREFERENCES_KEY, JSON.stringify({ ...previous, ...patch }));
   } catch {}
 }
 
@@ -418,56 +421,63 @@ function chooseFormat() {
       || (formatVideoHeight(current) > 0 && formatVideoHeight(current) <= Number(state.videoQuality)))) return current;
   const compatible = formatsForOutputMode(formats);
   if (!audio && state.videoQuality !== 'best') {
-    const limit = Number(state.videoQuality);
-    const preferred = compatible
-      .map((format) => ({ format, height: Number(format.height || formatVideoHeight(format) || qualityFromText(format.label || format.id)) || 0 }))
-      .filter((entry) => entry.height > 0 && entry.height <= limit)
-      .sort((left, right) => right.height - left.height)[0]?.format;
-    if (preferred) {
-      state.selectedFormat = selectorMatchesQuality(preferred.id, state.videoQuality)
-        ? String(preferred.id || videoSelectorForQuality(state.videoQuality))
-        : videoSelectorForQuality(state.videoQuality);
-      state.formatError = '';
-      return preferred;
+    const match = currentVideoChoices().find((choice) => choice.height === Number(state.videoQuality));
+    if (match) {
+      state.selectedFormat = videoSelectorForQuality(state.videoQuality);
+      return { ...match, audio_only: false, id: state.selectedFormat };
     }
-    state.selectedFormat = videoSelectorForQuality(state.videoQuality);
-    state.formatError = `La calidad ${state.videoQuality}p no está disponible en esta fuente.`;
-    return null;
+    state.videoQuality = 'best';
   }
   const candidate = audio
     ? compatible.find((format) => String(format.id || '') === 'bestaudio/best' || /original\s*\/\s*mejor audio|mejor audio disponible/i.test(format.label || '')) || compatible[0]
     : compatible.find((format) => /mejor disponible/i.test(format.label || '') || String(format.id || '').startsWith('bestvideo*')) || compatible[0];
   state.selectedFormat = String(candidate?.id || 'bestvideo*+bestaudio/best');
-  return candidate || formats[0];
+  return candidate || (audio ? { id: 'bestaudio/best', audio_only: true } : formats[0]);
 }
 
 function selectedItems() { return state.items.filter((item) => item.selected); }
 
 function playlistSummary() {
   const selected = selectedItems();
-  if (!selected.length) return 'Sin elementos seleccionados';
-  const known = selected.filter((item) => Number(item.filesize) > 0);
-  const pending = selected.filter((item) => ['pending', 'analyzing'].includes(item.sizeStatus)).length;
-  const unknown = Math.max(0, selected.length - known.length - pending);
+  const valid = selected.filter((item) => Number.isSafeInteger(item.filesize) && item.filesize > 0);
+  const output = valid.some((item) => item.sizeBasis === 'output');
+  const known = valid.filter((item) => item.sizeBasis === (output ? 'output' : 'source'));
   if (!known.length) return '';
-  const total = known.reduce((sum, item) => sum + Number(item.filesize || 0), 0);
-  const partial = Boolean(pending || unknown || known.some((item) => item.filesizeEstimated));
-  if (pending || unknown) return `${formatBytes(total, true)} · parcial`;
-  return formatBytes(total, partial);
+  const total = known.reduce((sum, item) => sum + item.filesize, 0);
+  if (!Number.isSafeInteger(total)) return '';
+  const estimated = output || known.some((item) => item.sizeEstimated !== false);
+  const label = output
+    ? tr('Tamaño estimado de salida', 'Estimated output size')
+    : estimated ? tr('Tamaño aprox. del origen', 'Approx. source size') : tr('Tamaño del origen', 'Source size');
+  const coverage = known.length !== selected.length
+    ? ' · ' + tr(`${known.length} de ${selected.length} elementos`, `${known.length} of ${selected.length} items`)
+    : '';
+  return label + ': ' + formatBytes(total, estimated) + coverage;
+}
+
+function primePlaylistSize(item, analysis = item) {
+  const bytes = Number(analysis?.mp3_320_estimated_output_bytes);
+  const known = state.playlistFormat === 'MP3 320 kbps' && Number.isSafeInteger(bytes) && bytes > 0;
+  item.filesize = known ? bytes : null;
+  item.sizeBasis = known ? 'output' : '';
+  item.sizeEstimated = true;
+  item.sizeStatus = known ? 'known' : item.sourceUrl ? 'pending' : 'unknown';
+  return known;
 }
 
 function mapPlaylistItem(item, index) {
   const sourceUrl = String(item.selected_source_url || item.selectedSourceUrl || item.source_url || item.sourceUrl || '').trim();
   const sourceId = String(item.source_id || item.sourceId || `item-${index + 1}`);
-  return {
+  const mapped = {
     ...item,
-    id: sourceId,
+    id: `${index}:${sourceId}`,
+    position: index,
     sourceId,
     sourceUrl,
     selectedSourceUrl: String(item.selected_source_url || item.selectedSourceUrl || '').trim() || sourceUrl,
     metadataUrl: String(item.metadata_url || item.metadataUrl || '').trim(),
     title: String(item.title || `Elemento ${index + 1}`),
-    creator: String(item.creator || state.creator || 'Origen multimedia'),
+    creator: String(item.creator || state.creator || tr('Origen multimedia', 'Media source')),
     durationLabel: String(item.duration_label || item.durationLabel || '—'),
     expectedDurationSeconds: Number(item.duration_seconds || item.expectedDurationSeconds || 0) || null,
     thumbnail: String(item.thumbnail || ''),
@@ -475,59 +485,199 @@ function mapPlaylistItem(item, index) {
     resolutionState: String(item.resolution_state || item.resolutionState || ''),
     matchScore: Number(item.match_similarity || item.matchScore || 0),
     selected: item.selected !== false,
-    filesize: Number(item.filesize || 0) || null,
-    filesizeEstimated: Boolean(item.filesize_estimated || item.filesizeEstimated),
-    sizeStatus: Number(item.filesize || 0) > 0 ? 'known' : sourceUrl ? 'pending' : 'unknown'
   };
+  primePlaylistSize(mapped);
+  return mapped;
 }
 
-function rowProgressLabel(item) {
-  if (!item.sourceUrl) return 'Origen pendiente';
-  if (item.sizeStatus === 'analyzing' || item.sizeStatus === 'pending') return 'Analizando…';
-  if (item.resolutionState && !['ready', 'download_queued', 'completed'].includes(item.resolutionState)) return 'Revisar coincidencia';
-  return item.selected ? 'Preparado' : 'No seleccionado';
-}
-
-function playlistRow(item, index) {
-  const sourceThumbnail = safeThumbnail(item.thumbnail, item.id);
+function playlistRow(item) {
+  const sourceThumbnail = safeThumbnail(item.thumbnail);
   const thumbnail = sourceThumbnail || './assets/brand/clear-download-manager-celeste.webp';
   const thumbnailClass = sourceThumbnail ? '' : ' is-placeholder';
   const unresolved = !item.sourceUrl || (item.resolutionState && !['ready', 'download_queued', 'completed'].includes(item.resolutionState));
-  return `<article class="track-card ${item.selected ? 'selected is-selected' : ''} ${unresolved ? 'is-unresolved' : ''}" data-track-id="${escapeHtml(item.id)}" data-track-index="${index}" tabindex="0" aria-selected="${item.selected ? 'true' : 'false'}">
-    <label class="check ${item.selected ? 'on' : ''} track-check" aria-label="${item.selected ? 'Excluir' : 'Incluir'} ${escapeHtml(item.title)}"><input type="checkbox" data-role="item-check" ${item.selected ? 'checked' : ''}><span aria-hidden="true">${item.selected ? icon('check', 14) : ''}</span></label>
-    <span class="track-thumb"><img class="${thumbnailClass.trim()}" src="${escapeHtml(thumbnail)}" data-role="track-thumbnail" data-track-thumb-key="${escapeHtml(item.id)}" data-thumbnail-placeholder="${sourceThumbnail ? '0' : '1'}" alt="" loading="lazy" decoding="async"><button type="button" class="preview-play" data-action="preview-track" data-role="track-preview" aria-label="Reproducir ${escapeHtml(item.title)}" title="Vista previa">${icon('play')}</button><b class="duration">${escapeHtml(item.durationLabel)}</b></span>
-    <span class="track-copy"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.creator)}</span></span>
+  return `<article class="track-card ${item.selected ? 'selected is-selected' : ''} ${unresolved ? 'is-unresolved' : ''}" data-track-id="${escapeHtml(item.id)}" data-track-index="${item.position}" tabindex="0" aria-selected="${item.selected ? 'true' : 'false'}">
+    <label class="check ${item.selected ? 'on' : ''} track-check" aria-label="${item.selected ? tr('Excluir', 'Exclude') : tr('Incluir', 'Include')} ${escapeHtml(item.title)}"><input type="checkbox" data-role="item-check" ${item.selected ? 'checked' : ''}><span aria-hidden="true">${item.selected ? icon('check', 14) : ''}</span></label>
+    <span class="track-number" aria-hidden="true">${item.position + 1}</span>
+    <span class="track-thumb"><img class="${thumbnailClass.trim()}" src="${escapeHtml(thumbnail)}" data-role="track-thumbnail" data-track-thumb-key="${escapeHtml(item.id)}" data-thumbnail-placeholder="${sourceThumbnail ? '0' : '1'}" alt="" loading="lazy" decoding="async"><button type="button" class="preview-play" data-action="preview-track" data-role="track-preview" aria-label="${tr('Reproducir', 'Play')} ${escapeHtml(item.title)}" title="${tr('Vista previa', 'Preview')}">${icon('play')}</button><b class="duration">${escapeHtml(item.durationLabel)}</b></span>
+    <span class="track-copy"><strong data-i18n-skip>${escapeHtml(item.title)}</strong><span data-i18n-skip>${escapeHtml(item.creator)}</span></span>
   </article>`;
 }
 
 function playlistListMarkup() {
-  return `<div class="track-scroll" data-role="track-scroll" tabindex="0" aria-label="Elementos de la playlist"><div class="track-grid" data-role="track-content"></div></div>`;
+  return `<div class="track-scroll" data-role="track-scroll" tabindex="0" aria-label="${tr('Elementos de la playlist', 'Playlist items')}"><div class="track-grid" data-role="track-content"></div><p class="no-playlist-matches" data-role="no-playlist-matches" hidden>${tr('No hay coincidencias.', 'No matching items.')}</p></div>`;
+}
+
+function selectField(role, label, options, { description = '', disabled = false } = {}) {
+  return `<label class="field-group"><span class="field-label">${escapeHtml(label)}</span><div class="control select-control"><select data-role="${role}" ${disabled ? 'disabled' : ''} ${description ? `aria-describedby="${role}-hint"` : ''}>${options}</select>${icon('chevron-down')}</div>${description ? `<small class="inline-note" id="${role}-hint">${escapeHtml(description)}</small>` : ''}</label>`;
+}
+
+function mediaOption(value, label, selected) {
+  return `<option value="${escapeHtml(value)}" ${String(value) === String(selected) ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+}
+
+function choiceChips(action, label, pairs, selected) {
+  return `<fieldset class="choice-chips"><legend>${escapeHtml(label)}</legend><div>${pairs.map(([value, title]) =>
+    `<label><input type="radio" name="${action}" data-role="${action}" value="${escapeHtml(value)}" ${value === selected ? 'checked' : ''}><span>${escapeHtml(title)}</span></label>`
+  ).join('')}</div></fieldset>`;
+}
+
+function downloadPathMarkup(path) {
+  const full = displayWindowsPath(path);
+  const tail = full.match(/[^\\/]+$/)?.[0] || full;
+  const start = full.slice(0, -tail.length);
+  return `<span class="download-path" data-role="destination-path" title="${escapeHtml(full)}" aria-label="${escapeHtml(full)}"><span>${escapeHtml(start)}</span><strong>${escapeHtml(tail)}</strong></span>`;
+}
+
+function mediaDestinationScope() {
+  return state.kind === 'playlist' ? (playlistIsAudio() ? 'audio' : 'video') : outputModeIsAudio() ? 'audio' : 'video';
+}
+
+function destinationControl() {
+  if (state.askForDownloadLocation) return `<p class="inline-note">${tr('Se elegirá una carpeta al confirmar.', 'Choose a folder when confirming.')}</p>`;
+  return `<div class="control split">${downloadPathMarkup(state.mediaDirectories[mediaDestinationScope()] || state.destination)}<button type="button" class="btn" data-action="change-folder">${tr('Cambiar', 'Change')}</button></div>`;
+}
+
+function mediaModeLabel(mode, label) {
+  if (mode.startsWith('video_')) return mode === 'video_webm' ? 'WebM' : mode.slice(6).toUpperCase();
+  if (mode === 'audio_best') return tr('Original / mejor disponible', 'Original / best available');
+  return label;
+}
+
+function currentVideoChoices() {
+  return videoChoices(state.analysis?.video_choices, state.outputMode);
+}
+
+function eligibleFrameRates(choices = currentVideoChoices()) {
+  const height = Number(state.videoQuality);
+  return [...new Set(choices.filter((row) => !height || row.height === height)
+    .map((row) => row.frame_rate).filter(Boolean))].sort((a, b) => a - b);
+}
+
+function normalizeMediaAvailability() {
+  if (outputModeIsAudio()) return;
+  const choices = currentVideoChoices();
+  if (state.videoQuality !== 'best' && !choices.some((row) => row.height === Number(state.videoQuality))) {
+    state.videoQuality = 'best';
+  }
+  const rates = eligibleFrameRates(choices);
+  if (!rates.includes(Number(state.videoFrameRate))) state.videoFrameRate = 'auto';
+}
+
+function estimateMediaDownload() {
+  if (!state.analysis || state.kind === 'playlist' || state.direct) return '';
+  let source;
+  if (outputModeIsAudio()) {
+    // Audio queues can pin a specific source format ID. Prefer that exact
+    // candidate over the generic bitrate-based source description.
+    source = state.analysis.formats?.find((format) => format.audio_only && format.id === state.selectedFormat)
+      || state.analysis.source_audio;
+    // yt-dlp may pass through existing MP3 instead of re-encoding it to 320 kb/s.
+    if (state.outputMode === 'audio_mp3' && String(source?.audio_codec || '').toLowerCase() !== 'mp3') {
+      const output = formatBytes(state.analysis.mp3_320_estimated_output_bytes, true);
+      if (output) return tr('Tamaño estimado de salida', 'Estimated output size') + ': ' + output;
+    }
+  } else {
+    const height = Number(state.videoQuality);
+    const rate = Number(state.videoFrameRate);
+    // Auto MP4/MKV may be rewritten or use a provider-specific selector.
+    if (!height && !rate && state.outputMode !== 'video_webm') return '';
+    const candidates = currentVideoChoices().filter((row) => !rate || row.frame_rate === rate);
+    const matching = candidates.filter((row) => row.height === (height || candidates[0]?.height));
+    // Do not infer one arbitrary track size when multiple FPS groups match.
+    if (matching.length === 1) source = height ? matching[0] : { ...matching[0], filesize_estimated: true };
+  }
+  const estimated = source?.filesize_estimated !== false;
+  const bytes = formatBytes(source?.filesize, estimated);
+  const label = estimated ? tr('Tamaño aprox. del origen', 'Approx. source size') : tr('Tamaño del origen', 'Source size');
+  return bytes ? label + ': ' + bytes : '';
+}
+
+function audioSourceDescription() {
+  const source = state.analysis?.source_audio;
+  if (!source?.audio_codec) return '';
+  const bitrate = Number(source.bitrate_kbps) > 0 ? ` · ${Math.round(source.bitrate_kbps)} kb/s` : '';
+  return `${tr('Audio de origen', 'Source audio')}: ${String(source.audio_codec).slice(0, 34)}${bitrate}`;
+}
+
+function fpsUnavailableMessage(value) {
+  const rates = eligibleFrameRates();
+  if (rates.length === 1) {
+    const rate = rates[0];
+    if (value > rate) return tr('Esta opción solo llega a ' + rate + ' FPS.', 'This option only goes up to ' + rate + ' FPS.');
+    return tr('Esta opción está disponible a ' + rate + ' FPS de origen.', 'This option has a ' + rate + ' FPS source track.');
+  }
+  return tr('No se pudo confirmar una pista de ' + value + ' FPS para esta opción.',
+    'A ' + value + ' FPS source track could not be confirmed for this option.');
+}
+
+function frameRateField(rates) {
+  return `<fieldset class="choice-chips media-fps"><legend>FPS</legend><div>${[['auto', tr('Original', 'Original')], ['30', '30'], ['60', '60']].map(([value, label]) => {
+    if (value !== 'auto' && !rates.includes(Number(value))) {
+      const reason = escapeHtml(fpsUnavailableMessage(Number(value)));
+      return `<button type="button" class="blocked-fps" data-action="explain-fps" data-fps="${value}" aria-disabled="true" aria-description="${reason}" title="${reason}">${label}</button>`;
+    }
+    return `<label><input type="radio" name="fps" data-role="fps" value="${value}" ${value === state.videoFrameRate ? 'checked' : ''}><span>${label}</span></label>`;
+  }).join('')}</div></fieldset>`;
+}
+
+function showMediaHint(message) {
+  const status = root.querySelector('[data-role="media-hint"]');
+  if (!status) return;
+  window.clearTimeout(state.mediaHintTimer);
+  status.textContent = message;
+  state.mediaHintTimer = window.setTimeout(() => { status.textContent = ''; }, 3800);
+}
+
+function payloadSummary(audio, analysis) {
+  const size = estimateMediaDownload();
+  const codec = audioSourceDescription();
+  const displayedCodec = codec.replace(/mp4a\.40\.\d+/gi, 'AAC');
+  const quality = !audio && state.videoQuality !== 'best' ? state.videoQuality + 'p' : '';
+  const facts = audio ? [displayedCodec, analysis.duration_label, size] : size ? [size, quality] : [];
+  const known = facts.filter(Boolean).map((fact) => `<span>${escapeHtml(fact)}</span>`).join('');
+  return known ? `<div class="media-payload-summary" aria-label="${tr('Datos del archivo', 'File details')}">${known}</div>` : '';
 }
 
 function mediaMarkup() {
   const analysis = state.analysis || {};
-  chooseFormat();
+  const audio = outputModeIsAudio();
+  const rows = currentVideoChoices();
+  const rates = eligibleFrameRates(rows);
+  const heights = [...new Set(rows.map((row) => row.height))];
+  const mediaOptions = MEDIA_OUTPUT_OPTIONS.filter(([key]) => outputModeIsAudio(key) === audio);
+  const audioLabels = { audio_best: tr('Original', 'Original'), audio_mp3: 'MP3', audio_m4a: 'M4A', audio_opus: 'Opus', audio_flac: 'FLAC' };
+  const outputControl = choiceChips('output', tr('Formato de salida', 'Output format'),
+    mediaOptions.map(([key, label]) => [key, audio ? audioLabels[key] : mediaModeLabel(key, label)]), state.outputMode);
+  const qualityControl = selectField('quality', tr('Resolución', 'Resolution'), [mediaOption('best', tr('Mejor disponible', 'Best available'), state.videoQuality),
+    ...heights.map((height) => mediaOption(height, height + 'p', state.videoQuality))].join(''), { disabled: !heights.length });
+  const rateControl = frameRateField(rates);
   const sourceThumbnail = safeThumbnail(analysis.thumbnail);
   const thumbnail = sourceThumbnail || './assets/brand/clear-download-manager-celeste.webp';
-  const formats = formatsForOutputMode();
-  const formatOptions = formats.map((format) => `<option value="${escapeHtml(format.id || '')}" ${String(format.id || '') === state.selectedFormat ? 'selected' : ''}>${escapeHtml(formatLabel(format))}</option>`).join('');
-  const formatError = formatCompatibilityMessage();
-  const destinationLabel = displayWindowsPath(state.destination);
-  const destination = `<div class="control split"><span data-role="destination-path" title="${escapeHtml(destinationLabel)}">${escapeHtml(destinationLabel)}</span><button type="button" class="btn" data-action="change-folder">Cambiar</button></div>`;
   return `<div class="multimedia-grid">
-    <article class="panel accent-rail media-hero">
-      <div class="media-thumb"><img class="${sourceThumbnail ? '' : 'is-placeholder'}" src="${escapeHtml(thumbnail)}" data-role="thumbnail" data-thumbnail-placeholder="${sourceThumbnail ? '0' : '1'}" alt="Miniatura de ${escapeHtml(analysis.title || 'contenido multimedia')}" loading="eager" decoding="async"><button type="button" class="preview-play" data-action="preview" tabindex="0" aria-label="Reproducir vista previa">${icon('play')}</button><span class="duration">${escapeHtml(analysis.duration_label || '—')}</span></div>
-      <div class="media-copy"><div class="eyebrow">MULTIMEDIA · CONTENIDO</div><h2 class="media-title">${escapeHtml(analysis.title || 'Contenido multimedia')}</h2><div class="media-meta">${escapeHtml(analysis.creator || 'Origen multimedia')} · ${escapeHtml(analysis.duration_label || '—')}</div></div>
+    <article class="panel media-hero">
+      <div class="media-thumb"><img class="${sourceThumbnail ? '' : 'is-placeholder'}" src="${escapeHtml(thumbnail)}" data-role="thumbnail" data-thumbnail-placeholder="${sourceThumbnail ? '0' : '1'}" alt="" loading="eager" decoding="async">${analysis.duration_label ? `<b class="duration">${escapeHtml(analysis.duration_label)}</b>` : ''}</div>
+      <div class="media-copy"><h2 class="media-title" data-i18n-skip>${escapeHtml(analysis.title || tr('Contenido multimedia', 'Media content'))}</h2><p class="media-meta" data-i18n-skip>${escapeHtml(analysis.creator || tr('Origen multimedia', 'Media source'))}</p></div>
+      <button type="button" class="btn media-preview-button" data-action="preview" aria-label="${tr('Reproducir vista previa', 'Play preview')}">${icon('play')} ${tr('Vista previa', 'Preview')}</button>
     </article>
-    <section class="media-options">
-      <article class="panel"><div class="panel-head"><div class="icon-box media-art-icon" data-role="panel-icon-format">${mediaReferenceIcon('format')}</div><div><div class="panel-kicker">1. PREPARACIÓN</div><h2>Formato y calidad</h2></div></div>
-        <label class="field-group"><span class="field-label">Formato de salida</span><div class="control"><select data-role="output"><option value="video_mp4" ${state.outputMode === 'video_mp4' ? 'selected' : ''}>MP4 · vídeo</option><option value="video_webm" ${state.outputMode === 'video_webm' ? 'selected' : ''}>WebM · vídeo</option><option value="audio_best" ${state.outputMode === 'audio_best' ? 'selected' : ''}>Mejor audio disponible</option><option value="audio_mp3" ${state.outputMode === 'audio_mp3' ? 'selected' : ''}>MP3 320 kbps</option><option value="audio_m4a" ${state.outputMode === 'audio_m4a' ? 'selected' : ''}>M4A</option></select>${icon('chevron-down')}</div></label>
-         <label class="field-group"><span class="field-label">Calidad / formato</span><div class="control"><select data-role="quality">${formatOptions}</select>${icon('chevron-down')}</div>${formatError ? `<span class="inline-note" role="alert">${escapeHtml(formatError)}</span>` : ''}</label>
-      </article>
-      <article class="panel"><div class="panel-head"><div class="icon-box media-art-icon" data-role="panel-icon-destination">${mediaReferenceIcon('destination')}</div><div><div class="panel-kicker">2. DESTINO</div><h2>Destino y archivo</h2></div></div>
-        <label class="field-group"><span class="field-label">Guardar en</span>${destination}</label>
-        <label class="field-group"><span class="field-label">Nombre del archivo</span><div class="control"><input data-role="filename" aria-label="Nombre del archivo" value="${escapeHtml(state.filenameTouched ? state.filename : (state.useOriginalFileNames ? handoffFilename : ''))}" placeholder="${state.useOriginalFileNames ? 'Automático (título original)' : 'Nombre asignado por Clear'}" maxlength="180" autocomplete="off"></div></label>
-      </article>
+    <section class="media-options" aria-label="${tr('Opciones de descarga', 'Download options')}">
+      ${choiceChips('media-type', tr('Contenido', 'Content'), [['video', 'Video'], ['audio', 'Audio']], audio ? 'audio' : 'video')}
+      <div class="media-settings ${audio ? 'is-audio' : 'is-video'}">
+        <div class="media-fields">
+          <div class="media-option-card">${outputControl}</div>
+          ${audio ? (state.outputMode === 'audio_flac'
+            ? `<p class="inline-note audio-detail">${tr('FLAC no recupera calidad perdida en el audio de origen.', 'FLAC cannot restore audio quality lost in the source.')}</p>`
+            : state.outputMode === 'audio_mp3' ? `<div class="media-option-card media-fixed-quality"><span class="field-label">${tr('Calidad', 'Quality')}</span><strong>320 kb/s</strong></div>` : '')
+            : `<div class="media-option-card">${qualityControl}</div><div class="media-option-card">${rateControl}</div>`}
+        </div>
+        <div class="media-save">
+          <div class="media-destination field-group"><span class="field-label">${tr('Guardar en', 'Save to')}</span>${destinationControl()}</div>
+          <label class="media-name field-group"><span class="field-label">${tr('Nombre del archivo', 'File name')}</span><div class="control"><input data-role="filename" value="${escapeHtml(state.filenameTouched ? state.filename : (state.useOriginalFileNames ? handoffFilename : ''))}" placeholder="${state.useOriginalFileNames ? tr('Automático (título original)', 'Automatic (original title)') : tr('Nombre asignado por Clear', 'Name assigned by Clear')}" maxlength="180" autocomplete="off"></div></label>
+          ${audio ? payloadSummary(true, analysis) : ''}
+        </div>
+        ${audio ? '' : payloadSummary(false, analysis)}
+      </div>
+      ${state.formatError ? `<p class="inline-note" role="alert">${escapeHtml(state.formatError)}</p>` : ''}
+      <div class="media-hint" role="status" aria-live="polite" data-role="media-hint"></div>
     </section>
   </div>`;
 }
@@ -572,8 +722,7 @@ function httpCompactStateMarkup() {
   }
   const direct = state.direct;
   const descriptor = direct.descriptor || directFileDescriptor(direct.filename, direct.contentType);
-  const contentLength = Number(direct.contentLength || 0);
-  const knownSize = contentLength > 0 ? formatBytes(contentLength) : '';
+  const knownSize = formatBytes(direct.contentLength);
   const sizeMarkup = knownSize ? `<span class="http-file-size">${escapeHtml(knownSize)}</span>` : '';
   const destinationLabel = displayWindowsPath(state.destination);
   const destination = `<div class="http-compact-control"><span class="http-field-label">Guardar en</span><div class="control split"><span data-role="destination-path" title="${escapeHtml(destinationLabel)}">${escapeHtml(destinationLabel)}</span><button type="button" class="btn" data-action="change-folder">Cambiar</button></div></div>`;
@@ -589,36 +738,116 @@ function directMarkup() {
   const destination = `<div class="control split"><span data-role="destination-path" title="${escapeHtml(destinationLabel)}">${escapeHtml(destinationLabel)}</span><button type="button" class="btn" data-action="change-folder">Cambiar</button></div>`;
   const filename = state.direct?.filename || 'Descarga';
   const extension = (filename.match(/\.([a-z0-9]{1,10})$/i)?.[1] || 'FILE').toUpperCase();
+  const knownSize = formatBytes(state.direct?.contentLength);
+  const sizeFact = knownSize ? `<div class="fact"><span>${tr('Tamaño', 'Size')}</span><strong data-role="file-size">${escapeHtml(knownSize)}</strong></div>` : '';
   let domain = platformInfo(state.source)[1];
   try { domain = new URL(state.direct?.url || state.source).hostname; } catch {}
   return `<div class="http-layout">
     <article class="panel accent-rail http-info"><div class="file-hero"><div class="file-poster"><div class="file-sheet" data-role="file-ext">.${escapeHtml(extension)}</div></div><div><div class="eyebrow">ARCHIVO DISPONIBLE</div><h2 class="file-title" data-role="file-name">${escapeHtml(filename)}</h2><div class="file-domain">${escapeHtml(domain)}</div></div></div>
-      <div class="file-facts"><div class="fact"><span>Tipo de archivo</span><strong data-role="file-type">${escapeHtml(state.direct?.contentType || 'Archivo directo')}</strong></div><div class="fact"><span>Protocolo</span><strong>HTTPS/HTTP</strong></div><div class="fact"><span>Estado</span><strong>Listo para descargar</strong></div></div><div class="http-note">Se descargará como archivo original.</div></article>
+      <div class="file-facts"><div class="fact"><span>Tipo de archivo</span><strong data-role="file-type">${escapeHtml(state.direct?.contentType || 'Archivo directo')}</strong></div><div class="fact"><span>Protocolo</span><strong>HTTPS/HTTP</strong></div>${sizeFact}<div class="fact"><span>Estado</span><strong>Listo para descargar</strong></div></div><div class="http-note">Se descargará como archivo original.</div></article>
     <article class="panel http-destination"><div class="panel-head"><div class="icon-box" data-role="destination-icon">${icon('folder')}</div><div><div class="panel-kicker">DESTINO</div><h3>Destino y opciones</h3></div></div><label class="field-group"><span class="field-label">Guardar en</span>${destination}</label><label class="field-group"><span class="field-label">Nombre del archivo</span><div class="control"><input data-role="filename" aria-label="Nombre del archivo" value="${escapeHtml(state.filenameTouched ? state.filename : '')}" placeholder="${state.useOriginalFileNames ? 'Automático (nombre original)' : 'Nombre asignado por Clear'}" maxlength="180" autocomplete="off"></div></label></article>
   </div>`;
 }
 
+function playlistFooterStatus() {
+  const estimate = playlistSummary();
+  const count = selectedItems().length;
+  const selection = tr(`${count} seleccionados`, `${count} selected`);
+  return estimate ? `${selection} · ${estimate}` : selection;
+}
+
+function playlistConfirmLabel() {
+  const count = selectedItems().length;
+  return tr(`Descargar (${count})`, `Download (${count})`);
+}
+
+function playlistIsAudio() {
+  return !normalizedFormatLabel(state.playlistFormat).startsWith('video');
+}
+
+function playlistSelectionButton(all) {
+  const count = selectedItems().length;
+  return `<span class="check ${all ? 'on' : ''}" aria-hidden="true">${all ? icon('check', 14) : ''}</span><span data-role="selected-count">${tr(`${count} seleccionados`, `${count} selected`)}</span>`;
+}
+
 function playlistMarkup() {
-  const selected = selectedItems();
-  const unresolved = state.items.filter((item) => !item.sourceUrl || (item.resolutionState && !['ready', 'download_queued', 'completed'].includes(item.resolutionState))).length;
-  const destinationLabel = displayWindowsPath(state.destination);
-  const destination = `<div class="control split"><span data-role="destination-path" title="${escapeHtml(destinationLabel)}">${escapeHtml(destinationLabel)}</span><button type="button" class="btn" data-action="change-folder">Cambiar</button></div>`;
-  const allSelected = selected.length === state.items.length && state.items.length > 0;
-  return `<div class="playlist-layout"><article class="panel accent-rail playlist-main"><div class="playlist-summary"><div class="playlist-cover">${playlistPrepLogo(24)}<span class="count-badge">${state.items.length}</span></div><div><div class="eyebrow">PLAYLIST</div><h2 class="playlist-title">${escapeHtml(state.analysis?.title || 'Playlist')}</h2><div class="playlist-meta">${escapeHtml(state.analysis?.creator || 'Origen multimedia')} · ${state.items.length} elementos</div></div><div class="selection-count"><strong data-role="selected-count">${selected.length} / ${state.items.length}</strong><span>seleccionados</span></div></div><button type="button" class="select-all" data-action="select-all" aria-pressed="${allSelected}"><span class="check ${allSelected ? 'on' : ''}" data-role="select-all-check">${allSelected ? icon('check', 14) : ''}</span><span>${allSelected ? 'Todo seleccionado' : 'Seleccionar todo'}</span></button>${playlistListMarkup()}</article><aside class="panel playlist-side"><div class="panel-head"><div class="icon-box" data-role="side-icon">${icon('settings')}</div><div><div class="panel-kicker">OPCIONES</div><h3>Opciones comunes</h3></div></div><label class="field-group"><span class="field-label">Formato</span><div class="control"><select data-role="playlist-format">${playlistFormatOptions()}</select>${icon('chevron-down')}</div></label><label class="field-group"><span class="field-label">Guardar en</span>${destination}</label><div class="summary-box"><div><span>Elementos seleccionados</span><strong data-role="selected-summary">${selected.length} de ${state.items.length}</strong></div><div><span>Estado</span><strong>Listo para descargar</strong></div></div></aside></div>`;
+  const allSelected = selectedItems().length === state.items.length && state.items.length > 0;
+  const audio = playlistIsAudio();
+  const videoCaps = PLAYLIST_FORMAT_OPTIONS.filter(([value]) => normalizedFormatLabel(value).startsWith('video'));
+  const formatControl = audio
+    ? selectField('playlist-format', tr('Formato', 'Format'), playlistFormatOptions())
+    : selectField('playlist-format', tr('Resolución máxima · MP4', 'Maximum resolution · MP4'), videoCaps.map(([value]) => {
+      const height = qualityFromText(value);
+      return mediaOption(value, height && height !== 'best' ? height + 'p' : tr('Mejor disponible', 'Best available'), state.playlistFormat);
+    }).join(''), { description: tr('Cada video conserva sus FPS de origen.', 'Each video keeps its source frame rate.') });
+  const cover = safeThumbnail(state.analysis?.thumbnail || state.items.find((item) => item.thumbnail)?.thumbnail);
+  const total = state.analysis?.playlist_total_count;
+  const length = state.items.length;
+  const durations = state.items.map((item) => item.expectedDurationSeconds);
+  const minuteCount = durations.length && durations.every((value) => value > 0)
+    ? Math.round(durations.reduce((sum, value) => sum + value, 0) / 60) : 0;
+  const runtime = !minuteCount ? '' : (minuteCount >= 60 ? Math.floor(minuteCount / 60) + ' h ' : '') + (minuteCount % 60) + ' min';
+  const limited = state.analysis?.playlist_truncated
+    ? tr('Primeros ', 'First ') + length + (total > length ? tr(' de ', ' of ') + total : tr(' elementos', ' items'))
+    : length + tr(' elementos', ' items');
+  return `<div class="playlist-layout">
+    <section class="playlist-main">
+      <article class="panel playlist-summary">
+        <div class="playlist-cover" aria-hidden="true">${cover ? `<img src="${escapeHtml(cover)}" data-role="thumbnail" alt="" decoding="async">` : playlistPrepLogo(24)}</div>
+        <div class="playlist-copy"><h2 class="playlist-title" data-i18n-skip>${escapeHtml(state.analysis?.title || 'Playlist')}</h2>
+        <div class="playlist-meta"><span data-i18n-skip>${escapeHtml(state.analysis?.creator || tr('Origen multimedia', 'Media source'))}</span> · ${limited}${runtime ? " · " + runtime : ""}</div></div>
+      </article>
+      <div class="panel playlist-list">
+        <div class="playlist-prep-toolbar">
+          <button type="button" class="select-all" data-action="select-all" aria-pressed="${allSelected}" aria-label="${tr('Seleccionar todo', 'Select all')}">${playlistSelectionButton(allSelected)}</button>
+          <input type="search" data-role="playlist-filter" value="${escapeHtml(state.playlistFilter)}" placeholder="${tr('Buscar en la playlist…', 'Search in playlist…')}" aria-label="${tr('Buscar en la playlist', 'Search in playlist')}">
+        </div>
+        ${playlistListMarkup()}
+      </div>
+    </section>
+    <aside class="panel playlist-side">
+      <h3>${tr('Opciones de descarga', 'Download options')}</h3>
+      ${choiceChips('playlist-type', tr('Contenido', 'Content'), [['video', 'Video'], ['audio', 'Audio']], audio ? 'audio' : 'video')}
+      ${formatControl}
+      ${state.playlistFormat === 'FLAC' ? `<p class="inline-note">${tr('FLAC no recupera calidad perdida en el audio de origen.', 'FLAC cannot restore audio quality lost in the source.')}</p>` : ''}
+      <div class="field-group playlist-destination"><span class="field-label">${tr('Guardar en', 'Save to')}</span>${destinationControl()}</div>
+      <label class="field-group"><span class="field-label">${tr('Nombre de la carpeta', 'Folder name')}</span><div class="control"><input data-role="playlist-folder" maxlength="120" value="${escapeHtml(state.playlistFolder)}" autocomplete="off"></div></label>
+      <button type="button" class="btn playlist-size-button" data-action="refine-sizes" ${canRefineSizes() ? '' : 'hidden'}>${tr('Completar estimación de tamaño', 'Refine size estimate')}</button>
+    </aside>
+  </div>`;
+}
+
+function restoreControlFocus(role, value) {
+  const candidates = [...root.querySelectorAll(`[data-role="${CSS.escape(role)}"]`)];
+  const target = candidates.find((node) => node.value === value) || candidates.find((node) => node.checked) || candidates[0] || root.querySelector(`[data-action="${CSS.escape(role)}"]`);
+  target?.focus({ preventScroll: true });
+}
+
+function changePlaylistFormat(value, role) {
+  if (!PLAYLIST_FORMAT_OPTIONS.some(([format]) => format === value)) return;
+  state.playlistFormat = value;
+  if (playlistIsAudio()) state.playlistAudio = value;
+  else state.playlistVideo = value;
+  persistMediaDownloadPreferences('playlist');
+  state.sizeGeneration += 1;
+  state.sizeRefine = false;
+  for (const item of state.items) primePlaylistSize(item);
+  render();
+  restoreControlFocus(role, role === 'playlist-type' ? playlistIsAudio() ? 'audio' : 'video' : value);
+  startSizeAnalysis(state.sizeGeneration);
 }
 
 function render() {
+  const contentScroll = root.querySelector('.content')?.scrollTop || 0;
+  const listScroll = root.querySelector('[data-role="track-scroll"]')?.scrollTop || 0;
   const isPlaylist = state.kind === 'playlist' || state.analysis?.kind === 'playlist';
   const isDirect = Boolean(state.direct) && !isPlaylist;
-  if (!isPlaylist && !isDirect && state.analysis) chooseFormat();
+  if (!isPlaylist && !isDirect && state.analysis) { normalizeMediaAvailability(); chooseFormat(); }
   const confirmBlocked = state.busy || state.submitted || Boolean(state.error) || Boolean(state.formatError) || (!state.analysis && !state.direct) || (isPlaylist && !selectedItems().length);
-  const title = isHttpPreparation
-    ? 'Preparar descarga HTTP'
-    : isPlaylist
-      ? 'Preparar playlist'
-      : isDirect
-        ? 'Preparar descarga HTTP'
-        : 'Preparar contenido multimedia';
+  const title = isHttpPreparation || isDirect ? tr('Preparar descarga HTTP', 'Prepare HTTP download')
+    : isPlaylist ? tr('Preparar playlist', 'Prepare playlist') : tr('Preparar contenido multimedia', 'Prepare media download');
+  document.documentElement.lang = activeLocale();
+  document.title = `${title} · Clear Download Manager`;
   const httpCompact = isHttpPreparation;
   const brandIconVariant = iconVariantForColor(state.appearance?.accent || loadStoredAppearance().accent);
   const body = httpCompact
@@ -628,18 +857,23 @@ function render() {
     : !state.analysis && !state.direct
       ? `<section class="state-message">${icon('link')}<h2>Preparar una descarga</h2><p>Pega un enlace multimedia, playlist o archivo directo y pulsa Analizar.</p></section>`
       : isPlaylist ? playlistMarkup() : isDirect ? directMarkup() : mediaMarkup();
-  const confirmLabel = isPlaylist ? `Descargar ${selectedItems().length} seleccionados` : isDirect ? 'Iniciar descarga' : 'Descargar';
-  const titlebar = `<header class="titlebar" data-tauri-drag-region><div class="titlebar-left" data-tauri-drag-region><img class="cdm-brand-logo" data-cdm-brand-logo data-brand-icon-base="./assets/brand" src="./assets/brand/clear-download-manager-${brandIconVariant}.webp" alt="Clear Download Manager"><span>${title} - Clear Download Manager</span></div><div class="window-buttons">${httpCompact ? '' : `<button type="button" data-action="maximize" aria-label="Maximizar/restaurar" title="Maximizar/restaurar">${icon('maximize')}</button>`}<button type="button" data-action="close" aria-label="Cerrar" title="Cerrar">${icon('x')}</button></div></header>`;
+  const confirmLabel = isPlaylist ? playlistConfirmLabel() : isDirect ? tr('Iniciar descarga', 'Start download') : tr('Descargar', 'Download');
+  const titlebar = `<header class="titlebar" data-tauri-drag-region><div class="titlebar-left" data-tauri-drag-region><img class="cdm-brand-logo" data-cdm-brand-logo data-brand-icon-base="./assets/brand" src="./assets/brand/clear-download-manager-${brandIconVariant}.webp" alt="Clear Download Manager"><span>Clear Download Manager</span></div><div class="window-buttons">${httpCompact ? '' : `<button type="button" data-action="maximize" aria-label="Maximizar/restaurar" title="Maximizar/restaurar">${icon('maximize')}</button>`}<button type="button" data-action="close" aria-label="Cerrar" title="Cerrar">${icon('x')}</button></div></header>`;
   if (httpCompact) {
     root.innerHTML = `<section class="app-window http-compact-window" data-window-type="http" aria-labelledby="window-title">${titlebar}<main class="content http-compact-content"><h1 id="window-title" class="visually-hidden">${title}</h1>${body}</main></section>`;
   } else {
-    const footerStatus = state.busy ? 'Analizando contenido' : state.error ? 'No se puede confirmar esta fuente' : 'Listo para confirmar';
-    root.innerHTML = `<section class="app-window" data-window-type="${isPlaylist ? 'playlist' : 'multimedia'}" aria-labelledby="window-title">${titlebar}<section class="page-header"><div class="header-icon${isPlaylist ? '' : ' media-art-icon'}" data-role="header-icon">${isPlaylist ? playlistPrepLogo(24) : mediaReferenceIcon('download')}</div><div class="header-copy"><div class="eyebrow">CLEAR DOWNLOAD MANAGER · CENTRO DE DESCARGAS</div><h1 id="window-title">${title}</h1></div></section><form class="url-row" data-role="source-form"><div>${platformLogo(state.source)}</div><input class="url-input" data-role="url" value="${escapeHtml(state.source)}" placeholder="Pega un enlace multimedia, playlist o archivo directo" aria-label="Enlace de descarga"><button type="submit" class="btn" data-action="analyze" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Analizando…' : 'Analizar'}</button></form><main class="content" style="position:relative">${body}<div class="loading-overlay" data-role="loading-overlay" ${state.busy ? '' : 'hidden'}><div class="loading-card">${state.componentProgress ? renderOptionalComponentProgress(state.componentProgress) : `<div class="spinner"></div><strong data-role="loading-title">${escapeHtml(state.phase)}</strong><span data-role="loading-detail">Espera a que termine el análisis para confirmar la descarga.</span>`}</div></div></main><footer class="footer"><div class="status"><span class="status-dot"></span><span>${footerStatus}</span></div><div class="actions"><button type="button" class="btn" data-action="close">Cerrar</button><button type="button" class="btn primary strong" data-action="download" ${confirmBlocked ? 'disabled' : ''}>${confirmLabel}</button></div></footer></section>`;
+    const footerStatus = state.busy ? tr('Analizando contenido', 'Analyzing content')
+      : state.error ? tr('No se puede confirmar esta fuente', 'This source cannot be confirmed')
+      : isPlaylist && state.analysis ? playlistFooterStatus()
+      : tr('Listo para confirmar', 'Ready to confirm');
+    root.innerHTML = `<section class="app-window" data-window-type="${isPlaylist ? 'playlist' : 'multimedia'}" aria-labelledby="window-title">${titlebar}<h1 id="window-title" class="visually-hidden">${title}</h1><form class="url-row" data-role="source-form"><div>${platformLogo(state.source)}</div><input class="url-input" data-role="url" value="${escapeHtml(state.source)}" placeholder="Pega un enlace multimedia, playlist o archivo directo" aria-label="Enlace de descarga"><button type="submit" class="btn" data-action="analyze" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Analizando…' : 'Analizar'}</button></form><main class="content" style="position:relative">${body}<div class="loading-overlay" data-role="loading-overlay" ${state.busy ? '' : 'hidden'}><div class="loading-card">${state.componentProgress ? renderOptionalComponentProgress(state.componentProgress) : `<div class="spinner"></div><strong data-role="loading-title">${escapeHtml(state.phase)}</strong><span data-role="loading-detail">Espera a que termine el análisis para confirmar la descarga.</span>`}</div></div></main><footer class="footer"><div class="status"><span class="status-dot"></span><span data-role="footer-status">${escapeHtml(footerStatus)}</span></div><div class="actions"><button type="button" class="btn" data-action="close">${tr('Cancelar', 'Cancel')}</button><button type="button" class="btn primary strong" data-action="download" ${confirmBlocked ? 'disabled' : ''}>${confirmLabel}</button></div></footer></section>`;
   }
   // HTTP and multimedia renderers share the same runtime catalog.  Applying
   // it after either branch prevents compact HTTP states from retaining the
   // legacy Spanish labels while a window is rebuilt.
-  localizeDom(root, resolveLocale(loadLocale()));
+  localizeDom(root, activeLocale());
+  const contentViewport = root.querySelector('.content');
+  if (contentViewport && !state.busy) contentViewport.scrollTop = contentScroll;
   root.querySelector('.app-dot')?.remove();
   bindSubwindowThumbnailLifecycle();
   const titlebarNode = root.querySelector('.titlebar');
@@ -664,12 +898,16 @@ function render() {
     node.onclick = openMediaPreview;
     node.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openMediaPreview(); } };
   });
-  if (isPlaylist && !state.busy && !state.error) bindVirtualList();
+  if (isPlaylist && !state.busy && !state.error) {
+    bindVirtualList();
+    const list = root.querySelector('[data-role="track-scroll"]');
+    if (list && listScroll) { list.scrollTop = listScroll; renderVisibleRows(); }
+  }
 }
 
 function paintRow(itemId) {
   const row = document.querySelector(`[data-track-id="${CSS.escape(String(itemId))}"]`);
-  const item = state.items.find((entry) => String(entry.id) === String(itemId));
+  const item = state.items[Number(row?.dataset.trackIndex)];
   if (!row || !item) return;
   row.classList.toggle('selected', Boolean(item.selected));
   row.classList.toggle('is-selected', Boolean(item.selected));
@@ -681,19 +919,27 @@ function paintRow(itemId) {
     check.classList.toggle('on', Boolean(item.selected));
     const visual = check.querySelector('span');
     if (visual) visual.innerHTML = item.selected ? icon('check', 14) : '';
-    check.setAttribute('aria-label', `${item.selected ? 'Excluir' : 'Incluir'} ${item.title}`);
+    check.setAttribute('aria-label', `${item.selected ? tr('Excluir', 'Exclude') : tr('Incluir', 'Include')} ${item.title}`);
   }
 }
 
 function paintSummary() {
   const selected = selectedItems().length;
-  document.querySelectorAll('[data-role="selected-count"]').forEach((element) => { element.textContent = `${selected} / ${state.items.length}`; });
-  document.querySelectorAll('[data-role="selected-summary"]').forEach((element) => { element.textContent = `${selected} de ${state.items.length}`; });
   const submit = document.querySelector('[data-action="download"]');
-  if (submit) submit.disabled = state.busy || Boolean(state.error) || !selectedItems().length;
+  if (submit) {
+    submit.disabled = state.busy || Boolean(state.error) || !selected;
+    submit.textContent = playlistConfirmLabel();
+  }
+  const refine = root.querySelector('[data-action="refine-sizes"]');
+  if (refine) refine.hidden = !canRefineSizes();
+  const summary = document.querySelector('[data-role="footer-status"]');
+  if (summary && !state.busy && !state.error) summary.textContent = playlistFooterStatus();
   const selectAll = document.querySelector('[data-action="select-all"]');
   const allSelected = selected === state.items.length && state.items.length > 0;
-  if (selectAll) { selectAll.setAttribute('aria-pressed', String(allSelected)); selectAll.innerHTML = `<span class="check ${allSelected ? 'on' : ''}" data-role="select-all-check">${allSelected ? icon('check', 14) : ''}</span><span>${allSelected ? 'Todo seleccionado' : 'Seleccionar todo'}</span>`; }
+  if (selectAll) {
+    selectAll.setAttribute('aria-pressed', String(allSelected));
+    selectAll.innerHTML = playlistSelectionButton(allSelected);
+  }
 }
 
 function bindSubwindowThumbnailLifecycle() {
@@ -723,31 +969,31 @@ function bindSubwindowThumbnailLifecycle() {
   });
 }
 
+function filterPlaylistRows() {
+  const fold = (value) => String(value).normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
+  const query = fold(state.playlistFilter);
+  state.playlistRows = query ? state.items.filter(({title, creator}) => fold(`${title} ${creator}`).includes(query)) : state.items;
+  state.visibleStart = -1;
+  const list = root.querySelector('[data-role="track-scroll"]');
+  const empty = list?.querySelector('[data-role="no-playlist-matches"]');
+  if (empty) empty.hidden = state.playlistRows.length > 0;
+}
+
 function renderVisibleRows() {
-  const list = document.querySelector('[data-role="track-scroll"]');
-  const content = document.querySelector('[data-role="track-content"]');
+  const list = root.querySelector('[data-role="track-scroll"]');
+  const content = root.querySelector('[data-role="track-content"]');
   if (!list || !content) return;
-  const columns = 2;
-  // V5 track pitch is the fixed card height plus the grid gap. Keeping this
-  // measured pitch preserves the two-column virtualizer without inflating
-  // the visible grid or changing selection/scroll semantics.
-  const compact = list.clientWidth < 720;
-  const scale = Number.parseFloat(getComputedStyle(document.querySelector('#subwindow-root')).getPropertyValue('--ui-scale')) || 1;
-  const cardHeight = compact ? 92.875 : 101.875;
-  const rowGap = 10 * scale;
-  state.rowHeight = (cardHeight + 10) * scale;
-  const startRow = Math.max(0, Math.floor(list.scrollTop / state.rowHeight) - 2);
-  const endRow = startRow + Math.ceil(list.clientHeight / state.rowHeight) + 5;
-  const start = startRow * columns;
-  const end = Math.min(state.items.length, endRow * columns);
-  const totalRows = Math.max(1, Math.ceil(state.items.length / columns));
-  content.style.setProperty('--track-columns', String(columns));
-  content.style.height = `${Math.max(0, totalRows * state.rowHeight - rowGap)}px`;
-  content.style.paddingTop = `${startRow * state.rowHeight}px`;
-  content.style.paddingBottom = `${Math.max(0, (totalRows - endRow) * state.rowHeight)}px`;
-  if (state.visibleStart === start && state.visibleEnd === end && state.visibleColumns === columns && content.childElementCount) return;
-  state.visibleStart = start; state.visibleEnd = end; state.visibleColumns = columns;
-  content.innerHTML = state.items.slice(start, end).map((item, offset) => playlistRow(item, start + offset)).join('');
+  const scale = Number.parseFloat(getComputedStyle(root).getPropertyValue('--ui-scale')) || 1;
+  state.rowHeight = Number(getComputedStyle(list).getPropertyValue('--track-row-base')) * scale;
+  const start = Math.max(0, Math.floor(list.scrollTop / state.rowHeight) - 3);
+  const end = Math.min(state.playlistRows.length, start + Math.ceil(list.clientHeight / state.rowHeight) + 7);
+  if (state.visibleStart === start && state.visibleEnd === end) return;
+  state.visibleStart = start;
+  state.visibleEnd = end;
+  content.style.height = `${state.playlistRows.length * state.rowHeight}px`;
+  content.style.paddingTop = `${start * state.rowHeight}px`;
+  content.innerHTML = state.playlistRows.slice(start, end).map(playlistRow).join('');
+  localizeDom(content, activeLocale());
   bindSubwindowThumbnailLifecycle();
   content.querySelectorAll('img[data-track-thumb-key]').forEach((image) => {
     image.addEventListener('error', () => { image.src = './assets/brand/clear-download-manager-celeste.webp'; image.classList.add('is-fallback'); }, { once: true, signal: abortController.signal });
@@ -759,6 +1005,7 @@ function bindVirtualList() {
   state.listController = new AbortController();
   const list = document.querySelector('[data-role="track-scroll"]');
   if (!list) return;
+  filterPlaylistRows();
   list.addEventListener('scroll', () => { renderVisibleRows(); }, { passive: true, signal: state.listController.signal });
   list.addEventListener('wheel', (event) => { if (list.scrollHeight > list.clientHeight) event.stopPropagation(); }, { passive: true, signal: state.listController.signal });
   window.addEventListener('resize', () => { state.visibleStart = -1; renderVisibleRows(); }, { passive: true, signal: state.listController.signal });
@@ -771,15 +1018,16 @@ function friendlyAnalysisError(error, source = state.source) {
   const raw = String(error?.message || error || '').trim();
   const isTikTok = /tiktok\.com|\/tiktok\b/i.test(String(source || ''));
   if (/could not copy .*cookie|failed to copy .*cookie|cookie database|base de cookies/i.test(raw)) {
-    return 'No se pudo abrir la sesión de cookies del navegador. Se intentó continuar sin cookies; si la plataforma exige una sesión, cierra Brave/Chrome o configura un archivo Netscape en Ajustes y vuelve a analizar.';
+    return tr('No se pudo abrir la sesión de cookies del navegador. Se intentó continuar sin cookies.', 'Could not read the browser session. The app tried again without cookies.');
   }
   if (/html_direct_unsupported/i.test(raw)) {
-    return 'El enlace devolvió una página web, no el archivo solicitado. Busca el botón de descarga de la página y copia el enlace directo del archivo.';
+    return tr('El enlace devolvió una página web. Copia el enlace directo al archivo.', 'This link returned a web page. Copy the direct link to the file.');
   }
   if (isTikTok && /unexpected response|webpage request|yt-dlp|github\.com\/yt-dlp/i.test(raw)) {
-    return 'TikTok no pudo entregar los metadatos en este momento. Comprueba que el video sea publico y vuelve a intentarlo.';
+    return tr('TikTok no entregó los metadatos. Comprueba que el video sea público y vuelve a intentarlo.', 'TikTok did not return metadata. Check that the video is public and try again.');
   }
-  return raw.length > 700 ? `${raw.slice(0, 700)}…` : raw || 'No se pudo analizar el enlace.';
+  const short = raw.length > 700 ? `${raw.slice(0, 700)}…` : raw;
+  return translateRuntimeText(short, activeLocale()) || tr('No se pudo analizar el enlace.', 'The link could not be analyzed.');
 }
 
 function normalizeDirectInspection(result) {
@@ -806,17 +1054,21 @@ async function analyzeSource() {
   state.activeAnalysisRequestId = requestId;
   state.sizeGeneration += 1;
   state.sizeQueue = [];
-  state.sizeActive = 0;
   state.error = '';
   state.componentProgress = null;
   state.analysis = null;
   state.direct = null;
+  state.playlistFilter = '';
+  state.playlistFolder = '';
+  state.sizeRefine = false;
+  analysisCache.clear();
   state.busy = true;
-  state.phase = 'Analizando la fuente…';
+  state.phase = tr('Analizando la fuente…', 'Analyzing source…');
   render();
   const generation = state.sizeGeneration;
   try {
     const inspected = await invoke('inspect_download_url', { url: source });
+    if (!analysisIsCurrent(requestId, generation)) return;
     const inspectedContentType = String(inspected?.content_type || '').toLowerCase();
     const inspectedIsHtml = inspected?.kind === 'html_page'
       || inspectedContentType.includes('text/html')
@@ -829,15 +1081,17 @@ async function analyzeSource() {
       || sourceLooksPlaylist(source)
     );
     if (shouldResolveMedia) {
-      state.phase = sourceLooksPlaylist(source) ? 'Analizando elementos de la playlist…' : 'Resolviendo metadatos multimedia…';
+      state.phase = sourceLooksPlaylist(source)
+        ? tr('Analizando elementos de la playlist…', 'Analyzing playlist items…')
+        : tr('Resolviendo metadatos multimedia…', 'Resolving media metadata…');
       const media = await invokeMediaAnalysisWithRetry(inspected?.normalized_url || source, generation, requestId);
       if (!analysisIsCurrent(requestId, generation)) return;
       state.analysis = media;
       state.kind = media?.kind === 'playlist' ? 'playlist' : 'media';
       state.title = String(media?.title || 'Contenido multimedia');
-      state.creator = String(media?.creator || 'Origen multimedia');
-      state.outputMode = state.kind === 'playlist' ? 'playlist' : state.outputMode;
-      state.items = Array.isArray(media?.items) ? media.items.slice(0, 500).map(mapPlaylistItem) : [];
+      state.creator = String(media?.creator || tr('Origen multimedia', 'Media source'));
+      state.playlistFolder = String(media?.title || '').slice(0, 120);
+      state.items = Array.isArray(media?.items) ? media.items.slice(0, PLAYLIST_LIMIT).map(mapPlaylistItem) : [];
       state.busy = false;
       render();
       if (state.kind === 'playlist') startSizeAnalysis(generation);
@@ -859,54 +1113,83 @@ async function analyzeSource() {
 function selectedFormatForItem(result) {
   const formats = Array.isArray(result?.formats) ? result.formats : [];
   const label = normalizedFormatLabel(state.playlistFormat);
+  if (/original|flac|opus|mp3/.test(label)) return formats.find((format) => format.id === 'bestaudio/best')
+    || formats.find((format) => format.audio_only);
   if (label.includes('m4a')) return formats.find((format) => /m4a/i.test(`${format.ext || ''} ${format.label || ''}`)) || formats.find((format) => format.audio_only);
-  if (label.includes('video')) return formats.find((format) => !format.audio_only && /1080|mejor|best/i.test(`${format.id || ''} ${format.label || ''}`)) || formats.find((format) => !format.audio_only);
+  if (label.includes('video')) {
+    const cap = Number(qualityFromText(label)) || Infinity;
+    // Playlists use a resolution cap, not an exact per-item promise.
+    const choices = videoChoices(result?.video_choices, 'video_mp4').filter((row) => row.height <= cap);
+    const matching = choices.filter((row) => row.height === choices[0]?.height);
+    return matching.length === 1 ? matching[0] : null;
+  }
   return formats.find((format) => format.audio_only) || formats[0];
 }
 
-async function pumpSizeAnalysis(generation) {
-  if (generation !== state.sizeGeneration) return;
-  while (state.sizeActive < 2 && state.sizeQueue.length) {
-    const item = state.items.find((entry) => entry.id === state.sizeQueue.shift());
-    if (!item || !item.selected || !item.sourceUrl) continue;
+function canRefineSizes() {
+  return !state.sizeRefine && state.items.some((item) => item.selected && item.sourceUrl && item.sizeStatus === 'pending' && !state.sizeQueue.includes(item));
+}
+
+function pumpSizeAnalysis(generation) {
+  if (generation !== state.sizeGeneration || state.closeRequested) return;
+  while (state.sizeWorkers < 2 && state.sizeQueue.length) {
+    const item = state.sizeQueue.shift();
+    if (!item.selected || !item.sourceUrl || item.sizeStatus !== 'pending') continue;
     const url = item.selectedSourceUrl || item.sourceUrl;
-    item.sizeStatus = 'analyzing'; state.sizeActive += 1; paintRow(item.id); paintSummary();
+    item.sizeStatus = 'analyzing';
+    state.sizeWorkers += 1;
     const cached = analysisCache.get(url);
     const task = cached
       ? Promise.resolve(cached)
       : invokeMediaAnalysisWithRetry(url, generation).then((result) => {
-        if (result) analysisCache.set(url, result);
+        if (result && generation === state.sizeGeneration) {
+          analysisCache.set(url, result);
+          while (analysisCache.size > 160) analysisCache.delete(analysisCache.keys().next().value);
+        }
         return result;
       });
     task.then((result) => {
       if (generation !== state.sizeGeneration) return;
-      const format = selectedFormatForItem(result);
-      item.filesize = Number(format?.filesize || 0) || null;
-      item.filesizeEstimated = Boolean(format?.filesize_estimated) || /mp3|opus/i.test(state.playlistFormat);
+      if (primePlaylistSize(item, result)) return;
+      const format = state.playlistFormat === 'MP3 320 kbps' ? null : selectedFormatForItem(result);
+      const bytes = Number(format?.filesize);
+      item.filesize = Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
+      item.sizeBasis = item.filesize ? 'source' : '';
+      // Playlist jobs select tracks by generic rules, not exact format IDs.
+      item.sizeEstimated = true;
       item.sizeStatus = item.filesize ? 'known' : 'unknown';
     }).catch(() => { if (generation === state.sizeGeneration) item.sizeStatus = 'unknown'; }).finally(() => {
-      if (generation === state.sizeGeneration) {
-        state.sizeActive = Math.max(0, state.sizeActive - 1);
-        paintRow(item.id); paintSummary(); window.setTimeout(() => pumpSizeAnalysis(generation), 80);
+      state.sizeWorkers = Math.max(0, state.sizeWorkers - 1);
+      if (generation === state.sizeGeneration) paintSummary();
+      if (!state.closeRequested) {
+        const current = state.sizeGeneration;
+        window.setTimeout(() => pumpSizeAnalysis(current), 80);
       }
     });
   }
 }
 
 function startSizeAnalysis(generation = state.sizeGeneration) {
-  state.sizeGeneration = generation;
-  state.sizeQueue = state.items.filter((item) => item.selected && item.sourceUrl && item.sizeStatus !== 'known').map((item) => item.id);
-  window.setTimeout(() => pumpSizeAnalysis(generation), 150);
+  if (generation !== state.sizeGeneration) return;
+  const candidates = state.items.filter((item) => item.selected && item.sourceUrl && item.sizeStatus === 'pending');
+  state.sizeQueue = state.sizeRefine ? candidates : candidates.slice(0, AUTOMATIC_SIZE_LIMIT);
+  paintSummary();
+  if (state.sizeQueue.length) window.setTimeout(() => pumpSizeAnalysis(generation), 150);
 }
 
 async function chooseDestination() {
   if (previewMode) return;
   try {
-    const value = await chooseDestinationDirectory(invoke);
+    const scope = state.direct || isHttpPreparation ? null : mediaDestinationScope();
+    const value = await chooseDestinationDirectory(invoke, scope);
     if (value) {
+      if (scope) { state.mediaDirectories[scope] = String(value); render(); restoreControlFocus('change-folder', ''); return; }
       state.destination = String(value);
       const label = displayWindowsPath(state.destination);
-      document.querySelectorAll('[data-role="destination-path"]').forEach((node) => { node.textContent = label; node.title = label; });
+      document.querySelectorAll('[data-role="destination-path"]').forEach((node) => {
+        if (node.classList.contains('download-path')) node.outerHTML = downloadPathMarkup(state.destination);
+        else { node.textContent = label; node.title = label; }
+      });
     }
   } catch (error) { showError(error); }
 }
@@ -931,34 +1214,26 @@ function showError(error) {
 async function confirmDownload() {
   const isPlaylist = state.kind === 'playlist' || state.analysis?.kind === 'playlist';
   if (state.busy || state.submitted || state.error || (!state.analysis && !state.direct) || (isPlaylist && !selectedItems().length)) return;
-  if (!isPlaylist && !state.direct && state.selectedFormat) {
-    const requested = mediaFormats().find((candidate) => String(candidate.id || '') === String(state.selectedFormat));
-    if (!requested || outputModeIsAudio() !== Boolean(requested.audio_only)) {
-      state.formatError = 'Selecciona un formato y calidad compatibles.';
-      render();
-      return;
-    }
-  }
   state.formatError = '';
   const format = !isPlaylist && !state.direct ? chooseFormat() : null;
   if (!isPlaylist && !state.direct && (!format || outputModeIsAudio() !== Boolean(format.audio_only))) {
-    state.formatError = state.formatError || 'Selecciona una calidad disponible.';
+    state.formatError = state.formatError || tr('Selecciona una calidad disponible.', 'Select an available quality.');
     render();
     return;
   }
   state.submitted = true;
-  state.busy = true; state.phase = 'Enviando al pipeline local…'; render();
+  state.busy = true; state.phase = tr('Añadiendo a la cola…', 'Adding to queue…'); render();
   try {
     if (state.kind === 'playlist') {
       const items = selectedItems().map((item) => ({ sourceId: item.sourceId, sourceUrl: item.sourceUrl, metadataUrl: item.metadataUrl, selectedSourceUrl: item.selectedSourceUrl, resolutionState: item.resolutionState || 'ready', providerId: item.providerId, title: item.title, creator: item.creator, thumbnail: item.thumbnail, durationLabel: item.durationLabel, expectedDurationSeconds: item.expectedDurationSeconds }));
-      await invokeWithOptionalComponent(invoke, 'queue_playlist_selection', { playlistTitle: state.analysis?.title || 'Playlist', items, format: state.playlistFormat }, { onProgress: updateComponentInstallProgress });
+      await invokeWithOptionalComponent(invoke, 'queue_playlist_selection', { playlistTitle: state.analysis?.title || 'Playlist', folderName: state.playlistFolder.trim() || null, items, format: state.playlistFormat }, { onProgress: updateComponentInstallProgress });
     } else if (state.direct) {
       await invoke('queue_http_download', { url: state.direct.url, filename: state.filenameTouched && state.filename.trim() ? httpFilenameForQueue() : null, extensionFilename: handoffFilename || state.direct.filename, extensionMime: null, extensionExpectedExtension: null });
     } else {
       const selectedSelector = state.videoQuality !== 'best' && selectorHasUnsafeBestFallback(state.selectedFormat, state.videoQuality)
         ? videoSelectorForQuality(state.videoQuality)
         : (state.selectedFormat || format?.id || videoSelectorForQuality(state.videoQuality));
-      await invokeWithOptionalComponent(invoke, 'queue_media_download_secure', { url: state.source, title: state.analysis?.title || 'Contenido multimedia', thumbnail: state.analysis?.thumbnail || null, formatSelector: selectedSelector, outputMode: state.outputMode, expectedDurationSeconds: Number(state.analysis?.duration_seconds || 0) || null, filename: state.filenameTouched && state.filename.trim() ? state.filename.trim() : null, useBraveCookies: Boolean(state.sessionConsent), cookiesPath: state.cookiesPath || null }, { onProgress: updateComponentInstallProgress });
+      await invokeWithOptionalComponent(invoke, 'queue_media_download_secure', { url: state.source, title: state.analysis?.title || 'Contenido multimedia', thumbnail: state.analysis?.thumbnail || null, formatSelector: constrainedVideoSelector(state.outputMode, state.videoQuality, state.videoFrameRate, { exactHeight: !outputModeIsAudio() && state.videoQuality !== 'best' }) || selectedSelector, outputMode: state.outputMode, expectedDurationSeconds: Number(state.analysis?.duration_seconds || 0) || null, filename: state.filenameTouched && state.filename.trim() ? state.filename.trim() : null, useBraveCookies: Boolean(state.sessionConsent), cookiesPath: state.cookiesPath || null }, { onProgress: updateComponentInstallProgress });
     }
     state.busy = false;
     // The preparation surface is only for choosing options. Once confirmed,
@@ -998,7 +1273,14 @@ document.addEventListener('click', (event) => {
     return;
   }
   if (action === 'download') { void confirmDownload(); return; }
+  if (action === 'explain-fps') { showMediaHint(fpsUnavailableMessage(Number(actionNode.dataset.fps))); return; }
   if (action === 'retry-analysis') { void analyzeSource(); return; }
+  if (action === 'refine-sizes') {
+    state.sizeRefine = true;
+    startSizeAnalysis();
+    root.querySelector('[data-action="download"]')?.focus({preventScroll:true});
+    return;
+  }
   if (action === 'change-folder') { void chooseDestination(); return; }
   if (action === 'preview-track') {
     const preview = actionNode;
@@ -1024,6 +1306,7 @@ document.addEventListener('click', (event) => {
     document.querySelectorAll('[data-track-id]').forEach((row) => {
       const item = state.items.find((entry) => String(entry.id) === String(row.dataset.trackId));
       row.classList.toggle('selected', Boolean(item?.selected)); row.classList.toggle('is-selected', Boolean(item?.selected));
+      row.setAttribute('aria-selected', String(Boolean(item?.selected)));
       const input = row.querySelector('[data-role="item-check"]'); if (input) input.checked = Boolean(item?.selected);
       const visual = row.querySelector('.track-check'); if (visual) { visual.classList.toggle('on', Boolean(item?.selected)); visual.querySelector('span').innerHTML = item?.selected ? icon('check', 14) : ''; }
     });
@@ -1048,29 +1331,46 @@ document.addEventListener('change', (event) => {
     const item = state.items.find((entry) => String(entry.id) === String(event.target.closest('[data-track-id]')?.dataset.trackId));
     if (item) { item.selected = event.target.checked; paintRow(item.id); paintSummary(); if (item.selected) startSizeAnalysis(); }
   }
-  if (event.target.matches('[data-role="output"]')) { state.outputMode = event.target.value; state.selectedFormat = ''; state.formatError = ''; if (outputModeIsAudio()) state.videoQuality = 'best'; chooseFormat(); persistMediaDownloadPreferences(); render(); }
-  if (event.target.matches('[data-role="quality"]')) {
-    const formats = formatsForOutputMode();
-    const candidate = formats.find((format) => String(format.id || '') === String(event.target.value || ''));
-    if (!candidate || outputModeIsAudio() !== Boolean(candidate.audio_only)) { state.formatError = 'Selecciona un formato y calidad compatibles.'; render(); return; }
-    state.formatError = '';
-    state.selectedFormat = String(candidate.id || '');
-    const option = event.target.selectedOptions?.[0];
-    const selectedQuality = qualityFromText(`${option?.textContent || ''} ${event.target.value}`);
-    if (selectedQuality !== 'best') {
-      state.videoQuality = selectedQuality;
-      if (!selectorMatchesQuality(state.selectedFormat, selectedQuality)) state.selectedFormat = videoSelectorForQuality(selectedQuality);
+  if (['media-type', 'output', 'fps', 'quality'].includes(event.target.dataset.role)) {
+    const role = event.target.dataset.role;
+    const value = event.target.value;
+    if (role === 'media-type') state.outputMode = value === 'audio' ? state.audioMode : state.videoMode;
+    if (role === 'output' && MEDIA_OUTPUT_MODES.has(value)) {
+      state.outputMode = value;
+      if (outputModeIsAudio()) state.audioMode = value;
+      else state.videoMode = value;
     }
+    if (role === 'fps') state.videoFrameRate = value;
+    if (role === 'quality') state.videoQuality = normalizeVideoQuality(value);
+    state.selectedFormat = '';
+    state.formatError = '';
+    normalizeMediaAvailability();
+    chooseFormat();
     persistMediaDownloadPreferences();
+    render();
+    restoreControlFocus(role, value);
   }
-  if (event.target.matches('[data-role="playlist-format"]')) { state.playlistFormat = event.target.value; persistMediaDownloadPreferences(); state.sizeGeneration += 1; state.sizeActive = 0; state.items.forEach((item) => { if (item.sizeStatus !== 'unknown') item.sizeStatus = 'pending'; }); render(); startSizeAnalysis(state.sizeGeneration); }
+  if (event.target.matches('[data-role="playlist-format"]')) changePlaylistFormat(event.target.value, 'playlist-format');
+  if (event.target.matches('[data-role="playlist-type"]')) changePlaylistFormat(event.target.value === 'audio' ? state.playlistAudio : state.playlistVideo, 'playlist-type');
 }, { signal: abortController.signal });
 
 document.addEventListener('input', (event) => {
+  if (event.target.matches('[data-role="playlist-filter"]')) {
+    state.playlistFilter = event.target.value;
+    filterPlaylistRows();
+    const list = root.querySelector('[data-role="track-scroll"]');
+    if (list) list.scrollTop = 0;
+    renderVisibleRows();
+  }
+  if (event.target.matches('[data-role="playlist-folder"]')) state.playlistFolder = event.target.value;
   if (event.target.matches('[data-role="filename"]')) {
     state.filename = String(event.target.value || '').slice(0, 180);
     state.filenameTouched = true;
   }
+}, { signal: abortController.signal });
+
+window.addEventListener('storage', () => {
+  if (document.documentElement.lang !== activeLocale()) render();
 }, { signal: abortController.signal });
 
 window.addEventListener('beforeunload', () => {
@@ -1087,14 +1387,22 @@ window.addEventListener('beforeunload', () => {
 
 async function bootstrap() {
   void bindDestinationPickerState();
+  try {
+    const [languages, preference] = await Promise.all([
+      invoke('get_system_ui_languages').catch(() => null),
+      invoke('get_experience_settings').catch(() => null)
+    ]);
+    if (Array.isArray(languages) && languages.length) setSystemLocale(languages);
+    if (['system', 'en', 'es'].includes(preference?.locale)) saveLocale(preference.locale);
+  } catch {}
+  document.documentElement.lang = activeLocale();
   applyAppearance(loadStoredAppearance(), { updateNativeIcon: false });
   await bindAppearanceSync({
     getAppearance: () => state.appearance || loadStoredAppearance(),
-    onAppearance: (next) => { state.appearance = next; storeAppearanceLocally(next); applyAppearance(next, { updateNativeIcon: false }); applySubwindowLayoutTokens(); },
-    onSystemTheme: () => { applyAppearance(state.appearance || loadStoredAppearance(), { updateNativeIcon: false }); applySubwindowLayoutTokens(); }
+    onAppearance: (next) => { state.appearance = next; storeAppearanceLocally(next); applyAppearance(next, { updateNativeIcon: false }); },
+    onSystemTheme: () => { applyAppearance(state.appearance || loadStoredAppearance(), { updateNativeIcon: false }); }
   });
   try { state.appearance = await invoke('get_appearance_settings'); applyAppearance(state.appearance || loadStoredAppearance(), { updateNativeIcon: false }); } catch { state.appearance = loadStoredAppearance(); }
-  applySubwindowLayoutTokens();
   try {
     const session = await invoke('media_session_settings');
     state.sessionConsent = Boolean(session?.useBraveCookies);
@@ -1104,6 +1412,8 @@ async function bootstrap() {
     const settings = await invoke('desktop_settings');
     if (settings?.downloads_dir) state.destination = settings.downloads_dir;
     state.useOriginalFileNames = settings?.downloadBehavior?.useOriginalFileNames !== false;
+    state.askForDownloadLocation = Boolean(settings?.downloadBehavior?.askForDownloadLocation);
+    state.mediaDirectories = { audio: settings?.mediaAudioDirectory, video: settings?.mediaVideoDirectory };
   } catch {}
   render();
   markSubwindowLifecycle('dom-rendered');

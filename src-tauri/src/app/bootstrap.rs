@@ -87,17 +87,32 @@ pub(crate) fn acquire_instance_lock(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn tray_menu(app: &AppHandle, locale: &str) -> tauri::Result<Menu<tauri::Wry>> {
+    let (show_text, hide_text, quit_text) = if locale == "es" {
+        (
+            "Abrir Clear Download Manager",
+            "Ocultar en la bandeja",
+            "Salir completamente",
+        )
+    } else {
+        ("Open Clear Download Manager", "Hide to tray", "Exit")
+    };
+    let show = MenuItem::with_id(app, "show", show_text, true, None::<&str>)?;
+    let hide = MenuItem::with_id(app, "hide", hide_text, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
+    Menu::with_items(app, &[&show, &hide, &quit])
+}
+
+pub(crate) fn refresh_tray_locale(app: &AppHandle, locale: &str) -> tauri::Result<()> {
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        tray.set_menu(Some(tray_menu(app, locale)?))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn install_tray(app: &App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(
-        app,
-        "show",
-        "Abrir Clear Download Manager",
-        true,
-        None::<&str>,
-    )?;
-    let hide = MenuItem::with_id(app, "hide", "Ocultar en la bandeja", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Salir completamente", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &hide, &quit])?;
+    let locale = crate::commands::settings::application_ui_locale(app.handle());
+    let menu = tray_menu(app.handle(), locale)?;
     let mut tray = TrayIconBuilder::with_id(MAIN_TRAY_ID);
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
@@ -142,6 +157,8 @@ pub(crate) fn prepare_full_exit(app: &AppHandle) {
     if EXIT_REQUESTED.swap(true, Ordering::SeqCst) {
         return;
     }
+
+    crate::subwindows::flush_manager_and_media_geometry(app);
 
     let state = app.state::<LocalState>();
     let process_ids = state

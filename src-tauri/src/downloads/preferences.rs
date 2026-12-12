@@ -88,11 +88,12 @@ pub(crate) fn choose_job_download_root(
         .get_or_init(|| Mutex::new(()))
         .try_lock()
         .map_err(|_| "Ya hay un selector de destino abierto".to_string())?;
-    let selected = app
-        .dialog()
-        .file()
-        .set_title("Elegir carpeta para esta descarga")
-        .blocking_pick_folder();
+    let title = if crate::commands::settings::application_ui_locale(app) == "es" {
+        "Elegir carpeta para esta descarga"
+    } else {
+        "Choose a folder for this download"
+    };
+    let selected = app.dialog().file().set_title(title).blocking_pick_folder();
     let Some(selected) = selected else {
         return Err(DOWNLOAD_LOCATION_CANCELLED.into());
     };
@@ -168,4 +169,55 @@ pub(crate) fn original_or_generated_filename(
         .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| "bin".into());
     format!("descarga.{extension}")
+}
+
+pub(crate) const MEDIA_VIDEO_DIRECTORY_KEY: &str = "media_video_directory_v1";
+pub(crate) const MEDIA_AUDIO_DIRECTORY_KEY: &str = "media_audio_directory_v1";
+
+pub(crate) fn media_directory_setting(output_mode: &str) -> &'static str {
+    if output_mode.starts_with("audio_") {
+        MEDIA_AUDIO_DIRECTORY_KEY
+    } else {
+        MEDIA_VIDEO_DIRECTORY_KEY
+    }
+}
+
+pub(crate) fn read_media_directory(connection: &Connection, key: &str) -> Option<PathBuf> {
+    connection
+        .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .ok()
+        .flatten()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_dir())
+}
+
+#[cfg(test)]
+mod media_directory_tests {
+    use super::*;
+
+    #[test]
+    fn remembered_media_destinations_are_separate_and_ignore_missing_paths() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)", [])
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        conn.execute(
+            "INSERT INTO settings VALUES (?1,?2)",
+            params![MEDIA_AUDIO_DIRECTORY_KEY, temp.path().to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO settings VALUES (?1,?2)",
+            params![MEDIA_VIDEO_DIRECTORY_KEY, "relative"],
+        )
+        .unwrap();
+        assert_eq!(
+            read_media_directory(&conn, media_directory_setting("audio_flac")).as_deref(),
+            Some(temp.path())
+        );
+        assert!(read_media_directory(&conn, media_directory_setting("video_mp4")).is_none());
+    }
 }

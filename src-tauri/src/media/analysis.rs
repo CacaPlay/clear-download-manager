@@ -3,11 +3,13 @@ use std::sync::Arc;
 use serde_json::Value;
 use tauri::AppHandle;
 
+use super::formats::mp3_320_estimated_output_bytes;
 use super::{
     duration_label, first_string, media_formats, resolver, thumbnail_from,
     validate_media_session_options, MediaAnalysisSnapshot, MediaItemSnapshot, MediaSessionOptions,
+    MAX_PLAYLIST_ITEMS,
 };
-use crate::WindowOperation;
+use crate::{json_number_as_u64, WindowOperation};
 
 pub(super) fn snapshot_from_json(json: Value) -> MediaAnalysisSnapshot {
     let entries = json.get("entries").and_then(Value::as_array);
@@ -21,7 +23,7 @@ pub(super) fn snapshot_from_json(json: Value) -> MediaAnalysisSnapshot {
         .map(|values| {
             values
                 .iter()
-                .take(500)
+                .take(MAX_PLAYLIST_ITEMS)
                 .enumerate()
                 .map(|(index, item)| {
                     let source_id = {
@@ -66,6 +68,7 @@ pub(super) fn snapshot_from_json(json: Value) -> MediaAnalysisSnapshot {
                             item.get("duration").and_then(Value::as_f64),
                         ),
                         duration_seconds: item.get("duration").and_then(Value::as_f64),
+                        mp3_320_estimated_output_bytes: mp3_320_estimated_output_bytes(item),
                         thumbnail: thumbnail_from(item),
                         provider: String::new(),
                         playlist_position: Some(index as u32 + 1),
@@ -81,6 +84,12 @@ pub(super) fn snapshot_from_json(json: Value) -> MediaAnalysisSnapshot {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let playlist_total_count = entries.and_then(|values| {
+        json_number_as_u64(json.get("playlist_count")).filter(|count| *count >= values.len() as u64)
+    });
+    let playlist_truncated = entries.is_some_and(|values| values.len() > MAX_PLAYLIST_ITEMS)
+        || playlist_total_count.is_some_and(|count| count > MAX_PLAYLIST_ITEMS as u64);
+    let (video_choices, source_audio) = super::formats::source_download_choices(&json);
     MediaAnalysisSnapshot {
         kind: kind.into(),
         title: first_string(&json, &["title", "fulltitle"]),
@@ -88,8 +97,17 @@ pub(super) fn snapshot_from_json(json: Value) -> MediaAnalysisSnapshot {
         thumbnail: thumbnail_from(&json),
         duration_label: duration_label(json.get("duration").and_then(Value::as_f64)),
         duration_seconds: json.get("duration").and_then(Value::as_f64),
+        mp3_320_estimated_output_bytes: if kind == "video" {
+            mp3_320_estimated_output_bytes(&json)
+        } else {
+            None
+        },
         formats: media_formats(&json),
+        video_choices,
+        source_audio,
         items,
+        playlist_total_count,
+        playlist_truncated,
         resolver: "yt-dlp local".into(),
     }
 }
@@ -129,4 +147,27 @@ pub(crate) fn analyze_media_url_with_session_options(
 ) -> Result<MediaAnalysisSnapshot, String> {
     let resolved = resolver::resolve_analysis(url, app, session, operation)?;
     Ok(snapshot_from_json(resolved.json))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_retains_thousand_tracks_and_reports_real_truncation() {
+        let entries = (0..=MAX_PLAYLIST_ITEMS)
+            .map(|index| serde_json::json!({"id":format!("item-{index}"),"url":"https://video.example.test/watch","duration":3.0}))
+            .collect::<Vec<_>>();
+        let snapshot =
+            snapshot_from_json(serde_json::json!({"title":"Local test","entries":entries}));
+        assert_eq!(snapshot.items.len(), 1000);
+        assert_eq!(snapshot.items[999].playlist_position, Some(1000));
+        assert_eq!(
+            snapshot.items[0].mp3_320_estimated_output_bytes,
+            Some(120_000)
+        );
+        assert!(snapshot.playlist_truncated);
+        // 1001 is the extraction sentinel, not a declared provider total.
+        assert!(snapshot.playlist_total_count.is_none());
+    }
 }

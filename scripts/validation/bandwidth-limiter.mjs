@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isValidBandwidthLimit } from '../../app-ui/modules/settings/bandwidth-profile.js';
 import { configureSettings, settingsMarkup } from '../../app-ui/modules/settings/index.js';
 
 const read = (path) => fs.readFileSync(path, 'utf8');
@@ -34,7 +35,7 @@ check('IPC get debe existir exactamente una vez en handler', occurrences(lib, 'c
 check('IPC save debe existir exactamente una vez en handler', occurrences(lib, 'commands::settings::save_bandwidth_settings') === 1);
 check('Comando get ausente', occurrences(commands, 'fn get_bandwidth_settings') === 1);
 check('Comando save ausente', occurrences(commands, 'fn save_bandwidth_settings') === 1);
-check('Frontend podría aceptar números no enteros o fuera de rango', main.includes('Number.isSafeInteger(value)') && main.includes('Number.isSafeInteger(bytesPerSecond)') && main.includes('bytesPerSecond < 64_000') && main.includes('bytesPerSecond > 10_000_000_000'));
+check('Frontend podría aceptar números no enteros o fuera de rango', main.includes('Number.isSafeInteger(value)') && main.includes('isValidBandwidthLimit(bytesPerSecond)') && [64_000, 10_000_000_000].every(isValidBandwidthLimit) && ![63_999, 64_000.1, 10_000_000_001].some(isValidBandwidthLimit));
 check('La extensión no debe poseer setting de bandwidth', !/bandwidth/i.test(extension));
 
 function renderFor(bandwidthSettings, editorMode = null) {
@@ -60,6 +61,7 @@ const presetMarkup = renderFor({ mode: 'limited', bytesPerSecond: 5_000_000 });
 const customMarkup = renderFor({ mode: 'limited', bytesPerSecond: 3_000_000 }, 'custom');
 check('UI no comunica máximo por descarga', unlimitedMarkup.includes('Máximo por descarga'));
 check('UI no comunica nuevas/reanudadas', unlimitedMarkup.includes('Se aplicará a descargas nuevas y reanudadas.'));
+check('Perfil rápido no ofrece activar o desactivar según el estado', unlimitedMarkup.includes('Limitar a') && presetMarkup.includes('Quitar límite') && presetMarkup.includes('data-bandwidth-profile-toggle'));
 check('Preset 5 MB/s no queda seleccionado', presetMarkup.includes('value="5000000" selected'));
 check('Editor personalizado incompleto', customMarkup.includes('bandwidth-custom-value') && customMarkup.includes('bandwidth-custom-unit') && customMarkup.includes('save-bandwidth-custom'));
 check('UI usa Mb/s en lugar de MB/s', !unlimitedMarkup.includes('Mb/s'));

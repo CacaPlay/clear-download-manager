@@ -2,8 +2,10 @@ import { migrateLegacyStorageNamespace } from '../modules/runtime/storage-migrat
 import { loadStoredAppearance, storeAppearanceLocally } from '../modules/appearance/index.js?v=0.95.0-verify-20260911-r4';
 import { bindAppearanceSync } from '../modules/appearance/sync.js?v=0.95.0-verify-appearance';
 import { applyBrandIconVariant, iconVariantForColor } from '../modules/appearance/index.js?v=0.95.0-verify-20260911-r4';
-import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
+import { LOCALE_STORAGE_KEY, loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { localizeDom } from '../modules/i18n/runtime.js';
+import { freshPreviewCapacityMbps } from './quality-policy.js';
+import { classifyPreviewFailure, previewFailureMessage, selectPreviewAttempt } from './preview-failure.js';
 
 migrateLegacyStorageNamespace();
 
@@ -71,11 +73,16 @@ function localizePlayerDom() {
   playerLocalizationQueued = true;
   queueMicrotask(() => {
     playerLocalizationQueued = false;
-    localizeDom(document, resolveLocale(loadLocale()));
+    const locale = resolveLocale(loadLocale());
+    document.documentElement.lang = locale;
+    localizeDom(document, locale);
   });
 }
 const playerLocalizationObserver = new MutationObserver(localizePlayerDom);
 playerLocalizationObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['title', 'aria-label', 'placeholder', 'data-tooltip'] });
+window.addEventListener('storage', (event) => {
+  if (event.key === LOCALE_STORAGE_KEY || event.key === null) localizePlayerDom();
+});
 localizePlayerDom();
 const playerLifecycle = [];
 function markPlayerLifecycle(label) {
@@ -112,15 +119,16 @@ let currentSource = activePreviewUrl ? 'preview' : activePlaylistBatchId ? 'play
 let loadGeneration = 0;
 let mediaGeneration = 0;
 let refreshTimer = 0;
-let youtubeIframeApiPromise = null;
+
 let youtubePlayer = null;
 let youtubeTimelineTimer = 0;
 let youtubeFallbackTimer = 0;
 let previewStageTimer = 0;
-let youtubeFallbackAttempted = false;
 let onlineEmbedPlatform = '';
 let activePreviewAudioUrl = '';
 let onlinePreviewStage = 'idle';
+let previewResolution = null;
+let attemptedPreviewStreams = new Set();
 let dualPreviewState = null;
 let naturalWidth = 854;
 let naturalHeight = 480;
@@ -208,7 +216,7 @@ function invokeWithTimeout(command, args, timeoutMs) {
     const timer = window.setTimeout(() => {
       if (settled) return;
       settled = true;
-      reject(new Error(`La resolucion de la vista previa supero ${Math.round(timeoutMs / 1000)} segundos.`));
+      reject(Object.assign(new Error('Preview resolution timed out'), { code: 'PREVIEW_TIMEOUT' }));
     }, timeoutMs);
     invoke(command, args).then((value) => {
       if (settled) return;
@@ -260,24 +268,6 @@ function youtubeVideoId(value) {
   } catch {
     return '';
   }
-}
-
-function loadYoutubeIframeApi() {
-  if (window.YT?.Player) return Promise.resolve(window.YT);
-  if (youtubeIframeApiPromise) return youtubeIframeApiPromise;
-  youtubeIframeApiPromise = new Promise((resolve, reject) => {
-    const previous = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      previous?.();
-      window.YT?.Player ? resolve(window.YT) : reject(new Error('La API de YouTube no quedó disponible'));
-    };
-    const script = document.createElement('script');
-    script.src = 'https://www.youtube.com/iframe_api';
-    script.async = true;
-    script.onerror = () => reject(new Error('No se pudo cargar la API oficial de YouTube'));
-    document.head.append(script);
-  });
-  return youtubeIframeApiPromise;
 }
 
 function clearPlayerUiIdleTimer() {
@@ -447,7 +437,10 @@ function playlistItemStateLabel(item, active = false) {
 
 function renderPlaylistQueue() {
   if (!playlistList) return;
-  if (playlistTitle) playlistTitle.textContent = activePlaylistTitle || 'Playlist';
+  if (playlistTitle) {
+    playlistTitle.toggleAttribute('data-i18n-skip', Boolean(activePlaylistTitle));
+    playlistTitle.textContent = activePlaylistTitle || 'Playlist';
+  }
   const playableCount = activePlaylistQueue.filter(playlistItemPlayable).length;
   if (playlistSummary) {
     playlistSummary.textContent = activePlaylistQueue.length
@@ -463,7 +456,7 @@ function renderPlaylistQueue() {
     return `<button type="button" class="player-playlist-item ${active ? 'is-active' : ''} ${playable ? '' : 'is-unavailable'}" data-player-playlist-index="${index}" aria-current="${active ? 'true' : 'false'}" ${playable ? '' : 'disabled aria-disabled="true"'}>
       <span class="player-playlist-index">${index + 1}</span>
       <span class="player-playlist-thumb">${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ICONS.play}</span>
-      <span class="player-playlist-copy"><strong>${escapeHtml(item.title || `Elemento ${index + 1}`)}</strong><small>${escapeHtml(creator || 'Elemento de la playlist')}</small></span>
+      <span class="player-playlist-copy"><strong${item.title ? ' data-i18n-skip' : ''}>${escapeHtml(item.title || `Elemento ${index + 1}`)}</strong><small${creator ? ' data-i18n-skip' : ''}>${escapeHtml(creator || 'Elemento de la playlist')}</small></span>
       <span class="player-playlist-state">${escapeHtml(state)}</span>
     </button>`;
   }).join('');
@@ -599,8 +592,7 @@ function previewQualityHeight(quality) {
 function readStoredPreviewCapacityMbps() {
   try {
     const value = JSON.parse(localStorage.getItem(PREVIEW_NETWORK_METRICS_KEY) || '{}');
-    const observed = Number(value?.observedMbps);
-    return Number.isFinite(observed) && observed > 0 ? observed : 0;
+    return freshPreviewCapacityMbps(value);
   } catch { return 0; }
 }
 
@@ -905,8 +897,10 @@ function setAudioCard(snapshot = {}) {
   const thumbnail = String(snapshot.thumbnail || '').trim();
   audioCard.classList.toggle('has-artwork', Boolean(thumbnail));
   audioArtwork.src = thumbnail || '../assets/brand/clear-download-manager-celeste.webp';
-  audioArtwork.alt = snapshot.title ? `Carátula de ${snapshot.title}` : '';
+  // The adjoining title already names the audio item, so the artwork is decorative.
+  audioArtwork.alt = '';
   audioSourceLabel.textContent = currentSource === 'playlist' ? 'PLAYLIST' : 'ARCHIVO LOCAL';
+  audioTitleLabel.toggleAttribute('data-i18n-skip', Boolean(snapshot.title));
   audioTitleLabel.textContent = String(snapshot.title || 'Contenido de audio');
   audioSubtitleLabel.textContent = String(snapshot.detail || snapshot.message || 'Reproducción de audio local.');
 }
@@ -1157,11 +1151,10 @@ function prepareSinglePreview(snapshot, generation, reason = '', streamKind = 'p
   }, { once: true });
   armPreviewStageTimeout(generation, lowQuality ? 'low' : 'progressive', 10000, () => {
     if (lowQuality) {
-      onlinePreviewStage = 'failed';
-      setState('Vista previa no disponible', 'El flujo seguro de baja calidad tampoco respondió. La descarga normal sigue disponible.', 'error');
+      showYoutubeManualFallback(activePreviewUrl, generation, { code: 'PREVIEW_TIMEOUT' });
       return;
     }
-    void fallbackFromProgressive(activePreviewUrl, generation, 'timeout');
+    void fallbackFromProgressive(activePreviewUrl, generation, { code: 'PREVIEW_TIMEOUT' });
   });
   video.load();
 }
@@ -1221,7 +1214,7 @@ function prepareDualPreview(snapshot, generation, shouldPlay = true, preserveMut
     void startPreviewPlayback();
   }, { once: true });
   armPreviewStageTimeout(generation, 'adaptive', 12000, () => {
-    void fallbackFromLowProgressive(activePreviewUrl, generation, 'adaptive-timeout');
+    void fallbackFromLowProgressive(activePreviewUrl, generation, { code: 'PREVIEW_TIMEOUT' });
   });
   setControlsEnabled(false);
   video.load();
@@ -1278,11 +1271,15 @@ async function startPreviewPlayback({ userInitiated = false } = {}) {
 
 function applySnapshotHeading({ title = '', subtitle = '', source = 'LOCAL' } = {}) {
   const safeTitle = title || 'Contenido multimedia';
+  document.querySelector('title')?.toggleAttribute('data-i18n-skip', Boolean(title));
   document.title = `${safeTitle} · Clear Download Manager`;
+  titleLabel.toggleAttribute('data-i18n-skip', Boolean(title));
   titleLabel.textContent = safeTitle;
   sourceLabel.textContent = source;
   detailSourceLabel.textContent = source === 'VISTA PREVIA' ? 'VISTA PREVIA ONLINE' : source.startsWith('PLAYLIST') ? source : 'ARCHIVO LOCAL';
-  heading.querySelector('h1').textContent = safeTitle;
+  const headingTitle = heading.querySelector('h1');
+  headingTitle.toggleAttribute('data-i18n-skip', Boolean(title));
+  headingTitle.textContent = safeTitle;
   updateQualityLabel();
   heading.querySelector('p').textContent = subtitle || (source === 'VISTA PREVIA' ? 'Reproducción temporal sin descargar.' : 'Archivo multimedia local.');
   localizeDom(heading, resolveLocale(loadLocale()));
@@ -1353,138 +1350,117 @@ async function loadJob(jobId, { preservePlaylist = false } = {}) {
 }
 
 async function loadDirectPreview(sourceUrl, generation, reason = '', streamKind = 'best') {
-  const snapshot = await invokeWithTimeout('player_online_preview_snapshot', { url: sourceUrl }, 15000);
+  // Variants in a snapshot are alternatives, not separate resolution jobs.
+  // Retrying the same rejected IPC call hid the original failure and replayed
+  // identical temporary URLs. Start only one native lookup per navigation.
+  previewResolution ??= invokeWithTimeout('player_online_preview_snapshot', { url: sourceUrl }, 36000);
+  const snapshot = await previewResolution;
   if (generation !== loadGeneration) return;
   currentSnapshot = { ...snapshot, source: 'preview' };
   activePreviewQualityId = '';
-  if (streamKind === 'low') {
-    if (!snapshot.low_progressive_stream_url) throw new Error('La fuente no expuso un flujo progresivo seguro de baja calidad');
-    naturalWidth = Number(snapshot.low_progressive_width || snapshot.width || 854);
-    naturalHeight = Number(snapshot.low_progressive_height || snapshot.height || 480);
-    prepareSinglePreview(snapshot, generation, reason || 'Vista previa segura · calidad compatible', 'low');
+
+  const progressive = { video: snapshot.progressive_stream_url, kind: 'progressive' };
+  const low = { video: snapshot.low_progressive_stream_url, kind: 'low' };
+  const adaptive = { video: snapshot.stream_url, audio: snapshot.audio_stream_url, kind: 'adaptive' };
+  const best = chooseInitialPreviewQuality(snapshot);
+  const qualities = [...(snapshot.qualities || [])];
+  if (best) {
+    const index = qualities.indexOf(best);
+    if (index >= 0) qualities.splice(index, 1);
+    qualities.unshift(best);
+  }
+  const variants = qualities.map((quality) => ({
+    video: quality.url,
+    audio: quality.has_audio ? '' : (quality.audio_url || snapshot.audio_stream_url),
+    kind: quality.has_audio ? 'progressive' : 'adaptive',
+    quality
+  }));
+  const options = streamKind === 'low' ? [low, progressive, adaptive, ...variants]
+    : reason === 'adaptive' ? [adaptive, ...variants, progressive, low]
+      : [...variants, progressive, adaptive, low];
+  const candidate = attemptedPreviewStreams.size < 3 ? selectPreviewAttempt(attemptedPreviewStreams, options) : null;
+  if (!candidate) throw Object.assign(new Error('No distinct compatible preview stream'), { code: 'PREVIEW_NO_STREAM' });
+
+  const quality = candidate.quality;
+  const chosen = quality ? {
+    ...snapshot,
+    stream_url: candidate.video,
+    audio_stream_url: candidate.audio || '',
+    width: quality.width || snapshot.width,
+    height: quality.height || snapshot.height,
+    preview_quality: quality,
+    progressive_stream_url: quality.has_audio ? quality.url : '',
+    progressive_width: quality.has_audio ? quality.width : null,
+    progressive_height: quality.has_audio ? quality.height : null,
+    progressive_technical: quality.has_audio ? snapshot.technical : null
+  } : snapshot;
+  currentSnapshot = chosen;
+  if (quality) activePreviewQualityId = quality.id;
+
+  if (candidate.kind === 'adaptive') {
+    naturalWidth = Number(chosen.width || 854);
+    naturalHeight = Number(chosen.height || 480);
+    applySnapshotHeading({
+      title: chosen.title,
+      subtitle: quality ? `Vista previa adaptativa · ${quality.label}` : 'Vista previa adaptativa · video y audio sincronizados',
+      source: 'VISTA PREVIA'
+    });
+    setTechnical(chosen.technical || {}, false);
+    showLowPreviewNotice(chosen);
+    prepareDualPreview(chosen, generation);
     return;
   }
-  if (reason !== 'adaptive' && snapshot.qualities?.length) {
-    const best = chooseInitialPreviewQuality(snapshot) || snapshot.qualities[0];
-    const bestSnapshot = {
-      ...snapshot,
-      stream_url: best.url,
-      audio_stream_url: best.has_audio ? '' : (best.audio_url || snapshot.audio_stream_url || ''),
-      width: best.width || snapshot.width,
-      height: best.height || snapshot.height,
-      preview_quality: best,
-      progressive_stream_url: best.has_audio ? best.url : '',
-      progressive_width: best.has_audio ? best.width : null,
-      progressive_height: best.has_audio ? best.height : null,
-      progressive_technical: best.has_audio ? snapshot.technical : null
-    };
-    currentSnapshot = bestSnapshot;
-    activePreviewQualityId = best.id;
-    if (best.has_audio) {
-      prepareSinglePreview(bestSnapshot, generation, `Vista previa · ${best.label}`, 'progressive');
-    } else {
-      applySnapshotHeading({ title: bestSnapshot.title, subtitle: `Vista previa adaptativa · ${best.label}`, source: 'VISTA PREVIA' });
-      setTechnical(bestSnapshot.technical || {}, false);
-      showLowPreviewNotice(bestSnapshot);
-      prepareDualPreview(bestSnapshot, generation);
-    }
-    return;
-  }
-  if (reason !== 'adaptive' && snapshot.progressive_stream_url) {
-    naturalWidth = Number(snapshot.progressive_width || snapshot.width || 854);
-    naturalHeight = Number(snapshot.progressive_height || snapshot.height || 480);
-    prepareSinglePreview(snapshot, generation, reason);
-    return;
-  }
-  naturalWidth = Number(snapshot.width || 854);
-  naturalHeight = Number(snapshot.height || 480);
-  applySnapshotHeading({
-    title: snapshot.title,
-    subtitle: 'Vista previa adaptativa · video y audio sincronizados',
-    source: 'VISTA PREVIA'
-  });
-  setTechnical(snapshot.technical || {}, false);
-  showLowPreviewNotice(snapshot);
-  prepareDualPreview(snapshot, generation);
+  const lowQuality = candidate.kind === 'low';
+  naturalWidth = Number((lowQuality ? chosen.low_progressive_width : chosen.progressive_width) || chosen.width || 854);
+  naturalHeight = Number((lowQuality ? chosen.low_progressive_height : chosen.progressive_height) || chosen.height || 480);
+  prepareSinglePreview(chosen, generation, quality ? `Vista previa · ${quality.label}` : '', candidate.kind);
 }
 
-async function fallbackFromYoutube(sourceUrl, generation, errorCode = 'desconocido') {
-  if (generation !== loadGeneration || youtubeFallbackAttempted) return;
-  youtubeFallbackAttempted = true;
-  window.clearTimeout(youtubeFallbackTimer);
-  youtubePlayer?.destroy?.();
-  youtubePlayer = null;
-  youtubeFrame.hidden = true;
-  youtubeFrame.removeAttribute('src');
-  shell.dataset.playerMode = 'fallback';
-  setState('Preparando reproducción…', 'El reproductor oficial no está disponible en este contexto. Probando primero un flujo progresivo estable.', 'loading');
-  try {
-    await loadDirectPreview(sourceUrl, generation, 'Vista previa progresiva');
-    if (generation === loadGeneration) shell.dataset.playerFallback = `youtube-${errorCode}`;
-  } catch (error) {
-    if (generation !== loadGeneration) return;
-    await fallbackFromProgressive(sourceUrl, generation, errorCode, error);
-  }
+function fallbackFromYoutube(sourceUrl, generation, nativeError) {
+  // A failure to obtain metadata is not a media error and supplies no
+  // candidate to retry. The original reason is shown, with the official link.
+  showYoutubeManualFallback(sourceUrl, generation, nativeError);
 }
 
-async function fallbackFromProgressive(sourceUrl, generation, errorCode = 'progresivo', previousError = null) {
+async function fallbackFromProgressive(sourceUrl, generation, previousError = null) {
   if (generation !== loadGeneration || onlinePreviewStage === 'adaptive' || onlinePreviewStage === 'failed') return;
   rememberPreviewPosition();
   onlinePreviewStage = 'adaptive';
-  setState('Preparando reproducción…', 'El flujo progresivo no respondió. Actualizando la fuente y probando video y audio adaptativos.', 'loading');
+  setState('Preparando reproducción…', 'Probando otro flujo disponible.', 'loading');
   try {
     await loadDirectPreview(sourceUrl, generation, 'adaptive');
   } catch (error) {
     if (generation !== loadGeneration) return;
-    await fallbackFromLowProgressive(sourceUrl, generation, errorCode, error || previousError);
-    return;
+    await fallbackFromLowProgressive(sourceUrl, generation, previousError || error);
   }
 }
 
-async function fallbackFromLowProgressive(sourceUrl, generation, errorCode = 'desconocido', previousError = null) {
+async function fallbackFromLowProgressive(sourceUrl, generation, previousError = null) {
   if (generation !== loadGeneration || onlinePreviewStage === 'failed') return;
   rememberPreviewPosition();
   onlinePreviewStage = 'low';
-  setState('Preparando reproducción…', 'El reproductor oficial y los flujos de alta calidad no respondieron. Probando el flujo compatible de seguridad.', 'loading');
+  setState('Preparando reproducción…', 'Probando otro flujo disponible.', 'loading');
   try {
-    await loadDirectPreview(sourceUrl, generation, 'Vista previa segura · calidad compatible', 'low');
-    if (generation === loadGeneration) shell.dataset.playerFallback = `low-${errorCode}`;
+    await loadDirectPreview(sourceUrl, generation, '', 'low');
   } catch (error) {
-    if (generation !== loadGeneration) return;
-    onlinePreviewStage = 'failed';
-    if (youtubeVideoId(sourceUrl)) {
-      showYoutubeManualFallback(sourceUrl, generation, errorCode, error || previousError);
-      return;
-    }
-    const message = String(error?.message || previousError?.message || 'La fuente no permite una vista previa directa.');
-    setState('Vista previa no disponible', `No se pudieron abrir los flujos alternativos (código ${errorCode}). ${message} La descarga normal sigue disponible.`, 'error');
+    showYoutubeManualFallback(sourceUrl, generation, previousError || error);
   }
 }
 
-function showYoutubeManualFallback(sourceUrl, generation, errorCode = 'desconocido', previousError = null) {
+function showYoutubeManualFallback(sourceUrl, generation, error) {
   if (generation !== loadGeneration) return;
-  currentSnapshot = {
-    source: 'preview',
-    title: 'YouTube',
-    creator: 'Reproducción nativa no disponible',
-    width: 854,
-    height: 480,
-    technical: {}
-  };
+  onlinePreviewStage = 'failed';
+  clearPreviewStageTimeout();
+  const failure = classifyPreviewFailure(error);
+  const official = Boolean(youtubeVideoId(sourceUrl));
   bindMediaElement(video);
-  applySnapshotHeading({
-    title: 'YouTube',
-    subtitle: 'Este vídeo no puede reproducirse directamente en este momento.',
-    source: 'VISTA PREVIA'
-  });
-  setTechnical({}, false);
   shell.dataset.playerMode = 'fallback';
-  shell.dataset.playerNativeError = String(previousError?.message || previousError || errorCode);
+  shell.dataset.playerNativeError = failure;
   setState(
     'Vista previa no disponible',
-    'El proveedor no permitió el flujo nativo. Pulsa «Abrir enlace oficial» para continuar fuera de Clear Download Manager.',
+    previewFailureMessage(failure, resolveLocale(loadLocale()), official),
     'error',
-    Boolean(youtubeVideoId(sourceUrl))
+    official
   );
 }
 
@@ -1562,7 +1538,9 @@ async function loadPreview(url) {
   activePreviewUrl = sourceUrl;
   activeJobId = 0;
   previewNotice.hidden = true;
-  youtubeFallbackAttempted = false;
+  previewResolution = null;
+  attemptedPreviewStreams = new Set();
+  delete shell.dataset.playerNativeError;
   const generation = ++loadGeneration;
   window.clearTimeout(refreshTimer);
   if (!sourceUrl) {
@@ -1581,7 +1559,7 @@ async function loadPreview(url) {
       if (generation === loadGeneration) shell.dataset.playerFallback = 'native-first';
     } catch (nativeError) {
       if (generation !== loadGeneration) return;
-      void fallbackFromYoutube(sourceUrl, generation, nativeError?.code || 'native', nativeError);
+      void fallbackFromYoutube(sourceUrl, generation, nativeError);
     }
     return;
   }
@@ -1597,14 +1575,7 @@ async function loadPreview(url) {
     await loadDirectPreview(sourceUrl, generation, 'Vista previa progresiva');
   } catch (error) {
     if (generation !== loadGeneration) return;
-    try {
-      await openOfficialOnlineEmbed(sourceUrl, generation, error);
-    } catch (embedError) {
-      if (generation !== loadGeneration) return;
-      const directMessage = String(error?.message || error || 'La fuente no permite vista previa directa.');
-      const embedMessage = String(embedError?.message || embedError || 'El reproductor oficial tampoco está disponible.');
-      setState('Vista previa no disponible', `${directMessage} ${embedMessage} Puedes descargar el contenido normalmente; Clear Download Manager no simulará una reproducción que la fuente no permita.`, 'error');
-    }
+    showYoutubeManualFallback(sourceUrl, generation, error);
   }
 }
 
@@ -1765,27 +1736,24 @@ function updateTimeline() {
     const online = currentSource === 'preview';
     const playlist = currentSource === 'playlist';
     if (online && onlinePreviewStage === 'progressive') {
-      void fallbackFromProgressive(activePreviewUrl, loadGeneration, 'progresivo');
+      void fallbackFromProgressive(activePreviewUrl, loadGeneration, element.error);
       return;
     }
     if (online && onlinePreviewStage === 'adaptive') {
-      void fallbackFromLowProgressive(activePreviewUrl, loadGeneration, 'adaptive');
+      void fallbackFromLowProgressive(activePreviewUrl, loadGeneration, element.error);
       return;
     }
-    if (online && onlinePreviewStage === 'low') {
-      onlinePreviewStage = 'failed';
-      setState('Vista previa no disponible', 'El flujo seguro compatible tampoco pudo reproducirse. La descarga normal sigue disponible.', 'error');
+    if (online) {
+      showYoutubeManualFallback(activePreviewUrl, loadGeneration, element.error);
       return;
     }
     setState(
-      online ? 'La fuente bloqueó esta vista previa' : playlist ? 'Elemento omitido de la playlist' : 'El archivo no pudo reproducirse',
-      online
-        ? 'El enlace temporal existe, pero esta fuente exige condiciones que WebView2 no puede aplicar directamente. La descarga normal sigue disponible.'
-        : playlist
-          ? 'Este archivo local existe, pero WebView2 no admite su codec o contenedor. Clear Download Manager continuará con el siguiente elemento reproducible.'
-          : 'El archivo existe, pero WebView2 no admite este codec o contenedor.',
+      playlist ? 'Elemento omitido de la playlist' : 'El archivo no pudo reproducirse',
+      playlist
+        ? 'Este archivo local existe, pero WebView2 no admite su codec o contenedor. Clear Download Manager continuará con el siguiente elemento reproducible.'
+        : 'El archivo existe, pero WebView2 no admite este codec o contenedor.',
       'error',
-      !online && !playlist && Boolean(currentSnapshot?.local_path)
+      !playlist && Boolean(currentSnapshot?.local_path)
     );
     if (playlist) {
       window.clearTimeout(refreshTimer);

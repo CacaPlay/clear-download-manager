@@ -257,6 +257,14 @@ export function effectiveJobKind(job = {}) {
   return kindFromExtension(jobFileExtension(job)) || String(job.kind || 'file').toLowerCase();
 }
 
+export function isCompletedLocalVideo(job = {}) {
+  if (job?.status !== 'completed' || ['playlist', 'torrent'].includes(job.kind)) return false;
+  const path = String(job.destination || '');
+  // Classify the actual absolute file path, not untrusted source metadata or an online URL.
+  const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase();
+  return /^(?:[a-z]:[\\/]|\\\\|\/(?!\/))/i.test(path) && videoExtensions.has(extension);
+}
+
 export function isPlayableJob(job = {}) {
   return ['video', 'audio', 'media'].includes(effectiveJobKind(job));
 }
@@ -488,6 +496,14 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
     if (status === 'queued' && liveEvidence) status = 'running';
     const stage = String(job.stage || status);
     const processing = status === 'running' && ['Combinando video y audio', 'Convirtiendo', 'Validando', 'Preparando', 'Procesando', 'Finalizando'].includes(stage);
+    const rawProcessingProgress = job.processing_progress ?? job.processingProgress;
+    const processingProgress = stage === 'Validando'
+      && rawProcessingProgress !== null
+      && rawProcessingProgress !== undefined
+      && Number.isFinite(Number(rawProcessingProgress))
+      ? clampNumber(rawProcessingProgress, 0, 99.9)
+      : null;
+    const reportedFinalSize = Number(job.final_size ?? job.finalSize ?? 0);
     const progress = status === 'completed'
       ? 100
       : total && !totalBytesEstimated
@@ -495,6 +511,7 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
         : reportedProgress;
     const hasUsefulProgress = Number.isFinite(Number(job.progress)) && Number(job.progress) > 0;
     const indeterminate = status === 'running'
+      && processingProgress === null
       && !hasUsefulProgress
       && (processing || Boolean(job.indeterminate) || (total == null && !progressEstimated));
     const rawExtension = jobFileExtension(job);
@@ -507,12 +524,15 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
       detail: String(job.detail || ''),
       status,
       progress,
+      processingProgress,
       downloadedBytes: exactDownloaded,
       totalBytes: total,
       totalBytesEstimated,
       progressEstimated,
-      finalSize: status === 'completed' && !totalBytesEstimated
-        ? (Number(job.final_size ?? job.finalSize ?? total ?? 0) || 0) || null
+      finalSize: status === 'completed'
+        ? Number.isFinite(reportedFinalSize) && reportedFinalSize > 0
+          ? Math.floor(reportedFinalSize)
+          : !totalBytesEstimated ? total : null
         : null,
       progressEstimated: progressEstimated || (totalBytesEstimated && status !== 'completed' && !indeterminate),
       indeterminate,

@@ -346,6 +346,11 @@ button:active { transform: translateY(0); }
 .boot-screen img { width: 4rem; height: 4rem; animation: boot-float 1.7s ease-in-out infinite alternate; }
 .boot-screen strong { color: white; font-size: 1.2rem; }
 .boot-screen span { font-size: .66rem; }
+/* Before JS loads, paint an unconfigured launch using Windows/WebView2's scheme. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .boot-screen { color: #455468; background: #f3f6fa; }
+  :root:not([data-theme]) .boot-screen strong { color: #132032; }
+}
 @keyframes boot-float { to { transform: translateY(-.35rem); filter: drop-shadow(0 .75rem 1.4rem rgba(82,76,255,.3)); } }
 .app-ready .boot-screen { display: none; }
 .toast-region { position: fixed; z-index: 120; right: 1rem; bottom: 5.2rem; display: grid; gap: .45rem; pointer-events: none; }

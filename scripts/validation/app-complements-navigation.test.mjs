@@ -14,6 +14,7 @@ function configureSettingsFor(category, components = []) {
     getAppState: () => ({ settingsCategory: category, components }),
     icon: () => '<svg aria-hidden="true"></svg>',
     escapeHtml: value => String(value ?? ''),
+    locale: () => "es",
     translate: value => value
   });
 }

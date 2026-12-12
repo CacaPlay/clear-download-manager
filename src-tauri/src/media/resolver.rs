@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 use url::Url;
 
@@ -19,6 +19,9 @@ use crate::{
     normalize_tiktok_source_url, parse_public_http_url, resolver_binary, validate_media_url,
     window_operation_is_cancelled, WindowOperation,
 };
+
+mod analysis_policy;
+use analysis_policy::{AnalysisPolicy, AnalysisProvider};
 
 const ANALYSIS_CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 const ANALYSIS_CACHE_LIMIT: usize = 32;
@@ -212,6 +215,21 @@ fn resolve_uncached(
     }
 }
 
+fn flat_playlist_ready(value: &Value) -> bool {
+    value
+        .get("entries")
+        .and_then(Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().any(|item| {
+                ["url", "webpage_url", "id"].into_iter().any(|field| {
+                    item.get(field)
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| !name.trim().is_empty())
+                })
+            })
+        })
+}
+
 fn resolve_analysis_uncached(
     parsed: &Url,
     app: &AppHandle,
@@ -223,30 +241,34 @@ fn resolve_analysis_uncached(
     let path = parsed.path().to_ascii_lowercase();
     let likely_playlist =
         query.contains("list=") || path.contains("playlist") || path.contains("album");
-    let is_tiktok = media_host_is(parsed, "tiktok.com");
-    let analysis_retries = if is_tiktok { "3" } else { "1" };
-    let extractor_retries = if is_tiktok { "3" } else { "1" };
-    let analysis_timeout = if likely_playlist || is_tiktok { 45 } else { 28 };
+    let provider = if media_host_is(parsed, "tiktok.com") {
+        AnalysisProvider::TikTok
+    } else if media_host_is(parsed, "pinterest.com") || media_host_is(parsed, "pin.it") {
+        AnalysisProvider::Pinterest
+    } else {
+        AnalysisProvider::Generic
+    };
+    let mut timing = AnalysisPolicy::new(likely_playlist, provider);
     let binary = resolver_binary(app)?;
     let mut active_session = session;
     let mut selected: Option<AnalysisResolution> = None;
     let mut last_error = String::new();
-    let mut previous_signature = None;
     let mut stable_attempts = 0_u8;
 
-    for extractor_args in media_extraction_profiles(parsed) {
+    for (index, extractor_args) in media_extraction_profiles(parsed).into_iter().enumerate() {
         if shared_operation_cancelled(flight, operation) {
             return Err("preparation_cancelled".into());
         }
+        let Some(analysis_timeout) = timing.profile_budget(Instant::now(), index) else {
+            break;
+        };
         let attempt = extraction::run_analysis_attempt(
             &binary,
             parsed,
             extractor_args,
             &active_session,
             likely_playlist,
-            is_tiktok,
-            analysis_retries,
-            extractor_retries,
+            timing.socket_timeout(),
             analysis_timeout,
             || shared_operation_cancelled(flight, operation),
         );
@@ -274,6 +296,15 @@ fn resolve_analysis_uncached(
             } else {
                 message
             };
+            if provider.stops_on_error(&last_error) {
+                if selected
+                    .as_ref()
+                    .is_some_and(|resolution| analysis_contract_complete(&resolution.json))
+                {
+                    break;
+                }
+                return Err(sanitize_media_error_for_display(&last_error));
+            }
             if active_session.use_brave_cookies && is_browser_cookie_copy_error(&last_error) {
                 active_session = MediaSessionOptions::default();
             }
@@ -286,50 +317,72 @@ fn resolve_analysis_uncached(
                 continue;
             }
         };
-        let raw_value = value.clone();
-        let mut candidate = selected.as_ref().map(|resolution| resolution.json.clone());
-        retain_richer_media_metadata(&mut candidate, value);
-        let Some(json) = candidate else { continue };
-        let signature = analysis_selectable_signature(&json);
-        let contract_complete = analysis_contract_complete(&json);
-        if contract_complete && previous_signature.as_ref() == Some(&signature) {
-            stable_attempts = stable_attempts.saturating_add(1);
-        } else {
-            stable_attempts = 0;
+        if provider != AnalysisProvider::Generic
+            && value.get("has_drm").and_then(Value::as_bool) == Some(true)
+        {
+            if selected
+                .as_ref()
+                .is_some_and(|resolution| analysis_contract_complete(&resolution.json))
+            {
+                break;
+            }
+            return Err("This content is DRM protected".into());
         }
-        previous_signature = Some(signature);
         let profile = extractor_args.to_string();
-        let mut artifacts = selected
-            .as_ref()
-            .map(|resolution| resolution.artifacts.clone())
-            .unwrap_or_default();
-        artifacts.push(raw_extraction_artifact(
+        if flat_playlist_ready(&value) {
+            // Flat playlists have no video tracks by design. Do not spawn
+            // any compatibility player profiles or clone an unused artifact.
+            return Ok(AnalysisResolution {
+                json: value,
+                profile,
+                artifacts: vec![],
+            });
+        }
+
+        let artifact = raw_extraction_artifact(
             parsed,
             parsed.as_str(),
             &profile,
             &active_session,
             ResolutionPolicy::Analysis,
-            raw_value,
-        ));
-        selected = Some(AnalysisResolution {
-            json,
-            profile,
-            artifacts,
-        });
+            value.clone(),
+        );
+        let merged = match &mut selected {
+            Some(resolution) => {
+                let quality = media_metadata_quality(&value);
+                let current_quality = media_metadata_quality(&resolution.json);
+                if quality > current_quality
+                    || (quality == current_quality
+                        && selectable_video_count(&value)
+                            > selectable_video_count(&resolution.json))
+                {
+                    resolution.json = value;
+                    resolution.profile = profile;
+                    stable_attempts = 0;
+                } else {
+                    stable_attempts = stable_attempts.saturating_add(1);
+                }
+                resolution.artifacts.push(artifact);
+                resolution
+            }
+            slot @ None => slot.insert(AnalysisResolution {
+                json: value,
+                profile,
+                artifacts: vec![artifact],
+            }),
+        };
 
-        // High-quality first results already satisfy the baseline's existing
-        // stop rule. For limited results, stop only after two consecutive
-        // attempts leave the user-selectable contract unchanged. This retains
-        // the measured P2 contribution while avoiding redundant late profiles.
-        if selected
-            .as_ref()
-            .is_some_and(|resolution| quality_discovery_complete(&resolution.json, stable_attempts))
-        {
+        if analysis_contract_complete(&merged.json) {
+            timing.mark_usable(Instant::now());
+        }
+        if quality_discovery_complete(&merged.json, stable_attempts) {
             break;
         }
     }
     if selected.is_none() {
-        if let Some(embed_source) = tiktok_embed_source_url(parsed) {
+        if let Some((embed_source, timeout)) =
+            tiktok_embed_source_url(parsed).zip(timing.embed_budget(Instant::now()))
+        {
             if shared_operation_cancelled(flight, operation) {
                 return Err("preparation_cancelled".into());
             }
@@ -337,6 +390,9 @@ fn resolve_analysis_uncached(
                 &binary,
                 &embed_source,
                 &active_session,
+                timeout,
+                timing.socket_timeout(),
+                "1",
                 || shared_operation_cancelled(flight, operation),
             ) {
                 Ok(output) if output.status.success() => {
@@ -409,11 +465,25 @@ fn resolve_preview_uncached(
     let mut selected_profile = String::new();
     let mut artifacts = Vec::new();
     let mut last_error = String::new();
+    // Keep YouTube native preparation within one preview request; the UI
+    // will offer the official link rather than restarting a timed-out job.
+    let youtube = media_host_is(parsed, "youtube.com") || media_host_is(parsed, "youtu.be");
+    let deadline = youtube.then(|| Instant::now() + Duration::from_secs(26));
 
-    for extractor_args in media_extraction_profiles(parsed) {
+    for (attempt_index, extractor_args) in media_extraction_profiles(parsed).into_iter().enumerate()
+    {
         if shared_operation_cancelled(flight, operation) {
             return Err("preparation_cancelled".into());
         }
+        let timeout_seconds = if let Some(deadline) = deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
+            if remaining == 0 {
+                break;
+            }
+            remaining.min(if attempt_index == 0 { 12 } else { 8 })
+        } else {
+            timeout_seconds
+        };
         let attempt = extraction::run_preview_attempt(
             &binary,
             parsed,
@@ -437,6 +507,9 @@ fn resolve_preview_uncached(
         };
         if !output.status.success() {
             let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if preview_access_refused(&message) {
+                return Err(sanitize_media_error_for_display(&message));
+            }
             last_error = if message.is_empty() {
                 "La fuente no ofrece una vista previa reproducible sin descargar".into()
             } else {
@@ -482,6 +555,9 @@ fn resolve_preview_uncached(
                 &binary,
                 &embed_source,
                 &MediaSessionOptions::default(),
+                Duration::from_secs(45),
+                "15",
+                "3",
                 || shared_operation_cancelled(flight, operation),
             ) {
                 Ok(output) if output.status.success() => {
@@ -540,6 +616,20 @@ fn resolve_preview_uncached(
                 sanitize_media_error_for_display(&last_error)
             }
         })
+}
+
+fn preview_access_refused(error: &str) -> bool {
+    let message = error.to_ascii_lowercase();
+    [
+        "http error 401",
+        "http error 403",
+        "sign in to confirm",
+        "login required",
+        "private video",
+        "authentication required",
+    ]
+    .iter()
+    .any(|reason| message.contains(reason))
 }
 
 fn preview_complete(value: &Value) -> bool {
@@ -746,7 +836,8 @@ fn download_artifact_compatible(
     selector: &str,
     output_mode: &str,
 ) -> bool {
-    if artifact.provider != media_provider_key(parsed)
+    if super::selector_pins_video(selector)
+        || artifact.provider != media_provider_key(parsed)
         || artifact.request_url != parsed.as_str()
         || artifact.session_fingerprint != expected_session
         || !matches!(
@@ -799,10 +890,10 @@ fn download_artifact_compatible(
     }
 
     match output_mode {
-        "audio_best" | "audio_mp3" | "audio_m4a" | "audio_flac" | "audio_flac_hires"
-        | "audio_flac_max" => has_audio,
+        "audio_best" | "audio_mp3" | "audio_m4a" | "audio_opus" | "audio_flac"
+        | "audio_flac_hires" | "audio_flac_max" => has_audio,
         "source" => has_audio || has_video,
-        "video_mp4" | "video_webm" => has_video && has_audio,
+        "video_mp4" | "video_webm" | "video_mkv" => has_video && has_audio,
         _ => false,
     }
 }
@@ -1001,11 +1092,8 @@ fn quality_discovery_complete(value: &Value, stable_attempts: u8) -> bool {
     !media_metadata_needs_quality_fallback(value) || stable_attempts >= 2
 }
 
-fn analysis_selectable_signature(value: &Value) -> Vec<(String, String, bool)> {
-    media_formats(value)
-        .into_iter()
-        .map(|format| (format.id, format.resolution, format.audio_only))
-        .collect()
+fn selectable_video_count(value: &Value) -> usize {
+    super::formats::source_download_choices(value).0.len()
 }
 
 #[cfg(test)]
@@ -1213,6 +1301,21 @@ mod tests {
             "formats":[{"url":"https://cdn.example.test/x?expire=4102444800"}]
         });
         assert!(effective_stream_expiration(&value).is_some());
+    }
+
+    #[test]
+    fn nonempty_flat_playlist_needs_no_video_profiles() {
+        let inventory = serde_json::json!({
+            "_type":"playlist", "title":"Local example",
+            "entries":[null, {"id":"test", "url":"https://video.example.test/watch"}]
+        });
+        assert!(flat_playlist_ready(&inventory));
+        assert!(!flat_playlist_ready(
+            &serde_json::json!({"entries":[null, {"title":"Unavailable"}]})
+        ));
+        assert!(!flat_playlist_ready(
+            &serde_json::json!({"formats":[{"url":"https://video.example.test/file"}]})
+        ));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::{
     background_command, command_output_with_timeout_cancelable, duration_label,
-    enable_available_js_runtime, first_string, match_reasons, resolver_binary, thumbnail_from,
+    enable_js_runtime_path, first_string, match_reasons, media_search_tools, thumbnail_from,
     title_similarity, token_similarity, youtube_thumbnail_from_id, MediaSearchResult,
 };
 use std::collections::HashMap;
@@ -442,9 +442,9 @@ where
     let limit = limit.clamp(1, 50);
     let offset = offset.min(40);
     let search_end = offset.saturating_add(limit).min(50);
-    let binary = resolver_binary(app)?;
+    let (binary, js_runtime) = media_search_tools(app)?;
     let mut command = background_command(binary);
-    enable_available_js_runtime(&mut command);
+    enable_js_runtime_path(&mut command, js_runtime.as_deref());
     let fast_suggestions = timeout <= Duration::from_secs(8);
     command
         .arg("--ignore-config")

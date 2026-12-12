@@ -5,6 +5,9 @@ let nativeSystemLocale = '';
 
 const MESSAGES = Object.freeze({
   es: {
+    localVideoPlayback: 'Reproducción local', localVideoPlayerLabel: 'Reproductor de vídeos descargados',
+    localVideoPlayerAsk: 'Preguntar al abrir', localVideoPlayerBuiltIn: 'Reproductor integrado', localVideoPlayerWindows: 'Reproductor predeterminado de Windows',
+    localVideoPlayerDialog: 'Abrir vídeo descargado', localVideoPlayerNote: 'Puedes cambiar tu elección en Ajustes → Multimedia.', localVideoPlayerCancel: 'Cancelar',
     settings: 'Ajustes', themeToggle: 'Cambiar tema', unreadNews: 'Hay novedades sin leer',
     news: 'Novedades', newsDescription: 'Actualizaciones, información y soporte de Clear Download Manager.', back: 'Volver al gestor',
     all: 'Todas', updates: 'Actualizaciones', extension: 'Extensión', history: 'Historial', dismissNews: 'Quitar de novedades',
@@ -33,6 +36,9 @@ const MESSAGES = Object.freeze({
     'Seleccionar descargas': 'Seleccionar descargas', 'Seleccionar': 'Seleccionar'
   },
   en: {
+    localVideoPlayback: 'Local playback', localVideoPlayerLabel: 'Downloaded video player',
+    localVideoPlayerAsk: 'Ask when opening', localVideoPlayerBuiltIn: 'Built-in player', localVideoPlayerWindows: 'Windows default player',
+    localVideoPlayerDialog: 'Open downloaded video', localVideoPlayerNote: 'You can change your choice in Settings → Multimedia.', localVideoPlayerCancel: 'Cancel',
     settings: 'Settings', themeToggle: 'Change theme', unreadNews: 'Unread updates',
     news: "What's new", newsDescription: 'Updates, information and support for Clear Download Manager.', back: 'Back to manager',
     all: 'All', updates: 'Updates', extension: 'Extension', history: 'History', dismissNews: 'Dismiss',

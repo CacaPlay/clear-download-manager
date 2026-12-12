@@ -539,6 +539,92 @@ test('build and normal Windows package commands retain the complete strict relea
   assert.doesNotMatch(finalBuild, /ForBinaryVerification/);
 });
 
+test('PR test installer uses a separate app identity and skips updater signing artifacts', () => {
+  const testConfig = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'src-tauri/tauri.test.conf.json'), 'utf8'));
+  const windowsBuild = fs.readFileSync(path.join(repositoryRoot, 'scripts/build-windows-beta.ps1'), 'utf8');
+  const quality = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/quality.yml'), 'utf8');
+
+  assert.equal(testConfig.productName, 'Clear Download Manager Test');
+  assert.equal(testConfig.identifier, 'lat.cacaplay.cacatools.downloadmanager.test');
+  assert.equal(testConfig.bundle.createUpdaterArtifacts, false);
+  assert.equal(testConfig.app.windows[0].title, 'Clear Download Manager Test');
+  assert.match(windowsBuild, /\[switch\]\$TestInstaller/);
+  assert.match(windowsBuild, /tauri\.test\.conf\.json/);
+  assert.match(windowsBuild, /Expected window title: \$ExpectedWindowTitle/);
+  assert.match(windowsBuild, /Build ID in build-report\.json/);
+  assert.doesNotMatch(windowsBuild, /Expected visible stamp inside the app/);
+  assert.match(quality, /build-windows-beta\.ps1 -Bundle nsis -TestInstaller/);
+});
+
+// Tauri CLI applies overlays with RFC 7396; a null property removes a
+// production setting rather than silently inheriting it.
+function mergeInstallerConfig(base, overlay) {
+  if (!overlay || typeof overlay !== 'object' || Array.isArray(overlay)) return overlay;
+  const result = { ...base };
+  for (const [key, value] of Object.entries(overlay)) {
+    if (value === null) delete result[key];
+    else result[key] = mergeInstallerConfig(result[key], value);
+  }
+  return result;
+}
+
+test('effective NSIS test installer does not run production registry hooks', () => {
+  const original = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'src-tauri/tauri.conf.json'), 'utf8'));
+  const overlay = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'src-tauri/tauri.test.conf.json'), 'utf8'));
+  const effective = mergeInstallerConfig(original, overlay);
+  assert.equal(original.bundle.windows.nsis.installerHooks, './windows/hooks.nsh');
+  assert.equal(Object.hasOwn(effective.bundle.windows.nsis, 'installerHooks'), false);
+  assert.notEqual(effective.bundle.windows.nsis.startMenuFolder, original.bundle.windows.nsis.startMenuFolder);
+  assert.equal(effective.bundle.windows.nsis.installMode, 'currentUser');
+});
+
+test('test installer build and runtime agree before touching production integrations', () => {
+  const read = (file) => fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
+  const build = read('scripts/build-windows-beta.ps1');
+  const startup = read('src-tauri/src/lib.rs');
+  const bridge = read('src-tauri/src/extension_bridge.rs');
+  const updater = read('src-tauri/src/update_manager.rs');
+  assert.match(build, /\$env:CDM_TEST_EDITION = if \(\$TestInstaller\) \{ "1" \} else \{ "0" \}/);
+  assert.match(startup, /option_env!\("CDM_TEST_EDITION"\) == Some\("1"\)/);
+  assert.match(startup, /if !is_test_edition\(\) && update_manager::updater_plugin_is_configured/);
+  assert.match(bridge, /fn set_startup_enabled[^\n]+\{\r?\n    if crate::is_test_edition\(\)/);
+  assert.match(bridge, /root\s*\.join\("ClearDownloadManager-Test"\)/);
+  assert.match(updater, /if crate::is_test_edition\(\) \{\r?\n        bundled.enabled = false;/);
+});
+
+test('Test startup smoke checks the distinct Windows profile rather than legacy overrides', () => {
+  const read = (file) => fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
+  const build = read('scripts/build-windows-beta.ps1');
+  const smoke = read('scripts/smoke-test-installed-beta.ps1');
+  const overlay = JSON.parse(read('src-tauri/tauri.test.conf.json'));
+  const stable = JSON.parse(read('src-tauri/tauri.conf.json'));
+
+  assert.notEqual(overlay.identifier, stable.identifier);
+  assert.match(build, /smoke-test-installed-beta\.ps1[^\r\n]*-TestEdition:\$TestInstaller/);
+  assert.match(smoke, /GetFolderPath\(\[Environment\+SpecialFolder\]::ApplicationData\)/);
+  assert.ok(smoke.includes(overlay.identifier));
+  assert.ok(smoke.includes(overlay.app.windows[0].title));
+  assert.match(smoke, /Test-Path -LiteralPath \$TestProfile[\s\S]*?Refusing[\s\S]*?Start-Process/);
+  assert.match(smoke, /\$ExpectedDatabase = Join-Path \$ExpectedDataDir "clear-download-manager\.sqlite3"/);
+  assert.match(smoke, /if \(\$OwnsTestProfile\)[\s\S]*?Remove-Item -LiteralPath \$TestProfile/);
+});
+
+test('PR Quality reuses the runtime binaries already prepared by its Rust gate', () => {
+  const quality = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/quality.yml'), 'utf8');
+  const installerStep = quality.match(/- name: Build isolated Windows test installer\n[\s\S]*?\n      - name: Upload Windows test installer/)?.[0] || '';
+  assert.match(installerStep, /build-windows-beta\.ps1[^\n]*-SkipMediaRuntime/);
+});
+
+test('version check accepts revision-stamped Windows build IDs', () => {
+  const versionCheck = path.join(repositoryRoot, 'scripts/version-check.mjs');
+  const result = spawnSync(process.execPath, [versionCheck], {
+    cwd: repositoryRoot,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`);
+});
+
 test('PR Quality uses a source-only gate while binary release keeps GPL source readiness', () => {
   const packageJson = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'));
   const quality = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/quality.yml'), 'utf8');

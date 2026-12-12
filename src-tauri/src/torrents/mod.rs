@@ -1,5 +1,10 @@
 #![allow(clippy::invisible_characters)]
 
+mod files;
+mod swarm;
+
+pub(crate) use files::{inspect_torrent_files, RequestedTorrentFiles, TorrentFilesPreview};
+
 use super::*;
 use crate::progress::adapter::{
     shadow_begin_aria2, shadow_mark_aria2_cancelled, shadow_mark_aria2_cancelling,
@@ -7,6 +12,9 @@ use crate::progress::adapter::{
     shadow_mark_aria2_paused, shadow_observe_aria2,
 };
 use crate::progress::aria2::{Aria2ProgressInput, Aria2V1Observation};
+pub(crate) use swarm::{
+    save_transfer_limits, transfer_details, TorrentTransferDetails, TorrentTransferLimits,
+};
 
 pub(crate) fn valid_btih_hash(value: &str) -> bool {
     (value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -359,6 +367,9 @@ pub(crate) fn run_torrent_worker_inner(
     let connection = Connection::open(db_path).map_err(|error| error.to_string())?;
     configure_connection(&connection).map_err(|error| error.to_string())?;
     let bandwidth_policy = crate::downloads::read_job_bandwidth_policy(&connection, id);
+    let transfer_limits = swarm::read_transfer_limits(&connection, id)?;
+    let selected_files = files::StoredTorrentSelection::load(&connection, id)?;
+    let swarm = swarm::ActiveSwarm::begin(id);
     let (source, destination_dir): (String, String) = connection
         .query_row(
             "SELECT source,destination_dir FROM torrent_jobs WHERE job_id=?1",
@@ -398,12 +409,17 @@ pub(crate) fn run_torrent_worker_inner(
         "--min-split-size=1M",
     ]);
     bandwidth_policy.apply_to_aria2(&mut command);
-    command
-        .arg("--dir")
-        .arg(&destination_dir)
-        .arg(&source)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    transfer_limits.apply(&mut command);
+    command.arg("--dir").arg(&destination_dir);
+    let _source_snapshot = if let Some(selection) = &selected_files {
+        // Keep the exact reviewed manifest available to aria2 until exit.
+        let app_data_dir = db_path.parent().ok_or("torrent_storage_unavailable")?;
+        Some(selection.apply(&mut command, app_data_dir)?)
+    } else {
+        command.arg(&source);
+        None
+    };
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command
         .spawn()
         .map_err(|error| format!("No se pudo iniciar aria2c: {error}"))?;
@@ -519,7 +535,10 @@ pub(crate) fn run_torrent_worker_inner(
                     .collect::<String>();
                 return Err(message);
             }
-            let bytes = directory_size(&destination_dir);
+            let bytes = selected_files
+                .as_ref()
+                .map(files::StoredTorrentSelection::bytes)
+                .unwrap_or_else(|| directory_size(&destination_dir));
             shadow_mark_aria2_finalizing(id);
             connection
                 .execute(
@@ -555,6 +574,7 @@ pub(crate) fn run_torrent_worker_inner(
             .ok();
         let update = line.as_deref().and_then(parse_aria2_progress_line);
         if let Some(line) = line {
+            swarm.observe(&line);
             if let Some(input) = Aria2ProgressInput::from_console_line(&line) {
                 let progress_percent = input.total_length.map(|total| {
                     if total == 0 {
@@ -574,15 +594,33 @@ pub(crate) fn run_torrent_worker_inner(
                 shadow_observe_aria2(id, input, v1);
             }
         }
+        let measured_bytes = if update.is_some() {
+            0 // authoritative progress is in the sample
+        } else if selected_files.is_some() {
+            connection
+                .query_row(
+                    "SELECT downloaded_bytes FROM torrent_jobs WHERE job_id=?1",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(|error| error.to_string())?
+                .max(0) as u64
+        } else {
+            directory_size(&destination_dir)
+        };
         update_torrent_progress(
             &connection,
             id,
             update,
-            directory_size(&destination_dir),
+            measured_bytes,
             &mut speed_sampler,
             &mut progress_gate,
         )?;
     }
+}
+
+fn torrent_worker_should_mark_failed(status: &str) -> bool {
+    !matches!(status, "queued" | "paused" | "cancelled" | "completed")
 }
 
 pub(crate) fn run_torrent_worker(
@@ -623,7 +661,7 @@ pub(crate) fn run_torrent_worker(
                         .ok()
                 })
                 .unwrap_or_else(|| "failed".into());
-            if !matches!(status.as_str(), "paused" | "cancelled" | "completed") {
+            if torrent_worker_should_mark_failed(&status) {
                 shadow_mark_aria2_failed(id);
                 fail_torrent_job(&db_path, id, &error);
             }
@@ -662,11 +700,20 @@ pub(crate) fn resume_torrent_worker_when_idle(
         );
     });
 }
-pub(crate) fn choose_torrent_file(app: AppHandle) -> Result<Option<String>, String> {
+pub(crate) fn choose_torrent_file(
+    app: AppHandle,
+    locale: Option<&str>,
+) -> Result<Option<String>, String> {
+    let title = if locale.is_some_and(|value| value.to_ascii_lowercase().starts_with("en")) {
+        "Choose a BitTorrent file"
+    } else {
+        "Elegir archivo BitTorrent"
+    };
     let selected = app
         .dialog()
         .file()
-        .set_title("Elegir archivo BitTorrent")
+        .set_title(title)
+        .add_filter("BitTorrent", &["torrent"])
         .blocking_pick_file();
     let Some(selected) = selected else {
         return Ok(None);
@@ -683,6 +730,7 @@ pub(crate) fn choose_torrent_file(app: AppHandle) -> Result<Option<String>, Stri
 }
 pub(crate) fn queue_torrent_download(
     source: String,
+    selection: Option<RequestedTorrentFiles>,
     destination_root: Option<PathBuf>,
     state: State<'_, LocalState>,
 ) -> Result<DownloadQueueReceipt, String> {
@@ -690,6 +738,9 @@ pub(crate) fn queue_torrent_download(
         .aria2_path()
         .ok_or_else(crate::components::torrent_engine_required_error)?;
     let (source, source_kind, label) = normalize_torrent_source(&source)?;
+    let selected_files = selection
+        .map(|request| files::StoredTorrentSelection::prepare(&source, &source_kind, request))
+        .transpose()?;
     let downloads_root = match destination_root {
         Some(path) => path,
         None => current_downloads_dir(&state)?,
@@ -714,15 +765,19 @@ pub(crate) fn queue_torrent_download(
     let job_id = transaction.last_insert_rowid();
     transaction
         .execute(
-            "INSERT INTO torrent_jobs(job_id,source,source_kind,destination_dir) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO torrent_jobs(job_id,source,source_kind,destination_dir,total_bytes) VALUES(?1,?2,?3,?4,?5)",
             params![
                 job_id,
                 source,
                 source_kind,
-                destination.to_string_lossy().to_string()
+                destination.to_string_lossy().to_string(),
+                selected_files.as_ref().map(|selection| selection.bytes() as i64),
             ],
         )
         .map_err(|error| error.to_string())?;
+    if let Some(selection) = &selected_files {
+        selection.persist(&transaction, job_id)?;
+    }
     transaction.commit().map_err(|error| error.to_string())?;
     drop(connection);
 
@@ -765,6 +820,13 @@ mod priority_tests {
     use crate::migrate;
 
     #[test]
+    fn queued_torrent_handoff_is_not_marked_failed() {
+        assert!(!torrent_worker_should_mark_failed("queued"));
+        assert!(!torrent_worker_should_mark_failed("paused"));
+        assert!(torrent_worker_should_mark_failed("running"));
+    }
+
+    #[test]
     fn priority_runtime_torrent_recovery_backlog_uses_priority_then_original_job_id() {
         let connection = Connection::open_in_memory().unwrap();
         migrate(&connection).unwrap();
@@ -789,5 +851,229 @@ mod priority_tests {
             queued_torrent_jobs_for_recovery(&connection).unwrap(),
             vec![ids[1], ids[3], ids[0], ids[2], ids[4]]
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod worker_smoke_tests {
+    use super::*;
+    use crate::migrate;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    const PAYLOAD: &[u8] = b"Clear Download Manager torrent smoke\n";
+
+    fn bencode_string(output: &mut Vec<u8>, value: &[u8]) {
+        output.extend_from_slice(format!("{}:", value.len()).as_bytes());
+        output.extend_from_slice(value);
+    }
+
+    fn write_web_seed_torrent(path: &Path, web_seed: &str) {
+        // SHA-1 of PAYLOAD, stored in the single-piece torrent's info dictionary.
+        let piece_sha1 = [
+            0x74, 0xb7, 0xa9, 0xdb, 0x9f, 0xd3, 0x71, 0x85, 0x96, 0x44, 0x09, 0xfb, 0x2e, 0x5f,
+            0x96, 0x25, 0x78, 0x68, 0x03, 0xf9,
+        ];
+        let mut torrent = Vec::new();
+        torrent.push(b'd');
+        bencode_string(&mut torrent, b"info");
+        torrent.push(b'd');
+        bencode_string(&mut torrent, b"length");
+        torrent.extend_from_slice(format!("i{}e", PAYLOAD.len()).as_bytes());
+        bencode_string(&mut torrent, b"name");
+        bencode_string(&mut torrent, b"smoke.bin");
+        bencode_string(&mut torrent, b"piece length");
+        torrent.extend_from_slice(b"i16384e");
+        bencode_string(&mut torrent, b"pieces");
+        bencode_string(&mut torrent, &piece_sha1);
+        torrent.push(b'e');
+        bencode_string(&mut torrent, b"url-list");
+        bencode_string(&mut torrent, web_seed.as_bytes());
+        torrent.push(b'e');
+        fs::write(path, torrent).expect("write app-worker torrent fixture");
+    }
+
+    #[test]
+    fn app_torrent_worker_downloads_web_seed_and_records_completion() {
+        let aria2 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("bin")
+            .join("aria2c.exe");
+        assert!(
+            aria2.is_file(),
+            "prepared aria2 runtime is missing: {}",
+            aria2.display()
+        );
+
+        let temp = tempfile::tempdir().expect("isolated torrent test directory");
+        let db_path = temp.path().join("torrent-worker.sqlite3");
+        let torrent_path = temp.path().join("smoke.torrent");
+        let destination = temp.path().join("downloads").join("smoke");
+        fs::create_dir_all(&destination).expect("create destination");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local web seed");
+        listener.set_nonblocking(true).expect("set nonblocking");
+        let address = listener.local_addr().expect("read local web seed address");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let server_stopped = stopped.clone();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            while !server_stopped.load(Ordering::Relaxed) && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut request = [0_u8; 4096];
+                        let Ok(read) = stream.read(&mut request) else {
+                            continue;
+                        };
+                        let headers = String::from_utf8_lossy(&request[..read]);
+                        let range = headers.lines().find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            if !name.eq_ignore_ascii_case("range") {
+                                return None;
+                            }
+                            let value = value.trim().strip_prefix("bytes=")?;
+                            let (start, end) = value.split_once('-')?;
+                            Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()?))
+                        });
+                        let (status, body, content_range) = if let Some((start, end)) = range {
+                            let start = start.min(PAYLOAD.len());
+                            let end = end.min(PAYLOAD.len().saturating_sub(1));
+                            if start <= end {
+                                (
+                                    "206 Partial Content",
+                                    &PAYLOAD[start..=end],
+                                    Some(format!(
+                                        "Content-Range: bytes {start}-{end}/{}\r\n",
+                                        PAYLOAD.len()
+                                    )),
+                                )
+                            } else {
+                                ("416 Range Not Satisfiable", &PAYLOAD[0..0], None)
+                            }
+                        } else {
+                            ("200 OK", PAYLOAD, None)
+                        };
+                        let content_range = content_range.unwrap_or_default();
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{content_range}Connection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(body);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        write_web_seed_torrent(&torrent_path, &format!("http://{address}/smoke.bin"));
+        let connection = Connection::open(&db_path).expect("open test database");
+        migrate(&connection).expect("migrate test database");
+        connection
+            .execute(
+                "INSERT INTO jobs(title,status,priority) VALUES('Torrent smoke','queued','normal')",
+                [],
+            )
+            .expect("create torrent job");
+        let job_id = connection.last_insert_rowid();
+        connection
+            .execute(
+                "INSERT INTO torrent_jobs(job_id,source,source_kind,destination_dir) VALUES(?1,?2,'file',?3)",
+                params![job_id, torrent_path.to_string_lossy(), destination.to_string_lossy()],
+            )
+            .expect("create torrent details");
+        let limits = serde_json::from_value(json!({
+            "maxPeers": 42,
+            "uploadBytesPerSecond": 131072
+        }))
+        .expect("parse synthetic torrent limits");
+        save_transfer_limits(&connection, job_id, limits).expect("persist torrent limits");
+        drop(connection);
+
+        let active = Arc::new(Mutex::new(HashMap::new()));
+        run_torrent_worker(db_path.clone(), aria2, active.clone(), job_id);
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut terminal_status = String::new();
+        while Instant::now() < deadline {
+            terminal_status = Connection::open(&db_path)
+                .ok()
+                .and_then(|connection| {
+                    connection
+                        .query_row(
+                            "SELECT status FROM jobs WHERE id=?1",
+                            params![job_id],
+                            |row| row.get(0),
+                        )
+                        .ok()
+                })
+                .unwrap_or_default();
+            if matches!(terminal_status.as_str(), "completed" | "failed") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !matches!(terminal_status.as_str(), "completed" | "failed") {
+            if let Some(pid) = active
+                .lock()
+                .ok()
+                .and_then(|processes| processes.get(&job_id).copied())
+            {
+                kill_process_tree(pid);
+            }
+            let cleanup_deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < cleanup_deadline {
+                terminal_status = Connection::open(&db_path)
+                    .ok()
+                    .and_then(|connection| {
+                        connection
+                            .query_row(
+                                "SELECT status FROM jobs WHERE id=?1",
+                                params![job_id],
+                                |row| row.get(0),
+                            )
+                            .ok()
+                    })
+                    .unwrap_or_default();
+                if matches!(terminal_status.as_str(), "completed" | "failed") {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        stopped.store(true, Ordering::Relaxed);
+        server.join().expect("join local web seed");
+
+        let connection = Connection::open(&db_path).expect("reopen test database");
+        let (detail, error): (String, Option<String>) = connection
+            .query_row(
+                "SELECT jobs.detail,torrent_jobs.error FROM jobs JOIN torrent_jobs ON torrent_jobs.job_id=jobs.id WHERE jobs.id=?1",
+                params![job_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read torrent worker result");
+        assert_eq!(
+            terminal_status, "completed",
+            "torrent worker failed: {detail}; {error:?}"
+        );
+        assert_eq!(
+            fs::read(destination.join("smoke.bin")).expect("read downloaded torrent"),
+            PAYLOAD
+        );
+        let (progress, downloaded_bytes, total_bytes): (f64, i64, Option<i64>) = connection
+            .query_row(
+                "SELECT jobs.progress,torrent_jobs.downloaded_bytes,torrent_jobs.total_bytes FROM jobs JOIN torrent_jobs ON torrent_jobs.job_id=jobs.id WHERE jobs.id=?1",
+                params![job_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("read final torrent state");
+        assert_eq!(progress, 100.0);
+        assert_eq!(downloaded_bytes, PAYLOAD.len() as i64);
+        assert_eq!(total_bytes, Some(PAYLOAD.len() as i64));
     }
 }

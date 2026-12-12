@@ -31,6 +31,7 @@ pub(crate) struct JobSnapshot {
     pub(crate) total_bytes: Option<u64>,
     pub(crate) total_bytes_estimated: bool,
     pub(crate) progress_estimated: bool,
+    pub(crate) processing_progress: Option<f64>,
     pub(crate) final_size: Option<u64>,
     pub(crate) speed_bps: f64,
     pub(crate) eta_seconds: Option<u64>,
@@ -121,6 +122,10 @@ pub(crate) struct DesktopSnapshot {
 #[derive(Serialize)]
 pub(crate) struct DesktopSettingsSnapshot {
     pub(crate) downloads_dir: String,
+    #[serde(rename = "mediaVideoDirectory")]
+    pub(crate) media_video_directory: String,
+    #[serde(rename = "mediaAudioDirectory")]
+    pub(crate) media_audio_directory: String,
     #[serde(rename = "downloadConcurrency")]
     pub(crate) download_concurrency: DownloadConcurrencySettings,
     #[serde(rename = "downloadBehavior")]
@@ -205,6 +210,10 @@ pub(crate) fn snapshot_extension(output_mode: Option<&str>, destination: &str) -
             Some("mp4")
         } else if normalized.starts_with("video_webm") {
             Some("webm")
+        } else if normalized.starts_with("video_mkv") {
+            Some("mkv")
+        } else if normalized.starts_with("audio_opus") {
+            Some("opus")
         } else if normalized.starts_with("audio_mp3") {
             Some("mp3")
         } else if normalized.starts_with("audio_m4a") {
@@ -320,9 +329,12 @@ pub(crate) fn read_download_activity(
             };
             let resolution_state: String = row.get(16)?;
             let stage = download_stage_label(&status, &detail, &resolution_state);
+            let processing_progress = (status == "running" && resolution_state == "verifying")
+                .then_some(reported_progress.clamp(0.0, 99.9));
             let progress_estimated =
                 status == "running" && total_bytes.is_none() && reported_progress > 0.0;
             let indeterminate = status == "running"
+                && processing_progress.is_none()
                 && (stage.as_str() != "Descargando"
                     || (total_bytes.is_none() && !progress_estimated));
             let final_size = (status == "completed").then_some(total_bytes).flatten();
@@ -351,6 +363,7 @@ pub(crate) fn read_download_activity(
                 total_bytes,
                 total_bytes_estimated,
                 progress_estimated,
+                processing_progress,
                 final_size,
                 speed_bps,
                 eta_seconds,

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde_json::Value;
 
 use super::progress::{ensure_media_job_running, set_media_processing_stage};
@@ -60,9 +60,23 @@ pub(crate) fn run_ffmpeg_live(
     )
 }
 
+fn ffmpeg_validation_progress(line: &str, duration_seconds: f64) -> Option<f64> {
+    let value = line
+        .strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))?
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    if !value.is_finite() || value < 0.0 || duration_seconds <= 0.0 {
+        return None;
+    }
+    Some((value / 1_000_000.0 / duration_seconds * 100.0).clamp(0.0, 99.9))
+}
+
 pub(crate) fn validate_media_packets(
     runtime: &MediaRuntimePaths,
     path: &Path,
+    duration_seconds: f64,
     connection: &Connection,
     external_processes: &ExternalProcessRegistry,
     id: i64,
@@ -75,17 +89,68 @@ pub(crate) fn validate_media_packets(
     });
     let mut command = background_command(ffmpeg);
     command
-        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "-i",
+        ])
         .arg(path)
         .args([
             "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "null", "-",
         ]);
-    run_ffmpeg_validation(
+    set_media_processing_stage(
+        connection,
+        id,
+        "verifying",
+        "Verificando la estructura completa del archivo…",
+    );
+    connection
+        .execute(
+            "UPDATE jobs SET progress=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
+            params![id],
+        )
+        .map_err(|error| error.to_string())?;
+    shadow_begin_ffmpeg(
+        id,
+        crate::progress::model::ProcessingStage::Verifying,
+        Some(duration_seconds),
+    );
+    let output = supervised_command_output_with_progress(
         &mut command,
         external_processes,
         id,
-        "la estructura completa del archivo",
-    )
+        ExternalProcessKind::Ffmpeg,
+        "la comprobación de la estructura completa del archivo con FFmpeg",
+        |line| {
+            shadow_observe_ffmpeg_line(id, line);
+            if let Some(progress) = ffmpeg_validation_progress(line, duration_seconds) {
+                let _ = connection.execute(
+                    "UPDATE jobs SET progress=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2 AND status='running'",
+                    params![progress, id],
+                );
+            }
+        },
+    )?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .chars()
+            .take(600)
+            .collect::<String>();
+        Err(if detail.is_empty() {
+            "FFmpeg detectó daños al comprobar la estructura completa del archivo".into()
+        } else {
+            format!(
+                "FFmpeg detectó daños al comprobar la estructura completa del archivo: {detail}"
+            )
+        })
+    }
 }
 
 pub(crate) fn duration_needs_normalization(
@@ -394,15 +459,66 @@ pub(crate) fn ensure_windows_compatible_mp4(
     Ok(converted)
 }
 
+fn frame_rate(value: &str) -> Option<f64> {
+    let (numerator, denominator) = value.split_once('/')?;
+    let rate = numerator.parse::<f64>().ok()? / denominator.parse::<f64>().ok()?;
+    (rate.is_finite() && rate > 0.0).then_some(rate)
+}
+
+fn main_video_stream(streams: &[Value]) -> Option<&Value> {
+    streams.iter().find(|stream| {
+        stream.get("codec_type").and_then(Value::as_str) == Some("video")
+            && stream
+                .get("disposition")
+                .and_then(|disposition| disposition.get("attached_pic"))
+                .and_then(Value::as_u64)
+                != Some(1)
+    })
+}
+
+fn video_height_matches(stream: &Value, requested_height: u32) -> bool {
+    let expected = u64::from(requested_height);
+    if stream.get("height").and_then(Value::as_u64) == Some(expected) {
+        return true;
+    }
+    if stream.get("width").and_then(Value::as_u64) != Some(expected) {
+        return false;
+    }
+    // yt-dlp extractors may report display dimensions for rotated video.
+    // Only accept coded width as display height with an actual quarter turn.
+    let rotation = stream
+        .get("side_data_list")
+        .and_then(Value::as_array)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find_map(|entry| json_number(entry.get("rotation")))
+        })
+        .or_else(|| json_number(stream.get("tags").and_then(|tags| tags.get("rotate"))));
+    rotation.is_some_and(|angle| angle.is_finite() && (angle.rem_euclid(180.0) - 90.0).abs() < 0.5)
+}
+
+pub(crate) struct MediaValidationRequirements<'a> {
+    pub(crate) output_mode: &'a str,
+    pub(crate) requested_fps: Option<u32>,
+    pub(crate) requested_height: Option<u32>,
+    pub(crate) expected_duration_seconds: Option<f64>,
+}
+
 pub(crate) fn validate_downloaded_media(
     runtime: &MediaRuntimePaths,
     path: &Path,
-    output_mode: &str,
-    expected_duration_seconds: Option<f64>,
+    requirements: MediaValidationRequirements<'_>,
     connection: &Connection,
     external_processes: &ExternalProcessRegistry,
     id: i64,
 ) -> Result<(), String> {
+    let MediaValidationRequirements {
+        output_mode,
+        requested_fps,
+        requested_height,
+        expected_duration_seconds,
+    } = requirements;
     ensure_media_job_running(connection, id)?;
     let extension = path
         .extension()
@@ -411,6 +527,14 @@ pub(crate) fn validate_downloaded_media(
         .to_ascii_lowercase();
     if matches!(extension.as_str(), "part" | "ytdl" | "tmp" | "temp") {
         return Err("yt-dlp informó un archivo temporal en lugar del resultado final".into());
+    }
+    let expected = super::worker::expected_output_extensions(output_mode);
+    if matches!(
+        output_mode,
+        "video_mkv" | "video_webm" | "audio_opus" | "audio_flac"
+    ) && !expected.contains(&extension.as_str())
+    {
+        return Err("El archivo final no tiene el formato solicitado".into());
     }
     let size = wait_for_stable_file(path)?;
     let minimum_size = if expected_duration_seconds.unwrap_or(0.0) >= 30.0 {
@@ -433,7 +557,7 @@ pub(crate) fn validate_downloaded_media(
             "-v",
             "error",
             "-show_entries",
-            "format=duration,format_name,size:stream=codec_type,codec_name,duration",
+            "format=duration,format_name,size:stream=codec_type,codec_name,duration,avg_frame_rate,width,height:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=rotate",
             "-of",
             "json",
         ])
@@ -507,6 +631,23 @@ pub(crate) fn validate_downloaded_media(
     if output_mode.starts_with("video_") && (!has_video || !has_audio) {
         return Err("El archivo final no contiene las pistas de vídeo y audio solicitadas".into());
     }
+    let video_stream = main_video_stream(&streams);
+    if let Some(requested) = requested_height {
+        if !video_stream.is_some_and(|stream| video_height_matches(stream, requested)) {
+            return Err(format!(
+                "El archivo final no se pudo verificar a {requested}p. Prueba Mejor disponible u otra calidad."
+            ));
+        }
+    }
+    if let Some(requested) = requested_fps {
+        let rate = video_stream
+            .and_then(|stream| stream.get("avg_frame_rate"))
+            .and_then(Value::as_str)
+            .and_then(frame_rate);
+        if !rate.is_some_and(|fps| (fps - f64::from(requested)).abs() <= 1.0) {
+            return Err(format!("El archivo final no se pudo verificar a {requested} FPS. Prueba Original u otra calidad."));
+        }
+    }
     if output_mode == "source" && !has_audio && !has_video {
         return Err("El archivo final no contiene pistas multimedia".into());
     }
@@ -519,7 +660,13 @@ pub(crate) fn validate_downloaded_media(
         }
     }
     ensure_media_job_running(connection, id)?;
-    validate_media_packets(runtime, path, connection, external_processes, id)?;
+    validate_media_packets(runtime, path, duration, connection, external_processes, id)?;
+    set_media_processing_stage(
+        connection,
+        id,
+        "validating",
+        "Comprobando muestras reproducibles…",
+    );
     validate_decodable_samples(
         runtime,
         path,
@@ -530,4 +677,51 @@ pub(crate) fn validate_downloaded_media(
         id,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod validation_progress_tests {
+    use super::{ffmpeg_validation_progress, frame_rate};
+
+    #[test]
+    fn probe_rate_accepts_fractional_fps_and_rejects_unknown() {
+        assert_eq!(frame_rate("60/1"), Some(60.0));
+        assert!((frame_rate("30000/1001").unwrap() - 29.97).abs() < 0.001);
+        assert_eq!(frame_rate("0/0"), None);
+        assert_eq!(frame_rate("N/A"), None);
+    }
+
+    #[test]
+    fn probe_height_checks_real_video_and_honors_display_rotation() {
+        use serde_json::json;
+        let streams = json!([
+            {"codec_type":"video","width":720,"height":720,"disposition":{"attached_pic":1}},
+            {"codec_type":"video","width":1920,"height":1080,"side_data_list":[{"rotation":90}]}
+        ]);
+        let selected = super::main_video_stream(streams.as_array().unwrap()).unwrap();
+        assert!(super::video_height_matches(selected, 1080));
+        assert!(super::video_height_matches(selected, 1920));
+        assert!(!super::video_height_matches(selected, 720));
+        assert!(!super::video_height_matches(
+            &json!({"width":1920,"height":1080}),
+            1920
+        ));
+        assert!(!super::video_height_matches(
+            &json!({"width":1920,"height":1080,"tags":{"rotate":"180"}}),
+            1920
+        ));
+    }
+
+    #[test]
+    fn ffmpeg_timeline_is_mapped_to_bounded_validation_percent() {
+        assert_eq!(
+            ffmpeg_validation_progress("out_time_us=5000000", 10.0),
+            Some(50.0)
+        );
+        assert_eq!(
+            ffmpeg_validation_progress("out_time_ms=12000000", 10.0),
+            Some(99.9)
+        );
+        assert_eq!(ffmpeg_validation_progress("out_time_us=N/A", 10.0), None);
+    }
 }

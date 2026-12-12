@@ -13,3 +13,7 @@
 *.md text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+
+# Catalog test vectors must be byte-identical across checkouts.
+/src-tauri/tools/catalog-test-vectors/v1/payload.canonical.sha256 text eol=lf
+/src-tauri/tools/catalog-test-vectors/v1/test-private-key.base64 text eol=lf

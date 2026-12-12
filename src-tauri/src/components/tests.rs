@@ -767,6 +767,30 @@ fn component_status_starts_missing_and_capabilities_fail_closed() {
 }
 
 #[test]
+fn media_search_tools_resolve_from_one_verified_component_snapshot() {
+    let temp = tempdir().expect("temp dir");
+    let (manager, pins) = manager_in(temp.path());
+    let package = make_package(temp.path(), ComponentId::MediaTools, "1.0.0", &pins);
+    let installed = manager
+        .install_component_from_package(&package)
+        .expect("install MediaTools fixture");
+    let directory = installed.directory.expect("installed component directory");
+
+    let (yt_dlp, deno) = manager
+        .resolve_media_search_tools()
+        .expect("resolve search runtimes together");
+    assert_eq!(yt_dlp, directory.join("yt-dlp.exe"));
+    assert_eq!(deno, Some(directory.join("deno.exe")));
+
+    fs::write(directory.join("ffmpeg.exe"), b"corrupted sibling")
+        .expect("tamper a sibling runtime");
+    assert!(matches!(
+        manager.resolve_media_search_tools(),
+        Err(ComponentError::Corrupted(ComponentId::MediaTools))
+    ));
+}
+
+#[test]
 fn component_install_cancel_is_accepted_only_during_download() {
     let operation = ComponentOperationControl::new();
     assert!(!operation.request_cancel().unwrap());

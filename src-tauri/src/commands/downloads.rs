@@ -73,8 +73,9 @@ pub(crate) fn desktop_settings(
 pub(crate) async fn choose_download_directory(
     app: AppHandle,
     state: State<'_, LocalState>,
+    scope: Option<String>,
 ) -> Result<Option<String>, String> {
-    crate::downloads::choose_download_directory(app, state).await
+    crate::downloads::choose_download_directory(app, state, scope.as_deref()).await
 }
 
 #[tauri::command]

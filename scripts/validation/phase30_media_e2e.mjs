@@ -17,12 +17,45 @@ fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(downloadsDir, { recursive: true });
 
 function generateFixture(output, color, frequency) {
+  const width = 320;
+  const height = 180;
+  const framesPerSecond = 25;
+  const seconds = 6;
+  const frameBytes = width * height * 3;
+  const video = Buffer.alloc(frameBytes * framesPerSecond * seconds);
+  const palette = {
+    blue: [24, 72, 220],
+    green: [32, 190, 80],
+    red: [220, 32, 32]
+  }[color];
+  if (!palette) throw new Error(`Unsupported fixture color: ${color}`);
+  for (let offset = 0; offset < video.length; offset += 3) {
+    video[offset] = palette[0];
+    video[offset + 1] = palette[1];
+    video[offset + 2] = palette[2];
+  }
+
+  const sampleRate = 44100;
+  const samples = sampleRate * seconds;
+  const audio = Buffer.alloc(samples * 2);
+  for (let index = 0; index < samples; index += 1) {
+    const value = Math.round(Math.sin(2 * Math.PI * frequency * index / sampleRate) * 12000);
+    audio.writeInt16LE(value, index * 2);
+  }
+
+  const stem = path.parse(output).name;
+  const rawVideo = path.join(fixtureRoot, `${stem}.rgb24`);
+  const rawAudio = path.join(fixtureRoot, `${stem}.pcm`);
+  fs.writeFileSync(rawVideo, video);
+  fs.writeFileSync(rawAudio, audio);
   const result = spawnSync(ffmpeg, [
     '-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'lavfi', '-i', `color=c=${color}:s=320x180:d=2`,
-    '-f', 'lavfi', '-i', `sine=frequency=${frequency}:duration=2`,
-    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', output
-  ], { encoding: 'utf8' });
+    '-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', `${width}x${height}`,
+    '-framerate', String(framesPerSecond), '-i', rawVideo,
+    '-f', 's16le', '-ar', String(sampleRate), '-ac', '1', '-i', rawAudio,
+    '-t', String(seconds), '-c:v', 'libx264', '-preset', 'ultrafast',
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', output
+  ], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
   if (result.status !== 0) throw new Error(result.stderr || 'FFmpeg no pudo crear el fixture');
 }
 
@@ -69,8 +102,9 @@ const environment = {
   ...process.env,
   CDM_MEDIA_E2E_ACCEPTANCE: '1',
   CDM_MEDIA_E2E_URLS: urls.join('|'),
-  CDM_MEDIA_E2E_DURATIONS: '2|2|2',
+  CDM_MEDIA_E2E_DURATIONS: '6|6|6',
   CDM_MEDIA_E2E_REPORT: reportPath,
+  CDM_MEDIA_E2E_RUNTIME_DIR: path.join(root, 'src-tauri', 'resources', 'bin'),
   CDM_PROGRESS_ACCEPTANCE: '1',
   CDM_PROGRESS_ACCEPTANCE_URL: urls[0],
   CDM_DATA_DIR: dataDir,
@@ -90,9 +124,13 @@ child.stderr.on('data', (chunk) => output.push(String(chunk)));
 const snapshotCode = String.raw`
 import json, sqlite3, sys
 db = sys.argv[1]
+expected_batch_id = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None
 try:
     connection = sqlite3.connect(db, timeout=0.25)
-    batch = connection.execute("SELECT id,status,title FROM playlist_batches WHERE title='Media E2E playlist' ORDER BY id DESC LIMIT 1").fetchone()
+    if expected_batch_id is None:
+        batch = connection.execute("SELECT id,status,title FROM playlist_batches WHERE title='Media E2E playlist' ORDER BY id DESC LIMIT 1").fetchone()
+    else:
+        batch = connection.execute("SELECT id,status,title FROM playlist_batches WHERE id=? AND title='Media E2E playlist'", (expected_batch_id,)).fetchone()
     if not batch:
         print(json.dumps({'status': 'NO_BATCH'}))
     else:
@@ -101,16 +139,44 @@ try:
 except Exception as error:
     print(json.dumps({'status': 'BUSY', 'reason': str(error)}))
 `;
+function readAcceptanceReport() {
+  try { return JSON.parse(fs.readFileSync(reportPath, 'utf8')); } catch { return null; }
+}
+
 const deadline = Date.now() + 240_000;
 let report = null;
 let nextItemObserved = false;
 let ffmpegStageObserved = false;
+let lastSnapshot = null;
+let acceptanceFailureAt = null;
+const processingStartedAt = new Map();
+const processingDurationsMs = new Map();
+const processingStates = new Set(['probing', 'validating', 'verifying', 'converting', 'finalizing']);
+const pauseResumeRequired = process.env.CDM_MEDIA_E2E_PAUSE_RESUME === '1';
 while (Date.now() < deadline) {
-  const snapshotProcess = spawnSync('python', ['-c', snapshotCode, path.join(dataDir, 'clear-download-manager.sqlite3')], { encoding: 'utf8' });
+  const acceptanceReport = readAcceptanceReport();
+  if (acceptanceReport?.status === 'FAIL') {
+    acceptanceFailureAt ??= Date.now();
+  }
+  const snapshotProcess = spawnSync('python', [
+    '-c', snapshotCode,
+    path.join(dataDir, 'clear-download-manager.sqlite3'),
+    acceptanceReport?.batchId ? String(acceptanceReport.batchId) : ''
+  ], { encoding: 'utf8' });
   let snapshot = null;
   try { snapshot = JSON.parse(snapshotProcess.stdout || 'null'); } catch { snapshot = null; }
+  lastSnapshot = snapshot;
   if (snapshot?.status === 'OK') {
     const rows = Array.isArray(snapshot.rows) ? snapshot.rows : [];
+    for (const row of rows) {
+      const position = Number(row.position);
+      if (processingStates.has(String(row.resolutionState || '')) && !processingStartedAt.has(position)) {
+        processingStartedAt.set(position, Date.now());
+      }
+      if (row.itemStatus === 'completed' && processingStartedAt.has(position) && !processingDurationsMs.has(position)) {
+        processingDurationsMs.set(position, Date.now() - processingStartedAt.get(position));
+      }
+    }
     const firstCompleted = rows.some((row) => row.position === 0 && row.itemStatus === 'completed');
     const laterStarted = rows.some((row) => row.position > 0 && ['running', 'completed'].includes(row.itemStatus));
     nextItemObserved ||= firstCompleted && laterStarted;
@@ -118,17 +184,45 @@ while (Date.now() < deadline) {
       || rows.filter((row) => row.outputPath).every((row) => row.outputPath.toLowerCase().endsWith('.mp3'));
     const terminal = ['completed', 'completed_with_errors'].includes(snapshot.batchStatus);
     if (terminal) {
+      const acceptanceReportReady = !pauseResumeRequired || (
+        acceptanceReport
+        && Number(acceptanceReport.batchId) === Number(snapshot.batchId)
+        && ['PASS', 'FAIL'].includes(acceptanceReport.status)
+      );
+      if (!acceptanceReportReady) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
       const allCompleted = rows.length === 3 && rows.every((row) => row.itemStatus === 'completed' && row.jobStatus === 'completed' && !row.error && fs.existsSync(row.outputPath) && fs.statSync(row.outputPath).size > 1024);
       report = {
         ...snapshot,
-        status: snapshot.batchStatus === 'completed' && rows.length === 3 && snapshot.jobsTotal === 3 && allCompleted && nextItemObserved && ffmpegStageObserved ? 'PASS' : 'FAIL',
+        status: snapshot.batchStatus === 'completed' && rows.length === 3 && snapshot.jobsTotal === 3 && allCompleted && nextItemObserved && ffmpegStageObserved && (!pauseResumeRequired || acceptanceReport?.pauseResumeCycleSucceeded === true) ? 'PASS' : 'FAIL',
+        acceptanceReport,
         nextItemObserved,
         ffmpegStageObserved,
+        pauseResumeCycleAttempted: acceptanceReport?.pauseResumeCycleAttempted ?? null,
+        pauseResumeCycleSucceeded: pauseResumeRequired ? acceptanceReport?.pauseResumeCycleSucceeded === true : null,
+        pauseResumeError: acceptanceReport?.pauseResumeError ?? null,
+        processingDurationsMs: rows.map((row) => ({
+          position: row.position,
+          durationMs: processingDurationsMs.get(Number(row.position)) ?? null
+        })),
         outputFilesValid: allCompleted,
         noPhantomRows: rows.length === 3 && snapshot.jobsTotal === 3
       };
       break;
     }
+  }
+  if (acceptanceFailureAt && Date.now() - acceptanceFailureAt >= 5_000) {
+    report = {
+      ...(snapshot?.status === 'OK' ? snapshot : {}),
+      status: 'FAIL',
+      source: 'app-acceptance',
+      acceptanceReport,
+      lastSnapshot,
+      logTail: output.join('').slice(-6000)
+    };
+    break;
   }
   if (child.exitCode !== null) break;
   await new Promise((resolve) => setTimeout(resolve, 400));
@@ -141,16 +235,34 @@ server.close();
 
 if (report?.status === 'PASS') {
   const outputPaths = (report.rows || []).map((item) => item.outputPath).filter(Boolean);
+  const expectVideo = process.env.CDM_MEDIA_E2E_FORMAT === 'Mejor video';
   const mediaChecks = outputPaths.map((file) => {
-    const probe = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', file], { encoding: 'utf8' });
-    return { file, ffprobeExit: probe.status, duration: Number.parseFloat(String(probe.stdout || '').trim()) };
+    const probe = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', file], { encoding: 'utf8' });
+    let media = null;
+    try { media = JSON.parse(probe.stdout || 'null'); } catch { media = null; }
+    const streams = Array.isArray(media?.streams) ? media.streams : [];
+    return {
+      file,
+      ffprobeExit: probe.status,
+      duration: Number.parseFloat(media?.format?.duration),
+      hasAudio: streams.some((stream) => stream.codec_type === 'audio'),
+      hasVideo: streams.some((stream) => stream.codec_type === 'video')
+    };
   });
-  report.ffprobeValidated = mediaChecks.length === 3 && mediaChecks.every((check) => check.ffprobeExit === 0 && Number.isFinite(check.duration) && check.duration > 0);
+  report.expectedVideo = expectVideo;
+  report.ffprobeValidated = mediaChecks.length === 3 && mediaChecks.every((check) => check.ffprobeExit === 0
+    && Number.isFinite(check.duration) && check.duration > 0 && check.hasAudio && check.hasVideo === expectVideo);
   report.mediaChecks = mediaChecks;
   if (!report.ffprobeValidated) report.status = 'FAIL';
 }
 if (!report) {
-  report = { status: 'FAIL', reason: 'La app no produjo un estado terminal E2E', logTail: output.join('').slice(-6000) };
+  report = {
+    status: 'FAIL',
+    reason: 'La app no produjo un estado terminal E2E',
+    acceptanceReport: readAcceptanceReport(),
+    lastSnapshot,
+    logTail: output.join('').slice(-6000)
+  };
 }
 console.log(JSON.stringify(report, null, 2));
 for (let attempt = 0; attempt < 8; attempt += 1) {

@@ -185,7 +185,7 @@ export function accentPresentation(accent, theme = 'dark') {
 export function resolveAppearanceTheme(appearance = defaultAppearance) {
   const themeMode = appearance.themeMode || appearance.theme;
   if (themeMode !== 'system') return themeMode === 'light' ? 'light' : 'dark';
-  return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  return window.matchMedia?.('(prefers-color-scheme: light)')?.matches ? 'light' : 'dark';
 }
 export function displayedScalePercent(scale) { return clamp(Math.round(Number(scale ?? 100) / 5) * 5, UI_SCALE_MIN, UI_SCALE_MAX); }
 export function internalScalePercent(scale) { return displayedScalePercent(scale); }
@@ -256,7 +256,7 @@ export function loadStoredAppearance() {
       && String(raw.iconColor).toLowerCase() !== PREVIOUS_DEFAULT_ICON_COLOR;
     raw = {
       ...raw,
-      theme: ['dark', 'light', 'system'].includes(inheritedTheme) ? inheritedTheme : 'dark',
+      theme: ['dark', 'light', 'system'].includes(inheritedTheme) ? inheritedTheme : defaultAppearance.theme,
        scale: clamp(Number(raw.scale ?? 125) - LEGACY_MIGRATION_SCALE_OFFSET, UI_SCALE_MIN, UI_SCALE_MAX),
        textScale: clamp(Number(raw.textScale ?? 120) - LEGACY_MIGRATION_TEXT_OFFSET, TEXT_SCALE_MIN, TEXT_SCALE_MAX),
       motionMode: raw.motion === false ? 'off' : 'system',

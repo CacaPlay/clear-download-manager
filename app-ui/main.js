@@ -1,3 +1,5 @@
+import { LOCAL_VIDEO_PLAYER_KEY, loadLocalVideoPlayerPreference, openDownloadedMedia, saveLocalVideoPlayerPreference } from './modules/media/local-video-player.js';
+import { bandwidthProfileTarget, bandwidthStorage, isValidBandwidthLimit, rememberBandwidthLimit } from './modules/settings/bandwidth-profile.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
 import { renderDownloadManager, bindDownloadManager, patchDownloadManagerAppearance, patchDownloadManagerLive, forceDownloadManagerAllView, clearDownloadManagerSearchState, setOptimisticJobStatus, isTransientUiOpen } from './download-manager/index.js?v=0.95.5-ui-redesign-20260930-r2';
 import { runtimeState } from './download-manager/state.js';
@@ -5,7 +7,7 @@ import { clearFloatingLayer } from './download-manager/floating.js';
 import {
   configureAppearance, appearancePresets, defaultAppearance, APPEARANCE_REVISION, THUMBNAIL_CACHE_VERSION,
   visualDiagnosticsSnapshot, bindVisualDiagnostics, thumbnailSrc, clamp,
-  displayedScalePercent, normalizeAppearance, loadStoredAppearance, storeAppearanceLocally,
+  displayedScalePercent, normalizeAppearance, loadStoredAppearance, storeAppearanceLocally, resolveAppearanceTheme,
   automaticScalePercent, scheduleAppearanceLivePreview, applyAppearance, markAppearancePersistence,
   applyBrandIconVariant, iconVariantForColor
 } from './modules/appearance/index.js?v=0.95.5-ui-redesign-20260930-r2';
@@ -70,7 +72,15 @@ const APP_VERSION = '1.0.2';
 const APP_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const storeManagedDistribution = document.querySelector('meta[name="cdm-distribution"]')?.content === 'microsoft-store';
 const initialLocale = loadLocale();
-const BUILD_ID = 'CDM-1.0.2-20261013-locale-components';
+function applyDocumentLocale(locale = loadLocale()) {
+  const resolved = resolveLocale(locale);
+  document.documentElement.lang = resolved;
+  const status = document.querySelector('[data-boot-status]');
+  if (status) status.textContent = resolved === 'en'
+    ? 'Starting local download manager…' : 'Iniciando gestor local de descargas…';
+  return resolved;
+}
+applyDocumentLocale(initialLocale);
 let deferredDownloadManagerRefresh = false;
 let deferredDownloadManagerRefreshTimer = 0;
 let snapshotRefreshTimer = 0;
@@ -342,6 +352,7 @@ const LOCAL_APPLICATION_PREFERENCE_KEYS = [
   'cdm.download-manager.v2',
   'cdm.download-manager.v1',
   MEDIA_DOWNLOAD_PREFERENCES_KEY,
+  LOCAL_VIDEO_PLAYER_KEY,
   'clear-download-manager/locale-v1',
   AUTO_UPDATE_STORAGE_KEY,
   LAST_UPDATE_CHECK_KEY
@@ -458,7 +469,7 @@ const appState = {
   releaseMetadata: null,
   remoteNewsMessages: [],
   updaterMessage: '',
-  experienceSettings: previewMode ? structuredClone(DEFAULT_EXPERIENCE_SETTINGS) : structuredClone(DEFAULT_EXPERIENCE_SETTINGS),
+  experienceSettings: { ...structuredClone(DEFAULT_EXPERIENCE_SETTINGS), locale: initialLocale },
   bandwidthSettings: { mode: 'unlimited' },
   bandwidthEditorMode: null,
   bandwidthCustomValue: 1,
@@ -484,6 +495,7 @@ const appState = {
     { from: '1,500.00 USD', to: '89,520.00 DOP', ago: 'Ayer 09:18' }
   ] : []
 };
+document.documentElement.dataset.theme = resolveAppearanceTheme(appState.appearance);
 
 // Main-only visual baseline. Appearance remains the owner of the persisted
 // preference and Auto Scale algorithm; this factor is applied only while the
@@ -565,7 +577,7 @@ configureSettings({
     const normalized = saveLocale(locale);
     appState.experienceSettings = normalizeExperienceSettings({ ...(appState.experienceSettings || {}), locale: normalized });
     void persistExperienceSettings({ locale: normalized });
-    document.documentElement.lang = resolveLocale(normalized);
+    applyDocumentLocale(normalized);
     render();
   },
   APP_VERSION,
@@ -817,7 +829,7 @@ configureComposition({
   runProgressAcceptanceAutopilot,
   clearFloatingLayer,
   localizeDom,
-  locale: currentLocale
+  locale: () => resolveLocale(currentLocale())
 });
 
 function formatBytes(bytes) {
@@ -860,6 +872,7 @@ function renderFatalError(error) {
   const message = String(error?.message || error || 'Error desconocido');
   appState.lastRenderError = message;
   root.innerHTML = `<section class="fatal-screen"><div><h1>Clear Download Manager encontró un error de interfaz</h1><p>${escapeHtml(message)}</p><button id="recover-interface">Recargar la interfaz</button></div></section>`;
+  localizeDom(root, resolveLocale(currentLocale()));
   document.querySelector('#recover-interface')?.addEventListener('click', () => window.location.reload());
 }
 
@@ -929,7 +942,9 @@ function hydrateExperienceSettings(raw = {}) {
   });
   const needsMigration = !hasPersistedUpdatePreference || !localStorage.getItem(LEGACY_EXPERIENCE_MIGRATION_KEY);
   appState.experienceSettings = normalized;
-  document.documentElement.lang = resolveLocale(normalized.locale || initialLocale);
+  const locale = saveLocale(source.locale || initialLocale);
+  appState.experienceSettings.locale = locale;
+  applyDocumentLocale(locale);
   appState.autoUpdateEnabled = normalized.automaticUpdateChecks;
   if (needsMigration && !previewMode) {
     try { localStorage.setItem(LEGACY_EXPERIENCE_MIGRATION_KEY, '1'); } catch {}
@@ -940,7 +955,7 @@ function hydrateExperienceSettings(raw = {}) {
 
 function normalizeBandwidthSettings(raw = {}) {
   const bytes = Number(raw?.bytesPerSecond);
-  if (raw?.mode !== 'limited' || !Number.isSafeInteger(bytes) || bytes < 64_000 || bytes > 10_000_000_000) {
+  if (raw?.mode !== 'limited' || !isValidBandwidthLimit(bytes)) {
     return { mode: 'unlimited' };
   }
   return { mode: 'limited', bytesPerSecond: bytes };
@@ -960,24 +975,32 @@ function hydrateBandwidthEditor(settings = appState.bandwidthSettings) {
   appState.bandwidthEditorMode = null;
 }
 
+let bandwidthSavePending = false;
+
 async function persistBandwidthSettings(settings) {
   let normalized;
   if (settings?.mode === 'unlimited') {
     normalized = { mode: 'unlimited' };
   } else {
     const bytesPerSecond = Number(settings?.bytesPerSecond);
-    if (settings?.mode !== 'limited' || !Number.isSafeInteger(bytesPerSecond) || bytesPerSecond < 64_000 || bytesPerSecond > 10_000_000_000) {
+    if (settings?.mode !== 'limited' || !isValidBandwidthLimit(bytesPerSecond)) {
       throw new Error('La velocidad debe estar entre 64 KB/s y 10 000 MB/s');
     }
     normalized = { mode: 'limited', bytesPerSecond };
   }
-  if (previewMode) {
-    hydrateBandwidthEditor(normalized);
-    return normalized;
+  if (bandwidthSavePending) throw new Error('Espera a que se guarde el límite actual.');
+  bandwidthSavePending = true;
+  const previous = appState.bandwidthSettings;
+  try {
+    const saved = previewMode ? normalized : await invoke('save_bandwidth_settings', { settings: normalized });
+    hydrateBandwidthEditor(saved);
+    const storage = bandwidthStorage();
+    rememberBandwidthLimit(previous, storage);
+    rememberBandwidthLimit(appState.bandwidthSettings, storage);
+    return appState.bandwidthSettings;
+  } finally {
+    bandwidthSavePending = false;
   }
-  const saved = await invoke('save_bandwidth_settings', { settings: normalized });
-  hydrateBandwidthEditor(saved);
-  return appState.bandwidthSettings;
 }
 
 function normalizeDownloadConcurrency(raw = {}) {
@@ -1147,60 +1170,6 @@ function finishClipboardPrompt(action = 'cancel', suppress = false) {
   // transient-render guard would defer forever waiting for a modal that this
   // action is explicitly closing. Render the cleared state immediately.
   render();
-}
-
-let youtubeIframeApiPromise = null;
-let youtubePreviewPlayer = null;
-
-function youtubeVideoId(value) {
-  try {
-    const parsed = new URL(String(value || '').trim());
-    if (parsed.hostname === 'youtu.be') return parsed.pathname.slice(1).split('/')[0] || '';
-    if (!/(^|\.)youtube\.com$/i.test(parsed.hostname)) return '';
-    if (parsed.pathname === '/watch') return parsed.searchParams.get('v') || '';
-    const match = parsed.pathname.match(/^\/(?:shorts|embed|live)\/([^/?]+)/i);
-    return match?.[1] || '';
-  } catch {
-    return '';
-  }
-}
-
-function loadYoutubeIframeApi() {
-  if (window.YT?.Player) return Promise.resolve(window.YT);
-  if (youtubeIframeApiPromise) return youtubeIframeApiPromise;
-  youtubeIframeApiPromise = new Promise((resolve, reject) => {
-    const previous = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      previous?.();
-      window.YT?.Player ? resolve(window.YT) : reject(new Error('La API de YouTube no quedó disponible'));
-    };
-    const script = document.createElement('script');
-    script.src = 'https://www.youtube.com/iframe_api';
-    script.async = true;
-    script.onerror = () => reject(new Error('No se pudo cargar la API oficial de YouTube'));
-    document.head.append(script);
-  });
-  return youtubeIframeApiPromise;
-}
-
-async function openEmbeddedYoutubePreview(url) {
-  const videoId = youtubeVideoId(url);
-  const shell = document.querySelector('[data-youtube-preview-shell]');
-  const target = document.querySelector('[data-youtube-preview-player]');
-  if (!videoId || !shell || !target) return false;
-  const marked = new URL(url);
-  marked.searchParams.set('cdm_preview', 'embedded');
-  await invoke('open_online_media_player', { url: marked.toString() });
-  shell.hidden = false;
-  target.replaceChildren();
-  const api = await loadYoutubeIframeApi();
-  youtubePreviewPlayer?.destroy?.();
-  youtubePreviewPlayer = new api.Player(target, {
-    videoId,
-    host: 'https://www.youtube-nocookie.com',
-    playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1, origin: window.location.origin }
-  });
-  return true;
 }
 
 function withTimeout(promise, timeoutMs, message = 'La operación tardó demasiado') {
@@ -1380,6 +1349,9 @@ function localModuleMarkup(section) {
 function libraryPageMarkup() {
   return localModuleMarkup('library');
 }
+function openVideoFromDownloads(jobId, job) {
+  if (!previewMode) return openDownloadedMedia(jobId, job, { invoke, translate: t });
+}
 function downloadsPageMarkup() {
   const openDownloadDialog = (prefillUrl = '') => { void openInternalDownloadWorkspace(prefillUrl); };
   return renderDownloadManager({
@@ -1470,7 +1442,7 @@ function downloadsPageMarkup() {
         await invoke('open_external_url', { url: parsed.toString() });
       } catch (error) { showToast(friendlyError(error), 'error'); }
     },
-    onOpenPlayer: async (jobId) => { if (!previewMode) await invoke('open_media_player', { jobId: Number(jobId) }); },
+    onOpenPlayer: openVideoFromDownloads,
     onOpenPlaylistPlayer: async (batchId) => { if (!previewMode) await invoke('open_playlist_media_player', { batchId: Number(batchId) }); },
     onSection: (section) => {
       if (section !== 'settings') return false;
@@ -1524,6 +1496,29 @@ function bindEvents() {
     appState.settingsCategory = button.dataset.settingsCategory || 'general';
     render();
   }));
+  document.querySelector('#local-video-player-select')?.addEventListener('change', (event) => {
+    const select = event.currentTarget;
+    try { saveLocalVideoPlayerPreference(select.value); }
+    catch (error) {
+      select.value = loadLocalVideoPlayerPreference();
+      showToast(String(error), 'error');
+    }
+  });
+  document.querySelector('[data-bandwidth-profile-toggle]')?.addEventListener('click', async (event) => {
+    if (bandwidthSavePending) return;
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const target = bandwidthProfileTarget(appState.bandwidthSettings, bandwidthStorage());
+      const saved = await persistBandwidthSettings(target);
+      render();
+      document.querySelector('[data-bandwidth-profile-toggle]')?.focus();
+      showToast(saved.mode === 'limited' ? 'Velocidad limitada' : 'Sin límite de velocidad', 'success');
+    } catch (error) {
+      button.disabled = false;
+      showToast(String(error), 'error');
+    }
+  });
   document.querySelector('#bandwidth-limit-select')?.addEventListener('change', async (event) => {
     const value = event.currentTarget.value;
     if (value === 'custom') {
@@ -1941,7 +1936,7 @@ function bindEvents() {
     if (key === 'locale') {
       const normalized = saveLocale(value);
       await persistExperienceSettings({ locale: normalized });
-      document.documentElement.lang = resolveLocale(normalized);
+      applyDocumentLocale(normalized);
       showToast('Idioma guardado', 'success');
       render();
       return;
@@ -2072,10 +2067,7 @@ function bindEvents() {
       setOptimisticJobStatus(id, status, options);
       patchCurrentDownloadManagerLive(new Set([String(id)]));
     },
-    onOpenPlayer: async (jobId) => {
-      if (previewMode) return;
-      await invoke('open_media_player', { jobId: Number(jobId) });
-    },
+    onOpenPlayer: openVideoFromDownloads,
     onOpenPlaylistPlayer: async (batchId) => {
       if (previewMode) return;
       await invoke('open_playlist_media_player', { batchId: Number(batchId) });
@@ -2334,9 +2326,18 @@ const startupPromise = settingsMigrationPromise.then(async (reset) => {
     return;
   }
   if (!previewMode) {
-    const nativeSystemLanguages = await invoke('get_system_ui_languages').catch(() => []);
-    setSystemLocale(nativeSystemLanguages);
-    document.documentElement.lang = resolveLocale(currentLocale());
+    let timeout;
+    const nativeLanguageQuery = invoke('get_system_ui_languages').then((languages) => {
+      if (!Array.isArray(languages) || !languages.length) return;
+      const previous = document.documentElement.lang;
+      setSystemLocale(languages);
+      const resolved = applyDocumentLocale(currentLocale());
+      if (resolved !== previous && !document.querySelector('[data-boot-status]')) render();
+    }).catch(() => {});
+    await Promise.race([
+      nativeLanguageQuery,
+      new Promise((resolve) => { timeout = window.setTimeout(resolve, 1000); })
+    ]).finally(() => window.clearTimeout(timeout));
   }
   await start();
 });

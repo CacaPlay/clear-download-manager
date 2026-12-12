@@ -111,6 +111,7 @@ use tauri_plugin_dialog::DialogExt;
 use url::Url;
 
 const DOWNLOAD_PROGRESS_UPDATE_INTERVAL_MS: u64 = 500;
+const FFMPEG_PROGRESS_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const MEDIA_PROGRESS_DB_INTERVAL_MS: u64 = 250;
 
 const SPEED_SAMPLE_MIN_INTERVAL_MS: u64 = 450;
@@ -316,6 +317,16 @@ fn normalize_saved_downloads_directory(
     Ok((saved.to_path_buf(), false))
 }
 
+pub(crate) fn default_test_downloads_directory(
+    app_data_dir: &Path,
+    downloads_root: Option<&Path>,
+) -> PathBuf {
+    downloads_root.map_or_else(
+        || app_data_dir.join("Downloads"),
+        |root| root.join("Clear Download Manager Test"),
+    )
+}
+
 fn default_downloads_directory(downloads_root: &std::path::Path) -> std::io::Result<PathBuf> {
     migrate_legacy_downloads_directory(downloads_root)
 }
@@ -398,6 +409,29 @@ pub(crate) fn supervised_command_output_with_progress<F>(
     job_id: i64,
     kind: ExternalProcessKind,
     context: &str,
+    on_stdout_line: F,
+) -> Result<Output, String>
+where
+    F: FnMut(&str),
+{
+    supervised_command_output_with_progress_timeout(
+        command,
+        external_processes,
+        job_id,
+        kind,
+        context,
+        FFMPEG_PROGRESS_IDLE_TIMEOUT,
+        on_stdout_line,
+    )
+}
+
+fn supervised_command_output_with_progress_timeout<F>(
+    command: &mut Command,
+    external_processes: &ExternalProcessRegistry,
+    job_id: i64,
+    kind: ExternalProcessKind,
+    context: &str,
+    idle_timeout: Duration,
     mut on_stdout_line: F,
 ) -> Result<Output, String>
 where
@@ -440,13 +474,49 @@ where
         bytes
     });
     let mut stdout_lines = Vec::new();
+    let mut last_output_at = Instant::now();
     let status = loop {
         while let Ok(line) = line_rx.try_recv() {
+            last_output_at = Instant::now();
             on_stdout_line(&line);
             stdout_lines.push(line);
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if last_output_at.elapsed() >= idle_timeout => {
+                kill_process_tree(pid);
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let stderr = stderr_reader.join().unwrap_or_default();
+                let detail = String::from_utf8_lossy(&stderr)
+                    .trim()
+                    .chars()
+                    .take(400)
+                    .collect::<String>();
+                let reason = if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Detalle: {detail}")
+                };
+                let timeout_label = if idle_timeout.as_secs() >= 60
+                    && idle_timeout.subsec_millis() == 0
+                    && idle_timeout.as_secs().is_multiple_of(60)
+                {
+                    let minutes = idle_timeout.as_secs() / 60;
+                    if minutes == 1 {
+                        "1 minuto".to_string()
+                    } else {
+                        format!("{minutes} minutos")
+                    }
+                } else if idle_timeout.as_secs() > 0 && idle_timeout.subsec_millis() == 0 {
+                    format!("{} segundos", idle_timeout.as_secs())
+                } else {
+                    format!("{} ms", idle_timeout.as_millis())
+                };
+                return Err(format!(
+                    "{context} dejó de informar progreso durante {timeout_label}.{reason}"
+                ));
+            }
             Ok(None) => {}
             Err(error) => {
                 kill_process_tree(pid);
@@ -490,11 +560,70 @@ fn runtime_status(state: State<'_, LocalState>) -> serde_json::Value {
     })
 }
 
+fn media_e2e_acceptance_enabled() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("CDM_MEDIA_E2E_ACCEPTANCE")
+            .map(|value| value.trim() == "1")
+            .unwrap_or(false)
+}
+
+fn media_e2e_runtime_paths() -> Option<MediaRuntimePaths> {
+    if !media_e2e_acceptance_enabled() {
+        return None;
+    }
+    let root = PathBuf::from(std::env::var_os("CDM_MEDIA_E2E_RUNTIME_DIR")?);
+    let yt_dlp = root.join(if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    });
+    let ffmpeg = root.join(if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    });
+    let ffprobe = root.join(if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    });
+    (yt_dlp.is_file() && ffmpeg.is_file() && ffprobe.is_file()).then_some(MediaRuntimePaths {
+        yt_dlp,
+        ffmpeg_dir: root,
+    })
+}
+
 fn resolver_binary(app: &AppHandle) -> Result<PathBuf, String> {
-    app.state::<LocalState>()
+    let state = app.state::<LocalState>();
+    if media_e2e_acceptance_enabled() {
+        if let Some(runtime) = state.media_runtime() {
+            return Ok(runtime.yt_dlp);
+        }
+    }
+    state
         .component_manager
         .resolve_capability(components::Capability::MediaExtraction)
         .map_err(|_| components::media_tools_required_error())
+}
+
+fn media_search_tools(app: &AppHandle) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let state = app.state::<LocalState>();
+    if media_e2e_acceptance_enabled() {
+        if let Some(runtime) = state.media_runtime() {
+            let js_runtime = std::env::var_os("CDM_MEDIA_E2E_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .map(|root| root.join(if cfg!(windows) { "deno.exe" } else { "deno" }))
+                .filter(|path| path.is_file());
+            return Ok((runtime.yt_dlp, js_runtime));
+        }
+    }
+    state
+        .component_manager
+        .resolve_media_search_tools()
+        .map_err(|error| match error {
+            components::ComponentError::Missing(_) => components::media_tools_required_error(),
+            other => other.to_string(),
+        })
 }
 
 fn legacy_removed_provider_error() -> String {
@@ -605,8 +734,13 @@ fn mode_from_label(value: &str) -> (String, String) {
             "bestaudio[ext=m4a]/bestaudio/best".into(),
             "audio_m4a".into(),
         )
+    } else if lower.contains("opus") {
+        ("bestaudio/best".into(), "audio_opus".into())
     } else if lower.contains("webm") {
-        ("bestvideo+bestaudio/best".into(), "video_webm".into())
+        (
+            "bv[ext=webm]+ba[ext=webm]/b[ext=webm]".into(),
+            "video_webm".into(),
+        )
     } else {
         let height = [2160, 1440, 1080, 720, 480, 360, 240, 144]
             .into_iter()
@@ -621,7 +755,18 @@ fn mode_from_label(value: &str) -> (String, String) {
 }
 
 fn enable_available_js_runtime(command: &mut Command) {
-    if let Some(runtime) = available_deno_runtime().or_else(available_node_runtime) {
+    enable_js_runtime(
+        command,
+        available_deno_runtime().or_else(available_node_runtime),
+    );
+}
+
+pub(crate) fn enable_js_runtime_path(command: &mut Command, path: Option<&Path>) {
+    enable_js_runtime(command, path.map(|path| format!("deno:{}", path.display())));
+}
+
+fn enable_js_runtime(command: &mut Command, runtime: Option<String>) {
+    if let Some(runtime) = runtime {
         command.arg("--js-runtimes").arg(runtime);
     }
     // Current YouTube extractors may need the signed EJS challenge component.
@@ -876,6 +1021,10 @@ pub fn run() {
     app::bootstrap::run();
 }
 
+fn media_e2e_pause_stage(stage: &str) -> bool {
+    matches!(stage, "validating" | "verifying")
+}
+
 fn start_media_e2e_acceptance(app: AppHandle) {
     if !(cfg!(debug_assertions)
         && std::env::var("CDM_MEDIA_E2E_ACCEPTANCE")
@@ -929,12 +1078,17 @@ fn start_media_e2e_acceptance(app: AppHandle) {
         .collect::<Vec<_>>();
     let expected_item_count = items.len();
     let app_for_state = app.clone();
+    let app_for_control = app.clone();
     let state = app_for_state.state::<LocalState>();
     let db_path = state.db_path.clone();
     let receipt = crate::media::queue_playlist_selection(
         "Media E2E playlist".into(),
         items,
-        "MP3 320 kbps".into(),
+        std::env::var("CDM_MEDIA_E2E_FORMAT")
+            .ok()
+            .filter(|value| matches!(value.as_str(), "MP3 320 kbps" | "Mejor video"))
+            .unwrap_or_else(|| "MP3 320 kbps".into()),
+        None,
         app,
         state,
     );
@@ -953,6 +1107,12 @@ fn start_media_e2e_acceptance(app: AppHandle) {
         let deadline = Instant::now() + Duration::from_secs(180);
         let mut next_item_observed = false;
         let mut ffmpeg_stage_observed = false;
+        let pause_resume_required = std::env::var("CDM_MEDIA_E2E_PAUSE_RESUME")
+            .map(|value| value.trim() == "1")
+            .unwrap_or(false);
+        let mut pause_resume_attempted = false;
+        let mut pause_resume_cycle_succeeded = false;
+        let mut pause_resume_error = None::<String>;
         let mut final_report = json!({
             "status": "FAIL",
             "batchId": batch_id,
@@ -961,7 +1121,18 @@ fn start_media_e2e_acceptance(app: AppHandle) {
         });
         while Instant::now() < deadline {
             let connection = match Connection::open(&db_path) {
-                Ok(connection) => connection,
+                Ok(connection) => {
+                    if let Err(error) = db::configure_connection(&connection) {
+                        final_report = json!({
+                            "status": "RUNNING",
+                            "batchId": batch_id,
+                            "reason": format!("No se pudo configurar SQLite para la aceptación: {error}")
+                        });
+                        thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    connection
+                }
                 Err(error) => {
                     final_report = json!({
                         "status": "RUNNING",
@@ -974,14 +1145,29 @@ fn start_media_e2e_acceptance(app: AppHandle) {
             };
             let batch = connection
                 .query_row(
-                    "SELECT status,COUNT(*) FROM playlist_batches pb JOIN playlist_items pi ON pi.batch_id=pb.id WHERE pb.id=?1 GROUP BY pb.status",
+                    "SELECT pb.status,COUNT(*) FROM playlist_batches pb JOIN playlist_items pi ON pi.batch_id=pb.id WHERE pb.id=?1 GROUP BY pb.status",
                     params![batch_id],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
                 )
                 .optional();
             let (batch_status, item_count) = match batch {
                 Ok(Some(snapshot)) => snapshot,
-                Ok(None) | Err(_) => {
+                Ok(None) => {
+                    final_report = json!({
+                        "status": "RUNNING",
+                        "batchId": batch_id,
+                        "reason": "El lote todavía no aparece en la base de datos de aceptación"
+                    });
+                    drop(connection);
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                Err(error) => {
+                    final_report = json!({
+                        "status": "RUNNING",
+                        "batchId": batch_id,
+                        "reason": format!("No se pudo leer el lote de aceptación: {error}")
+                    });
                     drop(connection);
                     thread::sleep(Duration::from_millis(100));
                     continue;
@@ -995,23 +1181,35 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                 )
                 .unwrap_or(0);
             let mut rows = Vec::<Value>::new();
+            let mut pause_resume_target = None;
             if let Ok(mut statement) = connection.prepare(
-                "SELECT pi.position,pi.status,COALESCE(j.status,''),COALESCE(j.detail,''),COALESCE(mj.resolution_state,''),COALESCE(mj.output_path,''),COALESCE(mj.error,'') FROM playlist_items pi JOIN jobs j ON j.id=pi.job_id JOIN media_jobs mj ON mj.job_id=pi.job_id WHERE pi.batch_id=?1 ORDER BY pi.position",
+                "SELECT pi.position,pi.job_id,pi.status,COALESCE(j.status,''),COALESCE(j.detail,''),COALESCE(mj.resolution_state,''),COALESCE(mj.output_path,''),COALESCE(mj.error,'') FROM playlist_items pi JOIN jobs j ON j.id=pi.job_id JOIN media_jobs mj ON mj.job_id=pi.job_id WHERE pi.batch_id=?1 ORDER BY pi.position",
             ) {
                 if let Ok(mapped) = statement.query_map(params![batch_id], |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
                         row.get::<_, String>(5)?,
                         row.get::<_, String>(6)?,
+                        row.get::<_, String>(7)?,
                     ))
                 }) {
-                    for (position, item_status, job_status, detail, stage, output, error) in
+                    for (position, job_id, item_status, job_status, detail, stage, output, error) in
                         mapped.flatten()
                     {
+                        if pause_resume_required
+                            && !pause_resume_attempted
+                            && position == 0
+                            && item_status == "running"
+                            && job_status == "running"
+                            && media_e2e_pause_stage(&stage)
+                        {
+                            pause_resume_target = Some(job_id);
+                            pause_resume_attempted = true;
+                        }
                         if position == 0
                             && item_status == "completed"
                             && rows.iter().any(|row| {
@@ -1032,6 +1230,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                         }
                         rows.push(json!({
                             "position": position,
+                            "jobId": job_id,
                             "itemStatus": item_status,
                             "jobStatus": job_status,
                             "detail": detail,
@@ -1076,7 +1275,7 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                             .unwrap_or(false)
                 });
             final_report = json!({
-                "status": if terminal && batch_status == "completed" && item_count == expected_item_count as i64 && jobs_total == expected_item_count as i64 && all_completed && next_item_observed && ffmpeg_stage_observed { "PASS" } else { "FAIL" },
+                "status": if terminal && batch_status == "completed" && item_count == expected_item_count as i64 && jobs_total == expected_item_count as i64 && all_completed && next_item_observed && ffmpeg_stage_observed && (!pause_resume_required || pause_resume_cycle_succeeded) { "PASS" } else { "FAIL" },
                 "batchId": batch_id,
                 "batchStatus": batch_status,
                 "itemCount": item_count,
@@ -1084,6 +1283,9 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                 "items": rows,
                 "nextItemObserved": next_item_observed,
                 "ffmpegStageObserved": ffmpeg_stage_observed,
+                "pauseResumeCycleAttempted": pause_resume_attempted,
+                "pauseResumeCycleSucceeded": pause_resume_cycle_succeeded,
+                "pauseResumeError": pause_resume_error,
                 "outputFilesValid": all_completed,
                 "noPhantomRows": rows.len() == expected_item_count && jobs_total == expected_item_count as i64
             });
@@ -1091,7 +1293,36 @@ fn start_media_e2e_acceptance(app: AppHandle) {
                 break;
             }
             drop(connection);
-            thread::sleep(Duration::from_millis(100));
+            if let Some(job_id) = pause_resume_target {
+                let pause_result = crate::commands::downloads::set_job_status(
+                    job_id,
+                    "paused".into(),
+                    app_for_control.clone(),
+                    app_for_control.state::<LocalState>(),
+                );
+                match pause_result {
+                    Ok(()) => {
+                        let resume_result = crate::commands::downloads::set_job_status(
+                            job_id,
+                            "running".into(),
+                            app_for_control.clone(),
+                            app_for_control.state::<LocalState>(),
+                        );
+                        match resume_result {
+                            Ok(()) => pause_resume_cycle_succeeded = true,
+                            Err(error) => pause_resume_error = Some(error),
+                        }
+                    }
+                    Err(error) => pause_resume_error = Some(error),
+                }
+            }
+            thread::sleep(Duration::from_millis(
+                if pause_resume_required && !pause_resume_attempted {
+                    10
+                } else {
+                    100
+                },
+            ));
         }
         if let Ok(serialized) = serde_json::to_vec_pretty(&final_report) {
             let _ = fs::write(report_path, serialized);
@@ -1099,7 +1330,18 @@ fn start_media_e2e_acceptance(app: AppHandle) {
     });
 }
 
+pub(crate) fn is_test_edition() -> bool {
+    option_env!("CDM_TEST_EDITION") == Some("1")
+}
+
 fn run_app() {
+    let context = tauri::generate_context!();
+    if (context.config().identifier == "lat.cacaplay.cacatools.downloadmanager.test")
+        != is_test_edition()
+    {
+        eprintln!("La configuración de instalación y el modo Test no coinciden");
+        return;
+    }
     match extension_bridge::claim_primary_app_instance() {
         Ok(true) => {}
         Ok(false) => return,
@@ -1118,7 +1360,7 @@ fn run_app() {
     // the owner configures a signed release endpoint. Some updater plugin
     // versions abort at startup when loaded without their required public key.
     #[cfg(feature = "github-updater")]
-    if update_manager::updater_plugin_is_configured() {
+    if !is_test_edition() && update_manager::updater_plugin_is_configured() {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
 
@@ -1139,7 +1381,7 @@ fn run_app() {
                 }
             }
             extension_bridge::initialize_app_bridge().map_err(std::io::Error::other)?;
-            let data_dir = if cfg!(feature = "qa-component-manager") {
+            let data_dir = if is_test_edition() || cfg!(feature = "qa-component-manager") {
                 app.path().app_data_dir()?
             } else {
                 match cdm_environment_path_override("CDM_DATA_DIR", "CACATOOLS_DATA_DIR") {
@@ -1154,7 +1396,7 @@ fn run_app() {
             // a one-time default and never overrides a user's later choice in
             // the settings panel.
             #[cfg(all(windows, not(feature = "qa-component-manager")))]
-            {
+            if !is_test_edition() {
                 let startup_marker = data_dir.join("startup-default-v1");
                 if !startup_marker.exists()
                     && extension_bridge::set_startup_enabled(true).is_ok()
@@ -1195,6 +1437,11 @@ fn run_app() {
                         .download_dir()
                         .unwrap_or_else(|_| data_dir.join("Downloads"));
                     normalize_saved_downloads_directory(&saved_path, &downloads_root)?
+                } else if is_test_edition() {
+                    (
+                        default_test_downloads_directory(&data_dir, app.path().download_dir().ok().as_deref()),
+                        false,
+                    )
                 } else if cfg!(feature = "qa-component-manager") {
                     (data_dir.join("Downloads"), false)
                 } else if let Some(path) =
@@ -1232,7 +1479,9 @@ fn run_app() {
                 components::RuntimePins::embedded().map_err(std::io::Error::other)?,
             )?);
             components::install_global(component_manager.clone());
-            let media_runtime = Arc::new(Mutex::new(component_manager.media_runtime_paths()));
+            let media_runtime = Arc::new(Mutex::new(
+                media_e2e_runtime_paths().or_else(|| component_manager.media_runtime_paths()),
+            ));
             let aria2_path = Arc::new(Mutex::new(component_manager.aria2_path()));
             let download_concurrency = read_download_concurrency_settings(&connection);
             let queued_torrent_ids: Vec<i64> = {
@@ -1422,6 +1671,9 @@ fn run_app() {
             commands::downloads::queue_http_download,
             commands::torrents::choose_torrent_file,
             commands::torrents::queue_torrent_download,
+            commands::torrents::preview_torrent_files,
+            commands::torrents::torrent_transfer_details,
+            commands::torrents::set_torrent_transfer_limits,
             commands::downloads::set_job_status,
             commands::downloads::set_download_priority,
             commands::downloads::job_storage_preview,
@@ -1513,7 +1765,7 @@ fn run_app() {
             extension_bridge::drain_extension_bridge_requests
         ]);
     let application = builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Clear Download Manager");
     application.run(|app_handle, event| {
         if let RunEvent::ExitRequested { .. } = event {
@@ -1528,6 +1780,14 @@ fn run_app() {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    #[test]
+    fn media_e2e_pause_covers_packet_validation_stages() {
+        assert!(media_e2e_pause_stage("validating"));
+        assert!(media_e2e_pause_stage("verifying"));
+        assert!(!media_e2e_pause_stage("downloading"));
+        assert!(!media_e2e_pause_stage("completed"));
+    }
 
     #[test]
     fn snapshot_extension_uses_media_output_mode() {
@@ -2070,6 +2330,20 @@ mod tests {
             b"keep me"
         );
         assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn test_downloads_directory_is_user_visible_and_distinct() {
+        let root = Path::new("synthetic-downloads");
+        let profile = Path::new("synthetic-test-profile");
+        assert_eq!(
+            default_test_downloads_directory(profile, Some(root)),
+            root.join("Clear Download Manager Test")
+        );
+        assert_eq!(
+            default_test_downloads_directory(profile, None),
+            profile.join("Downloads")
+        );
     }
 
     #[test]
@@ -2799,8 +3073,10 @@ mod tests {
     #[test]
     fn maps_audio_and_video_modes() {
         assert_eq!(mode_from_label("Audio MP3").1, "audio_mp3");
-        assert_eq!(mode_from_label("Vídeo 1080p MP4").1, "video_mp4");
-        assert!(mode_from_label("Vídeo 1080p MP4").0.contains("1080"));
+        assert_eq!(
+            mode_from_label("Mejor video"),
+            ("bestvideo+bestaudio/best".into(), "video_mp4".into())
+        );
     }
 
     #[test]
@@ -3673,5 +3949,28 @@ mod tests {
         let result = worker.join().expect("supervisor worker");
         assert!(result.is_ok());
         assert!(!result.expect("process output").status.success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn progress_supervisor_kills_a_command_that_stops_reporting() {
+        let registry = Arc::new(Mutex::new(HashMap::new()));
+        let mut command = background_command("cmd.exe");
+        command.args(["/C", "ping 127.0.0.1 -n 30 -w 1000 >NUL"]);
+        let started = Instant::now();
+        let result = supervised_command_output_with_progress_timeout(
+            &mut command,
+            &registry,
+            74,
+            ExternalProcessKind::Ffmpeg,
+            "validación de prueba",
+            Duration::from_millis(300),
+            |_| {},
+        );
+        assert!(result
+            .expect_err("idle process must be stopped")
+            .contains("dejó de informar progreso durante 300 ms"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(!external_processes_active(&registry, 74));
     }
 }

@@ -44,14 +44,14 @@ export async function bindDestinationPickerState() {
   } catch {}
 }
 
-export function chooseDestinationDirectory(invoke) {
+export function chooseDestinationDirectory(invoke, scope = null) {
   if (destinationPickerRequest) return destinationPickerRequest;
   if (destinationPickerLocked) return Promise.resolve(null);
   if (typeof invoke !== 'function') return Promise.reject(new Error('Selector de destino no disponible'));
   setPickerLocked(true);
   broadcastPickerState(true);
   destinationPickerRequest = Promise.resolve()
-    .then(() => invoke('choose_download_directory'))
+    .then(() => invoke('choose_download_directory', scope ? { scope } : {}))
     .finally(() => {
       destinationPickerRequest = null;
       setPickerLocked(false);

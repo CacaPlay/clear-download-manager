@@ -1,4 +1,4 @@
-import { categoriesFromJobs, connectionCapacity, effectiveJobKind, escapeHtml, formatBytes, formatEta, formatSpeed, isPlayableJob, jobFileExtension, thumbnailUrl, youtubeThumbnailFromSource } from '../core/model.js';
+import { categoriesFromJobs, connectionCapacity, effectiveJobKind, escapeHtml, formatBytes, formatEta, formatSpeed, isCompletedLocalVideo, isPlayableJob, jobFileExtension, thumbnailUrl, youtubeThumbnailFromSource } from '../core/model.js';
 import { dmFileAsset, dmIcon } from './icons.js';
 
 export const statusLabel = (status) => ({ running: 'Descargando', queued: 'En cola', paused: 'En pausa', completed: 'Completada', failed: 'Error', cancelled: 'Cancelada' })[status] || status;
@@ -116,21 +116,35 @@ export function fileGlyph(job, large = false) {
 }
 
 export function progressValueLabel(job) {
-  const indeterminate = Boolean(job.indeterminate) && job.status === 'running';
-  const estimated = Boolean(job.totalBytesEstimated || job.progressEstimated) && !indeterminate;
-  const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+  const processingProgress = job.status === 'running'
+    && job.processingProgress !== null
+    && job.processingProgress !== undefined
+    && Number.isFinite(Number(job.processingProgress))
+    ? Number(job.processingProgress)
+    : null;
+  const indeterminate = Boolean(job.indeterminate) && job.status === 'running' && processingProgress === null;
+  const estimated = Boolean(job.totalBytesEstimated || job.progressEstimated || processingProgress !== null) && !indeterminate;
+  const progress = processingProgress ?? Math.max(0, Math.min(100, Number(job.progress) || 0));
   return indeterminate ? '—' : `${estimated ? '~' : ''}${Math.round(progress)}%`;
 }
 
 export function progressMarkup(job, showValue = true) {
-  const indeterminate = Boolean(job.indeterminate) && job.status === 'running';
-  const estimated = Boolean(job.totalBytesEstimated || job.progressEstimated) && !indeterminate;
-  const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+  const processingProgress = job.status === 'running'
+    && job.processingProgress !== null
+    && job.processingProgress !== undefined
+    && Number.isFinite(Number(job.processingProgress))
+    ? Number(job.processingProgress)
+    : null;
+  const indeterminate = Boolean(job.indeterminate) && job.status === 'running' && processingProgress === null;
+  const estimated = Boolean(job.totalBytesEstimated || job.progressEstimated || processingProgress !== null) && !indeterminate;
+  const progress = processingProgress ?? Math.max(0, Math.min(100, Number(job.progress) || 0));
   const ariaValue = indeterminate ? '' : ` aria-valuenow="${Math.round(progress)}"`;
   const value = progressValueLabel(job);
   const ariaLabel = indeterminate
     ? 'Progreso indeterminado'
-    : `${estimated ? 'Progreso estimado' : 'Progreso'} ${Math.round(progress)} %`;
+    : processingProgress !== null
+      ? `Validación del archivo ${Math.round(progress)} %`
+      : `${estimated ? 'Progreso estimado' : 'Progreso'} ${Math.round(progress)} %`;
   const ratio = (progress / 100).toFixed(4);
   const fillStyle = indeterminate ? '' : ` style="--dm-progress-ratio:${ratio};width:100%"`;
   return `<div class="dm-progress-wrap"><div class="dm-progress ${indeterminate ? 'is-indeterminate' : ''} ${estimated ? 'is-estimated' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${ariaValue} aria-label="${ariaLabel}"><i${fillStyle}></i></div>${showValue ? `<strong>${value}</strong>` : ''}</div>`;
@@ -198,7 +212,7 @@ function inspectorActions(job) {
   return actions.length ? `<section class="dm-inspector-actions">${actions.join('')}</section>` : `<section class="dm-inspector-actions dm-inspector-actions-empty"><span>Esta tarea no tiene acciones disponibles.</span></section>`;
 }
 
-function rowMenuActions(job) {
+function rowMenuActions(job, locale) {
   const actions = [];
   if (job.kind === 'playlist' && job.playlistBatchId) {
     actions.push(`<button data-dm-open-playlist-player="${job.playlistBatchId}">${dmIcon('play')}<span>Reproducir</span></button>`);
@@ -217,7 +231,7 @@ function rowMenuActions(job) {
     }
     if (job.status === 'completed' && job.destination) {
       const path = escapeHtml(job.destination);
-      actions.push(`<button data-dm-open-path="${path}">${dmIcon('file')}<span>Abrir</span></button>`);
+      if (!isCompletedLocalVideo(job)) actions.push(`<button data-dm-open-path="${path}">${dmIcon('file')}<span>Abrir</span></button>`);
       actions.push(`<button data-dm-file-action="copy" data-dm-file-path="${path}">${dmIcon('clipboard')}<span>Copiar</span></button>`);
       actions.push(`<button data-dm-file-action="cut" data-dm-file-path="${path}">${dmIcon('scissors')}<span>Cortar</span></button>`);
       actions.push(`<button data-dm-rename-job="${job.id}">${dmIcon('edit')}<span>Renombrar</span></button>`);
@@ -228,7 +242,12 @@ function rowMenuActions(job) {
     if (job.status === 'failed') actions.push(`<button data-dm-recover-job="${job.id}">${dmIcon('retry')}<span>Diagnosticar</span></button>`);
     if (job.destination) actions.push(`<button data-dm-job-action="reveal" data-job-id="${job.id}">${dmIcon('folder')}<span>Mostrar archivo</span></button>`);
     else actions.push(`<button data-dm-open-download-directory>${dmIcon('folder')}<span>Abrir carpeta de descargas</span></button>`);
-    if (job.sourceUrl) actions.push(`<button data-dm-advanced-details="${job.id}">${dmIcon('globe')}<span>Detalles avanzados</span></button>`);
+    if (job.kind === 'torrent') {
+      const label = String(locale || '').toLowerCase().startsWith('en') ? 'Torrent details' : 'Detalles del torrent';
+      actions.push(`<button data-dm-advanced-details="${job.id}">${dmIcon('globe')}<span>${label}</span></button>`);
+    } else if (job.sourceUrl) {
+      actions.push(`<button data-dm-advanced-details="${job.id}">${dmIcon('globe')}<span>Detalles avanzados</span></button>`);
+    }
     if (cancellableStatuses.has(job.status)) actions.push(`<button class="is-danger" data-dm-cancel-job="${job.id}">${dmIcon('shield')}<span>Cancelar descarga</span></button>`);
     actions.push(`<button class="is-danger" data-dm-delete-job="${job.id}">${dmIcon('trash')}<span>Eliminar</span></button>`);
   }
@@ -254,9 +273,9 @@ export function rowMenu(job, rowMenuJobId) {
   return `<button type="button" class="dm-icon-button dm-row-menu-trigger" data-dm-row-menu="${job.id}" aria-haspopup="menu" aria-expanded="${open ? 'true' : 'false'}" aria-label="Más acciones para ${escapeHtml(job.title)}" title="Más acciones">${dmIcon('more', 18)}</button>`;
 }
 
-export function floatingRowMenu(job, rowMenuJobId, position) {
+export function floatingRowMenu(job, rowMenuJobId, position, locale) {
   if (!job || Number(rowMenuJobId) !== Number(job.id) || !position) return '';
-  const actions = rowMenuActions(job);
+  const actions = rowMenuActions(job, locale);
   const left = Number(position.left || 8);
   const top = Number(position.top || 8);
   return `<div class="dm-row-menu dm-row-menu-floating floating-position-root" role="menu" style="left:${left}px;top:${top}px"><div class="motion-inner">${actions.join('') || '<span class="dm-row-menu-empty">Sin acciones disponibles</span>'}</div></div>`;
@@ -453,7 +472,7 @@ function multimediaSettings(context = {}) {
     : /2160/.test(formatSelector) ? '2160' : /1440/.test(formatSelector) ? '1440' : /1080/.test(formatSelector) ? '1080' : /720/.test(formatSelector) ? '720' : /480/.test(formatSelector) ? '480' : /360/.test(formatSelector) ? '360' : /240/.test(formatSelector) ? '240' : /144/.test(formatSelector) ? '144' : 'best';
   const playlistFormat = String(media.playlistFormat || 'MP3 320 kbps');
   return `<div class="dm-settings-section-body dm-multimedia-settings">
-    <label class="dm-setting-field"><span><strong>Salida predeterminada</strong><small>Se reutiliza al analizar el siguiente enlace compatible.</small></span><select data-dm-media-output><option value="video_mp4" ${outputMode === 'video_mp4' ? 'selected' : ''}>MP4 · vídeo + audio</option><option value="video_webm" ${outputMode === 'video_webm' ? 'selected' : ''}>WebM · vídeo + audio</option><option value="audio_best" ${outputMode === 'audio_best' ? 'selected' : ''}>Original / mejor audio disponible</option><option value="audio_mp3" ${outputMode === 'audio_mp3' ? 'selected' : ''}>MP3 320 kbps · compatibilidad</option><option value="audio_m4a" ${outputMode === 'audio_m4a' ? 'selected' : ''}>M4A · compatibilidad</option><option value="source" ${outputMode === 'source' ? 'selected' : ''}>Original, sin conversión cuando sea posible</option></select></label>
+    <label class="dm-setting-field"><span><strong>Salida predeterminada</strong><small>Se reutiliza al analizar el siguiente enlace compatible.</small></span><select data-dm-media-output><option value="video_mp4" ${outputMode === 'video_mp4' ? 'selected' : ''}>MP4 · vídeo + audio</option><option value="video_webm" ${outputMode === 'video_webm' ? 'selected' : ''}>WebM · vídeo + audio</option><option value="audio_best" ${outputMode === 'audio_best' ? 'selected' : ''}>Original / mejor audio disponible</option><option value="audio_mp3" ${outputMode === 'audio_mp3' ? 'selected' : ''}>MP3 320 kbps · compatibilidad</option><option value="audio_m4a" ${outputMode === 'audio_m4a' ? 'selected' : ''}>M4A · compatibilidad</option><option value="video_mkv" ${outputMode === 'video_mkv' ? 'selected' : ''}>MKV · vídeo + audio</option><option value="audio_opus" ${outputMode === 'audio_opus' ? 'selected' : ''}>Opus · audio</option><option value="audio_flac" ${outputMode === 'audio_flac' ? 'selected' : ''}>FLAC · audio</option><option value="source" ${outputMode === 'source' ? 'selected' : ''}>Original, sin conversión cuando sea posible</option></select></label>
     <label class="dm-setting-field"><span><strong>Calidad de vídeo predeterminada</strong><small>Si la fuente no ofrece esa calidad, el analizador elige la mejor compatible sin superar el límite.</small></span><select data-dm-media-quality><option value="best" ${quality === 'best' ? 'selected' : ''}>Mejor disponible</option><option value="2160" ${quality === '2160' ? 'selected' : ''}>Hasta 2160p</option><option value="1440" ${quality === '1440' ? 'selected' : ''}>Hasta 1440p</option><option value="1080" ${quality === '1080' ? 'selected' : ''}>Hasta 1080p</option><option value="720" ${quality === '720' ? 'selected' : ''}>Hasta 720p</option><option value="480" ${quality === '480' ? 'selected' : ''}>Hasta 480p</option><option value="360" ${quality === '360' ? 'selected' : ''}>Hasta 360p</option><option value="240" ${quality === '240' ? 'selected' : ''}>Hasta 240p</option><option value="144" ${quality === '144' ? 'selected' : ''}>Hasta 144p</option></select></label>
     <label class="dm-setting-field"><span><strong>Formato de playlist</strong><small>Se conserva entre playlists y se reajusta solo si resulta incompatible.</small></span><select data-dm-playlist-format>${['Original / mejor audio disponible','M4A','Opus','MP3 320 kbps','MP3 V0','Vídeo · MP4 720p','Vídeo · MP4 480p','Vídeo · MP4 1080p','Vídeo · mejor disponible'].map((value) => `<option ${playlistFormat === value ? 'selected' : ''}>${value}</option>`).join('')}</select></label>
     <article class="dm-settings-feature dm-media-session-settings ${session.useBraveCookies || cookiesPath ? 'is-ready' : 'is-pending'}"><div class="dm-settings-feature-head"><span>${dmIcon('shield', 20)}</span><div><strong>Sesión para YouTube y plataformas compatibles</strong><small>Se configura una sola vez y se aplica a análisis, descargas y playlists.</small></div><i>${session.useBraveCookies || cookiesPath ? 'Configurada' : 'Anónima'}</i></div><p class="dm-settings-message">${escapeHtml(sessionLabel)}</p><div class="dm-settings-feature-actions"><label class="dm-switch-row"><span><strong>Usar cookies de Brave</strong><small>Con tu consentimiento, yt-dlp lee el perfil local y puede enviar al sitio del contenido las cookies que correspondan. Al extraerlas, usa una copia temporal local.</small></span><input type="checkbox" role="switch" data-dm-media-session-consent ${session.useBraveCookies ? 'checked' : ''}></label><button type="button" data-dm-choose-media-cookies>${dmIcon('file', 16)} Elegir cookies Netscape (.txt)</button>${cookiesPath ? `<button type="button" data-dm-clear-media-cookies>Quitar archivo</button>` : ''}</div><small class="dm-settings-message">Clear guarda la preferencia y, si eliges un archivo, su ruta local; no guarda los valores de las cookies en su base SQLite. Desactivar la opción no borra las cookies de Brave ni el archivo original.</small></article>

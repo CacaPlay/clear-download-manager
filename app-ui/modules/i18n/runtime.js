@@ -16,7 +16,7 @@ const ES_TO_EN = Object.freeze({
   'Pendientes': 'Pending', 'En ejecución': 'Running', 'Con errores': 'With errors', 'Archivos': 'Files', 'Vídeo': 'Video', 'Audio': 'Audio', 'Multimedia': 'Media',
   'No hay descargas aquí todavía': 'No downloads here yet', 'Pega un enlace, añade un torrent o busca un vídeo para comenzar.': 'Paste a link, add a torrent, or search for a video to get started.',
   'Nueva descarga': 'New download', 'Ordenar': 'Sort', 'Ordenar descargas': 'Sort downloads', 'Más recientes': 'Most recent', 'Recientes': 'Recent', 'Visibles': 'Visible', 'Más antiguos': 'Oldest', 'Nombre (A-Z)': 'Name (A-Z)', 'Tamaño: mayor a menor': 'Largest first', 'Mayor a menor': 'Largest first', 'Tamaño ↓': 'Size ↓', 'Ninguna': 'None', 'Todas': 'All', 'Prioridad…': 'Priority…', 'Cambiar prioridad de la selección': 'Change selected priority', 'Alta': 'High', 'Normal': 'Normal', 'Baja': 'Low', 'Eliminar': 'Delete', 'Quitar selección visible': 'Clear visible selection', 'Seleccionar todas las descargas visibles': 'Select all visible downloads', 'Salir de selección': 'Exit selection', 'ÁREA DE DESCARGAS': 'DOWNLOAD AREA', 'Resumen de descargas': 'Download summary', 'Sugerencias de búsqueda': 'Search suggestions',
-  'RESULTADOS DE VÍDEO': 'VIDEO RESULTS', 'Cargando más resultados': 'Loading more results', 'Listos': 'Ready', 'Cargando resultados': 'Loading results',
+  'RESULTADOS DE VÍDEO': 'VIDEO RESULTS', 'Buscando vídeos…': 'Searching videos…', 'Listos': 'Ready', 'Cargando resultados': 'Loading results',
   'Sigue escribiendo para buscar coincidencias.': 'Keep typing to search for matches.', 'Busca un vídeo por su título': 'Search for a video by title', 'También puedes escribir artista, canal o palabras clave.': 'You can also enter an artist, channel, or keywords.',
   'Vídeo encontrado': 'Video found', 'Sugerencia de YouTube': 'YouTube suggestion', 'Reproducir': 'Play', '↑↓ para navegar · Enter para analizar': '↑↓ to navigate · Enter to analyze', 'Ctrl + K enfoca el buscador': 'Ctrl + K focuses search',
   'Resumen': 'Overview', 'Detalles avanzados': 'Advanced details', 'Registro': 'Log', 'Motor': 'Engine', 'Protocolo': 'Protocol', 'Modo': 'Mode', 'Transferencia': 'Transfer', 'Conexiones': 'Connections', 'Recuperación': 'Recovery', 'Enlace original': 'Original link',
@@ -251,7 +251,131 @@ const EXTRA_ES_TO_EN = Object.freeze({
   'No se pudo reparar la integración:': 'The integration could not be repaired:', 'No se pudo sincronizar la jerarquía visual de ventanas.': 'Window visual hierarchy could not be synchronized.'
 });
 
-const FULL_ES_TO_EN = Object.freeze({ ...ES_TO_EN, ...EXTRA_ES_TO_EN });
+const FIRST_RUN_AND_MEDIA_COPY = Object.freeze({
+  'Iniciando gestor local de descargas…': 'Starting local download manager…',
+  'Recargar la interfaz': 'Reload interface',
+  'Revisar enlaces': 'Review links',
+  'Formato y calidad': 'Format and quality',
+  'Formato de salida': 'Output format',
+  'Calidad / formato': 'Quality / format',
+  'Fotogramas por segundo': 'Frame rate',
+  'Original · automático': 'Original · automatic',
+  '30 y 60 FPS requieren una pista original compatible; no se convierten.': '30 and 60 FPS require a compatible source stream. Frame rates are not converted.',
+  '30 FPS (incluye 29,97)': '30 FPS (includes 29.97)',
+  '60 FPS (incluye 59,94)': '60 FPS (includes 59.94)',
+  'Automático (título original)': 'Automatic (original title)',
+  'MP4 · vídeo': 'MP4 · video',
+  'WebM · vídeo': 'WebM · video',
+  'MKV · vídeo': 'MKV · video',
+  'Mejor audio disponible': 'Best available audio',
+  'Vídeo · MP4 720p': 'Video · MP4 720p',
+  'Vídeo · MP4 480p': 'Video · MP4 480p',
+  'Vídeo · MP4 1080p': 'Video · MP4 1080p',
+  'Vídeo · mejor disponible': 'Video · best available',
+  'Calidad actual:': 'Current quality:',
+  'Repetir activado': 'Repeat on',
+  'Repetir desactivado': 'Repeat off',
+  'Error desconocido': 'Unknown error',
+  'Limitar a': 'Limit to',
+  'Quitar límite': 'Remove limit',
+  'Límite máximo por descarga': 'Maximum per-download speed',
+  'Se aplicará a descargas nuevas y reanudadas.': 'Applies to new and resumed downloads.',
+  'Categorías de ajustes': 'Settings categories',
+  'Minimizar': 'Minimize',
+  'Maximizar o restaurar': 'Maximize or restore',
+  'Controles adicionales': 'Additional controls',
+  'Volumen': 'Volume',
+  'Controles del reproductor': 'Player controls',
+  'Posición de reproducción': 'Playback position',
+  'Elemento anterior': 'Previous item',
+  'Anterior': 'Previous',
+  'Retroceder 10 segundos': 'Go back 10 seconds',
+  'Adelantar 10 segundos': 'Skip forward 10 seconds',
+  'Siguiente elemento': 'Next item',
+  'Siguiente': 'Next',
+  'Silenciar': 'Mute',
+  'Activar sonido': 'Unmute',
+  'Repetir indefinidamente': 'Repeat indefinitely',
+  'Subtítulos': 'Subtitles',
+  'Mostrar lista de la playlist': 'Show playlist',
+  'Pantalla completa': 'Full screen',
+  'Reproductor · Clear Download Manager': 'Player · Clear Download Manager',
+  'REPRODUCTOR': 'PLAYER',
+  'Contenido de audio': 'Audio content',
+  'Consultando el contenido multimedia.': 'Loading media.',
+  'Esta reproducción es solo una muestra. La descarga final puede tener una calidad mayor.': 'This playback is only a preview. The final download may be higher quality.',
+  'Elige qué reproducir': 'Choose what to play',
+  'REPRODUCCIÓN': 'PLAYBACK',
+  'Más controles': 'More controls',
+  'Las acciones adicionales aparecen aquí en ventanas estrechas.': 'Additional actions appear here in narrow windows.',
+  'Repetir': 'Repeat',
+  'Lista': 'List',
+  'Detalles': 'Details',
+  'Muestreo': 'Sample rate',
+  'Canales': 'Channels',
+  'Contenedor': 'Container',
+  'Conversión': 'Conversion'
+});
+
+const PLAYER_AND_LIVE_SETTINGS_COPY = Object.freeze({
+  'Error de instalación': 'Installation error',
+  'Información de audio': 'Audio information',
+  'Reproductor online': 'Online player',
+  'Preparando reproducción.': 'Preparing playback.',
+  'Preparando reproductor…': 'Preparing player…',
+  'Reproducir o pausar': 'Play or pause',
+  'Ajustes y detalles': 'Settings and details',
+  'Cerrar controles': 'Close controls',
+  'Cerrar aviso': 'Dismiss notice',
+  'Cerrar lista': 'Close playlist',
+  'Cerrar calidad': 'Close quality settings',
+  'Cerrar detalles': 'Close details',
+  'Lista de la playlist': 'Playlist items',
+  'Calidad de reproducción': 'Playback quality',
+  'Calidad disponible': 'Available quality',
+  'Selecciona un flujo expuesto por la fuente original.': 'Select a stream offered by the original source.',
+  'Mostrar archivo': 'Show file',
+  'Mostrar archivo en carpeta': 'Show file in folder',
+  'Calidad actual': 'Current quality',
+  'Velocidad de reproducción': 'Playback speed',
+  'Esperando información del contenido.': 'Waiting for media information.',
+  'Archivo multimedia local.': 'Local media file.',
+  'No hay una descarga seleccionada': 'No download selected',
+  'Abre el reproductor desde una miniatura multimedia.': 'Open the player from a media thumbnail.',
+  'Consultando descarga…': 'Checking download…',
+  'Comprobando el archivo local final.': 'Checking the final local file.',
+  'Todavía no se puede reproducir': 'Not ready to play yet',
+  'El archivo final aún no está disponible.': 'The final file is not available yet.',
+  'No se pudo abrir el reproductor': 'Could not open the player',
+  'Listo para reproducir': 'Ready to play',
+  'Archivo local no disponible': 'Local file unavailable',
+  'Descarga todavía en curso': 'Download still in progress',
+  'Descarga en pausa': 'Download paused',
+  'La descarga terminó con error': 'Download ended with an error',
+  'La descarga fue cancelada': 'Download was cancelled',
+  'Preparando descarga multimedia': 'Preparing media download',
+  'Se reproducirá el archivo local final validado por Clear Download Manager.': 'Clear Download Manager will play the verified final local file.',
+  'El registro está completado, pero el archivo final ya no existe dentro de su carpeta de descarga.': 'The download is marked complete, but the final file is no longer in its download folder.',
+  'La playlist no contiene elementos.': 'The playlist is empty.',
+  'Elemento de la playlist': 'Playlist item',
+  'Reproduciendo': 'Playing',
+  'Estéreo': 'Stereo',
+  'Playlist no válida': 'Invalid playlist',
+  'No se pudo identificar la playlist seleccionada.': 'Could not identify the selected playlist.',
+  'Cargando todos los elementos y comprobando cuáles tienen archivo local reproducible.': 'Loading all items and checking which have a playable local file.',
+  'Playlist vacía': 'Empty playlist',
+  'No hay elementos guardados en esta playlist.': 'No items are saved in this playlist.',
+  'Playlist todavía no reproducible': 'Playlist not ready to play yet',
+  'Puedes ver todos sus elementos en la lista, pero ninguno tiene todavía un archivo local final reproducible.': 'All items are listed, but none has a playable final local file yet.',
+  'No se pudo abrir la playlist': 'Could not open the playlist',
+  'Selecciona un video o canción de la lista. Después podrás avanzar o retroceder entre los elementos disponibles desde los controles.': 'Select a video or song from the list. Then use the controls to skip between available items.',
+  'El flujo seguro de baja calidad tampoco respondió. La descarga normal sigue disponible.': 'The safe low-quality stream did not respond either. The normal download is still available.',
+  'El flujo seguro compatible tampoco pudo reproducirse. La descarga normal sigue disponible.': 'The safe compatible stream could not play either. The normal download is still available.'
+});
+
+const FULL_ES_TO_EN = Object.freeze({
+  ...ES_TO_EN, ...EXTRA_ES_TO_EN, ...FIRST_RUN_AND_MEDIA_COPY, ...PLAYER_AND_LIVE_SETTINGS_COPY
+});
 
 const ES_PHRASES = Object.freeze([
   ['Clear Download Manager', 'Clear Download Manager'],
@@ -276,8 +400,25 @@ const EN_TO_ES = Object.freeze({
   Playlist: 'Playlist'
 });
 
+function translatePlayerDetails(value, locale) {
+  if (locale === 'en') {
+    const counts = value.match(/^(\d+) elementos? · (\d+) reproducibles?$/);
+    if (counts) return `${counts[1]} item${counts[1] === '1' ? '' : 's'} · ${counts[2]} playable`;
+    return value
+      .replace(/^Calidad actual: /, 'Current quality: ')
+      .replace(/^(\d+) canales$/, '$1 channels');
+  }
+  const counts = value.match(/^(\d+) items? · (\d+) playable$/);
+  if (counts) return `${counts[1]} elemento${counts[1] === '1' ? '' : 's'} · ${counts[2]} reproducible${counts[2] === '1' ? '' : 's'}`;
+  return value
+    .replace(/^Current quality: /, 'Calidad actual: ')
+    .replace(/^(\d+) channels$/, '$1 canales');
+}
+
 export function translateRuntimeText(value, locale = 'es') {
   let text = String(value ?? '');
+  const details = translatePlayerDetails(text.trim(), locale);
+  if (details !== text.trim()) return text.replace(text.trim(), details);
   if (locale === 'en') {
     const remaining = text.trim().match(/^Faltan (.+)$/);
     if (remaining) return text.replace(text.trim(), `Remaining ${remaining[1]}`);
@@ -361,6 +502,8 @@ export function localizeNotificationText(value, locale = 'es') {
 
 export const RUNTIME_TRANSLATION_TERMS = Object.freeze(Object.keys(FULL_ES_TO_EN));
 
+const UNTRANSLATABLE = '[data-i18n-skip], [translate="no"]';
+
 export function localizeDom(root, locale = 'es') {
   if (!root || !['en', 'es'].includes(locale)) return;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -368,11 +511,12 @@ export function localizeDom(root, locale = 'es') {
   while (walker.nextNode()) nodes.push(walker.currentNode);
   for (const node of nodes) {
     const parent = node.parentElement;
-    if (!parent || /^(SCRIPT|STYLE|CODE|PRE|TEXTAREA|INPUT)$/i.test(parent.tagName)) continue;
+    if (!parent || parent.closest(UNTRANSLATABLE) || /^(SCRIPT|STYLE|CODE|PRE|TEXTAREA|INPUT)$/i.test(parent.tagName)) continue;
     const next = translateRuntimeText(node.nodeValue, locale);
     if (next !== node.nodeValue) node.nodeValue = next;
   }
   root.querySelectorAll('title, [title], [aria-label], [placeholder], [data-tooltip]').forEach((element) => {
+    if (element.closest(UNTRANSLATABLE)) return;
     for (const attribute of ['title', 'aria-label', 'placeholder', 'data-tooltip']) {
       if (!element.hasAttribute(attribute)) continue;
       const value = element.getAttribute(attribute);
