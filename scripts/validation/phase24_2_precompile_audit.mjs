@@ -108,7 +108,11 @@ check('La superficie visual actual conserva sus contratos protegidos',
   && read('app-ui/player/player.js').includes('togglePlayerFullscreen'));
 check('Preview online conserva formato combinado y validación de red pública', rust.includes('fn player_online_preview_snapshot')
   && rust.includes('best[ext=mp4][protocol^=http][vcodec!=none][acodec!=none]')
-  && rust.includes('ensure_public_network_resolution(&stream)'));
+  && rust.includes('ensure_public_network_resolution(url).is_ok()')
+  && rust.includes('parse_public_http_url(raw, "El flujo temporal no es válido")')
+  && rust.includes('.then(|| safe_stream(&first_string(primary, &["url"])))')
+  && rust.includes('quality.url = safe_stream(&quality.url)?.to_string()')
+  && rust.includes('quality.audio_url = safe_stream(&quality.audio_url)?.to_string()'));
 check('Reproductor mantiene autoplay e iconos reales', (main.includes('data-youtube-preview-player')
   || unified.includes('data-dm-open-player') || unified.includes('dm-player-trigger'))
   && read('app-ui/player/player.js').includes('next.autoplay = true')
