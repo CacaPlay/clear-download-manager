@@ -120,11 +120,23 @@ export function paintUnifiedSearch(context, input) {
   localizeDom(search, resolveLocale(loadLocale()));
 }
 
+function suggestionCacheKey(query, limit, offset) {
+  return `${String(query || '').trim().toLocaleLowerCase('es')}|${offset}|${limit}`;
+}
+
+function readCachedSuggestionPage(query, limit, offset) {
+  const key = suggestionCacheKey(query, limit, offset);
+  const cached = searchState.cache.get(key);
+  if (!cached) return undefined;
+  if (cached.expiresAt > Date.now()) return cached.value;
+  searchState.cache.delete(key);
+  return undefined;
+}
+
 async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10, offset = 0) {
-  const cacheKey = `${String(query || '').trim().toLocaleLowerCase('es')}|${offset}|${limit}`;
-  const cached = searchState.cache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
-  if (cached) searchState.cache.delete(cacheKey);
+  const cacheKey = suggestionCacheKey(query, limit, offset);
+  const cached = readCachedSuggestionPage(query, limit, offset);
+  if (cached !== undefined) return cached;
   let timeoutId;
   const timeout = new Promise((_, reject) => {
     timeoutId = window.setTimeout(() => reject(new Error('suggestion-timeout')), UNIFIED_SUGGESTION_TIMEOUT_MS);
@@ -179,7 +191,8 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10,
   try {
     // Native search deduplicates equivalent in-flight calls. Keep UI callbacks
     // (notably installation prompts) bound to this specific input request.
-    const result = await Promise.race([Promise.resolve(invokePage()), timeout]) || [];
+    const response = await Promise.race([Promise.resolve(invokePage()), timeout]);
+    const result = Array.isArray(response) ? response : [];
     if (isCurrent()) {
       searchState.cache.set(cacheKey, { value: result, expiresAt: Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS });
       while (searchState.cache.size > UNIFIED_SUGGESTION_CACHE_LIMIT) searchState.cache.delete(searchState.cache.keys().next().value);
@@ -193,12 +206,12 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10,
 async function drainUnifiedSuggestionRequest(request) {
   const { context, query, requestId } = request;
   if (requestId !== runtimeState.unifiedRequestId || query !== runtimeState.unifiedQuery) return;
-  let firstDisplayed = false;
+  let firstDisplayed = Boolean(request.firstAlreadyPainted);
   try {
     const first = await invokeSuggestionSearch(context, query.trim(), requestId, 10, 0);
     const results = Array.isArray(first) ? first : [];
     const stale = requestId !== runtimeState.unifiedRequestId || query !== runtimeState.unifiedQuery;
-    if (!stale) {
+    if (!stale && !request.firstAlreadyPainted) {
       runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(results, query);
       firstDisplayed = true;
       const liveInput = document.querySelector('[data-dm-unified-input]');
@@ -215,8 +228,6 @@ async function drainUnifiedSuggestionRequest(request) {
       const stillCurrent = requestId === runtimeState.unifiedRequestId && query === runtimeState.unifiedQuery;
       if (stillCurrent) {
         runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(combined, query);
-        const liveInput = document.querySelector('[data-dm-unified-input]');
-        if (liveInput && liveInput.value === query) paintUnifiedSearch(context, liveInput);
       }
     }
   } catch (error) {
@@ -262,7 +273,16 @@ export function scheduleUnifiedSuggestions(context, input) {
   runtimeState.unifiedSuggestionBusy = query.trim().length >= 2 && !looksLikeUnifiedSource(query);
   runtimeState.unifiedSuggestionQuery = query;
   window.clearTimeout(searchState.timer);
+  searchState.timer = 0;
   const requestId = ++runtimeState.unifiedRequestId;
+  const first = runtimeState.unifiedSuggestionBusy ? readCachedSuggestionPage(query, 10, 0) : undefined;
+  const second = first !== undefined ? readCachedSuggestionPage(query, 10, 10) : undefined;
+  if (first !== undefined) {
+    // Paint only exact-query results immediately; a missing second page still
+    // observes the debounce and can augment this list later.
+    runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions([...first, ...(second || [])], query);
+    if (second !== undefined) runtimeState.unifiedSuggestionBusy = false;
+  }
   paintUnifiedSearch(context, input);
   // Invalidate an obsolete backend flight as soon as the input changes. The
   // empty, validated Search request is an existing IPC path and never spawns
@@ -270,7 +290,8 @@ export function scheduleUnifiedSuggestions(context, input) {
   void Promise.resolve(context.invoke?.('search_video_suggestions', { query: '', limit: 1 })).catch(() => {});
   if (!runtimeState.unifiedSuggestionBusy) return;
   searchState.timer = window.setTimeout(() => {
-    void drainUnifiedSuggestionRequest({ context, query, requestId });
+    searchState.timer = 0;
+    void drainUnifiedSuggestionRequest({ context, query, requestId, firstAlreadyPainted: first !== undefined });
   }, UNIFIED_SUGGESTION_DEBOUNCE_MS);
 }
 
@@ -291,6 +312,21 @@ export async function submitUnifiedInput(context, rawValue = runtimeState.unifie
     return;
   }
   if (target.kind === 'search-text') {
+    const query = runtimeState.unifiedQuery;
+    if (searchState.timer && runtimeState.unifiedSuggestionBusy && target.value === query.trim()) {
+      // Enter/Analyze expresses intent; start the pending search without
+      // waiting for the typing debounce or dispatching the same work twice.
+      window.clearTimeout(searchState.timer);
+      searchState.timer = 0;
+      await drainUnifiedSuggestionRequest({
+        context,
+        query,
+        requestId: runtimeState.unifiedRequestId,
+        firstAlreadyPainted: runtimeState.unifiedSuggestions.length > 0
+      });
+      return;
+    }
+    if (runtimeState.unifiedSuggestionBusy && target.value === query.trim()) return;
     context.onToast?.('Selecciona un video primero.', 'info');
     return;
   }
@@ -300,6 +336,7 @@ export async function submitUnifiedInput(context, rawValue = runtimeState.unifie
   }
   const value = target.kind === 'suggestion' ? target.suggestion.sourceUrl : target.value;
   window.clearTimeout(searchState.timer);
+  searchState.timer = 0;
   runtimeState.unifiedRequestId += 1;
   runtimeState.unifiedSuggestionBusy = false;
   if (/^magnet:/i.test(value) || /\.torrent(?:$|[?#])/i.test(value)) {

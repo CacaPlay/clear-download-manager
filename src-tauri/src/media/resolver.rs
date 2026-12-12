@@ -462,11 +462,25 @@ fn resolve_preview_uncached(
     let mut selected_profile = String::new();
     let mut artifacts = Vec::new();
     let mut last_error = String::new();
+    // Keep YouTube native preparation within one preview request; the UI
+    // will offer the official link rather than restarting a timed-out job.
+    let youtube = media_host_is(parsed, "youtube.com") || media_host_is(parsed, "youtu.be");
+    let deadline = youtube.then(|| Instant::now() + Duration::from_secs(26));
 
-    for extractor_args in media_extraction_profiles(parsed) {
+    for (attempt_index, extractor_args) in media_extraction_profiles(parsed).into_iter().enumerate()
+    {
         if shared_operation_cancelled(flight, operation) {
             return Err("preparation_cancelled".into());
         }
+        let timeout_seconds = if let Some(deadline) = deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
+            if remaining == 0 {
+                break;
+            }
+            remaining.min(if attempt_index == 0 { 12 } else { 8 })
+        } else {
+            timeout_seconds
+        };
         let attempt = extraction::run_preview_attempt(
             &binary,
             parsed,
@@ -490,6 +504,9 @@ fn resolve_preview_uncached(
         };
         if !output.status.success() {
             let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if preview_access_refused(&message) {
+                return Err(sanitize_media_error_for_display(&message));
+            }
             last_error = if message.is_empty() {
                 "La fuente no ofrece una vista previa reproducible sin descargar".into()
             } else {
@@ -593,6 +610,20 @@ fn resolve_preview_uncached(
                 sanitize_media_error_for_display(&last_error)
             }
         })
+}
+
+fn preview_access_refused(error: &str) -> bool {
+    let message = error.to_ascii_lowercase();
+    [
+        "http error 401",
+        "http error 403",
+        "sign in to confirm",
+        "login required",
+        "private video",
+        "authentication required",
+    ]
+    .iter()
+    .any(|reason| message.contains(reason))
 }
 
 fn preview_complete(value: &Value) -> bool {

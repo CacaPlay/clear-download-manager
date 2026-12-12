@@ -36,9 +36,9 @@ with sync_playwright() as p:
  }; if(cmd==='get_appearance_settings' && location.search.includes('light=1')) return {theme:'light'}; if(cmd==='inspect_download_url') return {kind:'media'};
  if(cmd==='desktop_settings') return {downloads_dir:'C:/Downloads/Test',mediaVideoDirectory:'C:/Downloads/Test/Videos',mediaAudioDirectory:'C:/Downloads/Test/Audio'};
  if(cmd==='analyze_media_url_with_session_for_window') return location.search.includes('kind=playlist') ? {kind:'playlist',title:'Playlist fixture',items:[{source_id:'1',source_url:'https://example.org/one',title:'Primero',mp3_320_estimated_output_bytes:9600000},{source_id:'2',source_url:'https://example.org/two',title:'Segundo',mp3_320_estimated_output_bytes:9600000}]} : {
- kind:'video',title:'Contenido multimedia',creator:'Demo studio',duration_seconds:5,duration_label:'0:05',thumbnail:'/fixture-art.svg',formats:[{id:'bestvideo*+bestaudio/best',label:'Mejor disponible',audio_only:false},{id:'bestaudio/best',label:'Mejor audio',audio_only:true}],
+ kind:'video',title:'Contenido multimedia',creator:'Demo studio',duration_seconds:5,mp3_320_estimated_output_bytes:200000,duration_label:'0:05',thumbnail:'/fixture-art.svg',formats:[{id:'bestvideo*+bestaudio/best',label:'Mejor disponible',audio_only:false},{id:'bestaudio/best',label:'Mejor audio',audio_only:true}],
  source_audio:{audio_codec:'opus',bitrate_kbps:130,filesize:800000},
- video_choices:[{output_mode:'video_mp4',height:1080,frame_rate:30},{output_mode:'video_mp4',height:1080,frame_rate:60},{output_mode:'video_mkv',height:720,frame_rate:60,filesize:10000000}]
+ video_choices:args.url.endsWith('/thirty') ? [{output_mode:'video_mp4',height:1080,frame_rate:30}] : [{output_mode:'video_mp4',height:1080,frame_rate:30},{output_mode:'video_mp4',height:1080,frame_rate:60,filesize:88080384},{output_mode:'video_mkv',height:720,frame_rate:60,filesize:10000000}]
  }; return {};
  }}};})();
  """)
@@ -51,6 +51,8 @@ with sync_playwright() as p:
  assert page.locator('[data-role=quality] option').all_text_contents()==['Best available','1080p']
  assert page.get_by_role('heading',name='Contenido multimedia').count()==1
  assert page.get_by_role('radio',name='60',exact=True).count()==1
+ assert page.locator('.media-option-card').count()==3
+ assert 'Original frame rates.' not in page.locator('.media-options').inner_text()
  page.locator('[data-role=quality]').select_option('1080')
  page.get_by_role('radio',name='60',exact=True).check()
  assert page.evaluate("document.activeElement.value")=='60'
@@ -68,17 +70,44 @@ with sync_playwright() as p:
  page.get_by_role('radio',name='Audio',exact=True).check()
  assert page.locator('[data-role=quality]').count()==0 and page.locator('[data-role=fps]').count()==0
  assert page.locator('[data-role=destination-path]').get_attribute('title')=='C:/Downloads/Test/Audio'
- page.locator('[data-role=output]').select_option('audio_flac')
+ page.get_by_role('radio',name='FLAC',exact=True).check()
  assert 'cannot restore' in page.locator('.media-options').inner_text()
+ page.get_by_role('radio',name='MP3',exact=True).check()
+ assert page.locator('.content').evaluate("e=>e.scrollHeight<=e.clientHeight+1")
+ if capture_dir:
+  page.locator('.media-thumb img.loaded').wait_for(state='attached')
+  page.evaluate('document.activeElement?.blur()')
+  page.screenshot(path=os.path.join(capture_dir,'CDM Audio - tema oscuro.png'),animations='disabled')
+ page.reload()
+ assert page.get_by_role('radio',name='MP3',exact=True).is_checked()
+ page.goto(base+'/app-ui/subwindow.html?preview=1&preferredFormat=mp4&source=https%3A%2F%2Fexample.org%2Ffixture')
+ page.get_by_role('radio',name='MP4',exact=True).wait_for()
+ page.goto(base+'/app-ui/subwindow.html?preview=1&source=https%3A%2F%2Fexample.org%2Ffixture')
+ assert page.get_by_role('radio',name='MP3',exact=True).is_checked()
  page.get_by_role('radio',name='Video',exact=True).check()
  page.get_by_role('radio',name='MKV').check()
  assert page.locator('[data-role=quality] option').all_text_contents()==['Best available','720p']
- assert page.locator('[data-role=fps]').count()==0
+ assert page.locator('[data-role=fps]').count()==2
+ unavailable=page.locator('[data-action=explain-fps][data-fps="30"]')
+ assert unavailable.get_attribute('aria-disabled')=='true'
+ unavailable.focus()
+ unavailable.press('Enter')
+ assert '60 FPS' in page.get_by_role('status').inner_text()
+ assert page.get_by_role('radio',name='Original',exact=True).is_checked()
  page.locator('[data-role=quality]').select_option('720')
- assert 'Approx. source size' in page.locator('.status').inner_text()
+ assert 'Approx. source size' in page.locator('.media-payload-summary').inner_text()
  page.get_by_role('button',name='Download',exact=True).click()
  args=page.evaluate("window.calls.find(([c])=>c==='queue_media_download_secure')[1]")
  assert args['outputMode']=='video_mkv' and args['formatSelector'].count('[height=720]')==2,args
+ page.goto(base+'/app-ui/subwindow.html?preview=1&preferredFormat=mp4&source=https%3A%2F%2Fexample.org%2Fthirty')
+ page.get_by_role('radio',name='MP4',exact=True).wait_for()
+ sixty=page.locator('[data-action=explain-fps][data-fps="60"]')
+ box=sixty.bounding_box()
+ page.mouse.click(box['x']+box['width']/2,box['y']+box['height']/2)
+ assert 'only goes up to 30 FPS' in page.get_by_role('status').inner_text()
+ assert page.get_by_role('radio',name='Original',exact=True).is_checked()
+ page.get_by_role('radio',name='30',exact=True).check()
+ assert page.get_by_role('radio',name='30',exact=True).is_checked()
  page.goto(base+'/app-ui/subwindow.html?preview=1&kind=playlist&source=https%3A%2F%2Fexample.org%2Fplaylist')
  page.get_by_role('button',name='Download (2)').wait_for()
  page.locator('[data-role=playlist-format]').select_option('MP3 320 kbps')
@@ -122,6 +151,19 @@ with sync_playwright() as p:
  args=page.evaluate("window.calls.find(([c])=>c==='queue_playlist_selection')[1]")
  assert args['folderName']=='Test folder' and args['playlistTitle']=='Weekend Sessions' and len(args['items'])==999,args
  assert args['items'][0]['sourceUrl'] != args['items'][1]['sourceUrl']
+ page.goto(base+'/?preview=1')
+ settings=page.locator('[data-dm-open-settings]')
+ settings.wait_for()
+ page.keyboard.press('Tab')
+ settings.focus()
+ assert settings.evaluate("e=>getComputedStyle(e).outlineWidth")=='2px'
+ assert settings.locator('.dm-nav-icon').evaluate("e=>getComputedStyle(e,'::before').backgroundColor")=='rgb(38, 59, 80)'
+ settings.press('Enter')
+ category=page.locator('.settings-category-button').first
+ category.wait_for()
+ category.focus()
+ assert category.evaluate("e=>getComputedStyle(e).outlineWidth")=='2px'
+ assert category.locator('.settings-nav-icon').evaluate("e=>getComputedStyle(e,'::before').backgroundColor")=='rgb(38, 59, 80)'
  print('PASS: en over es-DO, tested keyboard focus geometry, real options, audio and playlist modes, exact IPC selector')
  browser.close()
 server.shutdown()

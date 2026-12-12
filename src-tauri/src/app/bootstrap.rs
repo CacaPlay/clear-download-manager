@@ -158,6 +158,8 @@ pub(crate) fn prepare_full_exit(app: &AppHandle) {
         return;
     }
 
+    crate::subwindows::flush_manager_and_media_geometry(app);
+
     let state = app.state::<LocalState>();
     let process_ids = state
         .active_media_pids

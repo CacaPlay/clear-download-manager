@@ -90,7 +90,7 @@ fn preparation_config(kind: &str) -> Result<(&'static str, f64, f64, f64, f64), 
     match kind.trim().to_ascii_lowercase().as_str() {
         "playlist" => Ok((PLAYLIST_PREPARATION_LABEL, 1320.0, 900.0, 1050.0, 700.0)),
         "direct" | "http" => Ok((HTTP_PREPARATION_LABEL, 680.0, 320.0, 680.0, 320.0)),
-        "media" | "video" | "" => Ok((MEDIA_PREPARATION_LABEL, 1320.0, 900.0, 1050.0, 700.0)),
+        "media" | "video" | "" => Ok((MEDIA_PREPARATION_LABEL, 1140.0, 750.0, 1050.0, 700.0)),
         _ => Err("El tipo de subventana no es valido".into()),
     }
 }
@@ -135,13 +135,6 @@ fn persisted_preparation_settings(app: &AppHandle) -> PreparationWindowSettings 
         .unwrap_or_default()
 }
 
-fn persist_preparation_settings(app: &AppHandle, settings: &PreparationWindowSettings) {
-    let state = app.state::<crate::LocalState>();
-    if let Ok(connection) = state.connection.lock() {
-        let _ = persist_preparation_window_settings(&connection, settings);
-    };
-}
-
 fn geometry_for_label<'a>(
     settings: &'a PreparationWindowSettings,
     label: &str,
@@ -182,15 +175,12 @@ pub(crate) fn remember_window_geometry(
     label: &str,
     window: &tauri::WebviewWindow,
 ) {
-    if label == HTTP_PREPARATION_LABEL {
+    if label == HTTP_PREPARATION_LABEL || window.is_minimized().unwrap_or(false) {
         return;
     }
     let maximized = window.is_maximized().unwrap_or(false);
-    let mut settings = persisted_preparation_settings(app);
-    let geometry = if maximized {
-        let mut geometry = geometry_for_label(&settings, label).clone();
-        geometry.maximized = true;
-        geometry
+    let normal_geometry = if maximized {
+        None
     } else {
         let Ok(size) = window.inner_size() else {
             return;
@@ -200,16 +190,32 @@ pub(crate) fn remember_window_geometry(
             .outer_position()
             .ok()
             .map(|position| LogicalPosition::<f64>::from_physical(position, scale));
-        PreparationWindowGeometry {
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        Some(PreparationWindowGeometry {
             width: (f64::from(size.width) / scale).round() as u32,
             height: (f64::from(size.height) / scale).round() as u32,
             x: position.map(|position| position.x.round() as i32),
             y: position.map(|position| position.y.round() as i32),
             maximized: false,
-        }
+        })
     };
-    set_geometry_for_label(&mut settings, label, geometry);
-    persist_preparation_settings(app, &settings);
+    let state = app.state::<crate::LocalState>();
+    let Ok(connection) = state.connection.lock() else {
+        return;
+    };
+    // This JSON row also stores every other window and output preferences.
+    // Merge with the latest value while holding the same lock as other writers.
+    let mut settings = read_preparation_window_settings(&connection);
+    let geometry = normal_geometry.unwrap_or_else(|| PreparationWindowGeometry {
+        maximized: true,
+        ..geometry_for_label(&settings, label).clone()
+    });
+    if geometry != *geometry_for_label(&settings, label) {
+        set_geometry_for_label(&mut settings, label, geometry);
+        let _ = persist_preparation_window_settings(&connection, &settings);
+    }
 }
 
 fn clamped_remembered_position(
@@ -279,9 +285,80 @@ pub(crate) fn schedule_geometry_persist(
         }
         let app_for_callback = app.clone();
         let _ = app.run_on_main_thread(move || {
-            remember_window_geometry(&app_for_callback, &label, &window);
+            if revision.load(Ordering::Relaxed) == token {
+                remember_window_geometry(&app_for_callback, &label, &window);
+            }
         });
     });
+}
+
+fn restore_dimension(saved: u32, fallback: f64, minimum: f64, maximum: f64) -> f64 {
+    let saved = f64::from(saved);
+    if saved >= minimum {
+        saved.min(maximum.max(minimum))
+    } else {
+        fallback
+    }
+}
+
+fn remembered_work_area(
+    app: &AppHandle,
+    geometry: &PreparationWindowGeometry,
+) -> Option<(f64, f64)> {
+    let monitor = geometry
+        .x
+        .zip(geometry.y)
+        .and_then(|(x, y)| {
+            app.available_monitors().ok()?.into_iter().find(|monitor| {
+                let position: PhysicalPosition<i32> =
+                    LogicalPosition::new(f64::from(x), f64::from(y))
+                        .to_physical(monitor.scale_factor().max(1.0));
+                let bounds = monitor.position();
+                let size = monitor.size();
+                position.x >= bounds.x
+                    && position.x < bounds.x.saturating_add(size.width as i32)
+                    && position.y >= bounds.y
+                    && position.y < bounds.y.saturating_add(size.height as i32)
+            })
+        })
+        .or_else(|| {
+            app.get_webview_window("main")?
+                .current_monitor()
+                .ok()
+                .flatten()
+        })
+        .or_else(|| app.available_monitors().ok()?.into_iter().next())?;
+    let scale = monitor.scale_factor().max(1.0);
+    let work = monitor.work_area();
+    Some((
+        f64::from(work.size.width) / scale,
+        f64::from(work.size.height) / scale,
+    ))
+}
+
+#[cfg(test)]
+mod window_restore_tests {
+    use super::restore_dimension;
+
+    #[test]
+    fn restores_main_width_above_default() {
+        assert_eq!(restore_dimension(1600, 1123.0, 1123.0, 1920.0), 1600.0);
+    }
+
+    #[test]
+    fn restores_multimedia_dimensions_on_both_sides_of_default() {
+        assert_eq!(restore_dimension(1140, 1320.0, 1050.0, 1920.0), 1140.0);
+        assert_eq!(restore_dimension(1540, 1320.0, 1050.0, 1920.0), 1540.0);
+        assert_eq!(restore_dimension(760, 900.0, 700.0, 1040.0), 760.0);
+        assert_eq!(restore_dimension(980, 900.0, 700.0, 1040.0), 980.0);
+    }
+
+    #[test]
+    fn keeps_default_for_missing_or_invalid_values_and_caps_disconnected_monitor_size() {
+        assert_eq!(restore_dimension(0, 1320.0, 1050.0, 1920.0), 1320.0);
+        assert_eq!(restore_dimension(1, 1320.0, 1050.0, 1920.0), 1320.0);
+        assert_eq!(restore_dimension(2560, 1320.0, 1050.0, 1920.0), 1920.0);
+    }
 }
 
 pub(crate) fn remembered_window_size(
@@ -310,18 +387,15 @@ pub(crate) fn remembered_window_size(
     };
     let stored = persisted_preparation_settings(app);
     let geometry = geometry_for_label(&stored, label);
-    let saved_width = f64::from(geometry.width);
-    let saved_height = f64::from(geometry.height);
-    let width = if saved_width >= fitted_min_width {
-        saved_width.min(width.max(fitted_min_width))
+    // Defaults are fallback sizes, not limits. Only main and multimedia
+    // change policy here; playlist/player retain their earlier sizing.
+    let (max_width, max_height) = if label == "main" || label == MEDIA_PREPARATION_LABEL {
+        remembered_work_area(app, geometry).unwrap_or((f64::INFINITY, f64::INFINITY))
     } else {
-        width
+        (width, height)
     };
-    let height = if saved_height >= fitted_min_height {
-        saved_height.min(height.max(fitted_min_height))
-    } else {
-        height
-    };
+    let width = restore_dimension(geometry.width, width, fitted_min_width, max_width);
+    let height = restore_dimension(geometry.height, height, fitted_min_height, max_height);
     (width, height, fitted_min_width, fitted_min_height)
 }
 
@@ -369,6 +443,14 @@ fn center_http_preparation_over_main(app: &AppHandle, window: &tauri::WebviewWin
         + (i64::from(main_size.height) - i64::from(window_size.height)) / 2)
         .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+pub(crate) fn flush_manager_and_media_geometry(app: &AppHandle) {
+    for label in ["main", MEDIA_PREPARATION_LABEL] {
+        if let Some(window) = app.get_webview_window(label) {
+            remember_window_geometry(app, label, &window);
+        }
+    }
 }
 
 pub(crate) fn install_main_window_geometry(app: &AppHandle) {

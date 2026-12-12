@@ -393,18 +393,21 @@ function formatVideoHeight(format = {}) {
   return match ? Number(match[1]) : 0;
 }
 
-function persistMediaDownloadPreferences() {
+function persistMediaDownloadPreferences(scope = 'media') {
   try {
-    localStorage.setItem(MEDIA_DOWNLOAD_PREFERENCES_KEY, JSON.stringify({
+    const previous = loadMediaDownloadPreferences();
+    const patch = scope === 'playlist' ? {
+      playlistFormat: state.playlistFormat || 'Original',
+      playlistAudio: state.playlistAudio,
+      playlistVideo: state.playlistVideo
+    } : {
       outputMode: MEDIA_OUTPUT_MODES.has(state.outputMode) ? state.outputMode : 'video_mp4',
       audioMode: state.audioMode,
       videoMode: state.videoMode,
       formatSelector: state.selectedFormat || '',
-      videoQuality: normalizeVideoQuality(state.videoQuality || qualityFromText(state.selectedFormat)),
-      playlistFormat: state.playlistFormat || 'Original',
-      playlistAudio: state.playlistAudio,
-      playlistVideo: state.playlistVideo
-    }));
+      videoQuality: normalizeVideoQuality(state.videoQuality || qualityFromText(state.selectedFormat))
+    };
+    localStorage.setItem(MEDIA_DOWNLOAD_PREFERENCES_KEY, JSON.stringify({ ...previous, ...patch }));
   } catch {}
 }
 
@@ -550,7 +553,7 @@ function normalizeMediaAvailability() {
     state.videoQuality = 'best';
   }
   const rates = eligibleFrameRates(choices);
-  if (rates.length < 2 || !rates.includes(Number(state.videoFrameRate))) state.videoFrameRate = 'auto';
+  if (!rates.includes(Number(state.videoFrameRate))) state.videoFrameRate = 'auto';
 }
 
 function estimateMediaDownload() {
@@ -580,6 +583,45 @@ function audioSourceDescription() {
   return `${tr('Audio de origen', 'Source audio')}: ${String(source.audio_codec).slice(0, 34)}${bitrate}`;
 }
 
+function fpsUnavailableMessage(value) {
+  const rates = eligibleFrameRates();
+  if (rates.length === 1) {
+    const rate = rates[0];
+    if (value > rate) return tr('Esta opción solo llega a ' + rate + ' FPS.', 'This option only goes up to ' + rate + ' FPS.');
+    return tr('Esta opción está disponible a ' + rate + ' FPS de origen.', 'This option has a ' + rate + ' FPS source track.');
+  }
+  return tr('No se pudo confirmar una pista de ' + value + ' FPS para esta opción.',
+    'A ' + value + ' FPS source track could not be confirmed for this option.');
+}
+
+function frameRateField(rates) {
+  return `<fieldset class="choice-chips media-fps"><legend>FPS</legend><div>${[['auto', tr('Original', 'Original')], ['30', '30'], ['60', '60']].map(([value, label]) => {
+    if (value !== 'auto' && !rates.includes(Number(value))) {
+      const reason = escapeHtml(fpsUnavailableMessage(Number(value)));
+      return `<button type="button" class="blocked-fps" data-action="explain-fps" data-fps="${value}" aria-disabled="true" aria-description="${reason}" title="${reason}">${label}</button>`;
+    }
+    return `<label><input type="radio" name="fps" data-role="fps" value="${value}" ${value === state.videoFrameRate ? 'checked' : ''}><span>${label}</span></label>`;
+  }).join('')}</div></fieldset>`;
+}
+
+function showMediaHint(message) {
+  const status = root.querySelector('[data-role="media-hint"]');
+  if (!status) return;
+  window.clearTimeout(state.mediaHintTimer);
+  status.textContent = message;
+  state.mediaHintTimer = window.setTimeout(() => { status.textContent = ''; }, 3800);
+}
+
+function payloadSummary(audio, analysis) {
+  const size = estimateMediaDownload();
+  const codec = audioSourceDescription();
+  const displayedCodec = codec.replace(/mp4a\.40\.\d+/gi, 'AAC');
+  const quality = !audio && state.videoQuality !== 'best' ? state.videoQuality + 'p' : '';
+  const facts = audio ? [displayedCodec, analysis.duration_label, size] : size ? [size, quality] : [];
+  const known = facts.filter(Boolean).map((fact) => `<span>${escapeHtml(fact)}</span>`).join('');
+  return known ? `<div class="media-payload-summary" aria-label="${tr('Datos del archivo', 'File details')}">${known}</div>` : '';
+}
+
 function mediaMarkup() {
   const analysis = state.analysis || {};
   const audio = outputModeIsAudio();
@@ -587,16 +629,12 @@ function mediaMarkup() {
   const rates = eligibleFrameRates(rows);
   const heights = [...new Set(rows.map((row) => row.height))];
   const mediaOptions = MEDIA_OUTPUT_OPTIONS.filter(([key]) => outputModeIsAudio(key) === audio);
-  const outputControl = audio
-    ? selectField('output', tr('Formato de salida', 'Output format'), mediaOptions.map(([key, label]) => mediaOption(key, mediaModeLabel(key, label), state.outputMode)).join(''))
-    : choiceChips('output', tr('Formato de salida', 'Output format'), mediaOptions.map(([key, label]) => [key, mediaModeLabel(key, label)]), state.outputMode);
+  const audioLabels = { audio_best: tr('Original', 'Original'), audio_mp3: 'MP3', audio_m4a: 'M4A', audio_opus: 'Opus', audio_flac: 'FLAC' };
+  const outputControl = choiceChips('output', tr('Formato de salida', 'Output format'),
+    mediaOptions.map(([key, label]) => [key, audio ? audioLabels[key] : mediaModeLabel(key, label)]), state.outputMode);
   const qualityControl = selectField('quality', tr('Resolución', 'Resolution'), [mediaOption('best', tr('Mejor disponible', 'Best available'), state.videoQuality),
-    ...heights.map((height) => mediaOption(height, `${height}p`, state.videoQuality))].join(''), {
-    description: heights.length ? '' : tr('El origen no informó resoluciones compatibles.', 'The source did not report compatible resolutions.')
-  });
-  const rateControl = rates.length > 1
-    ? choiceChips('fps', 'FPS', [['auto', tr('Original', 'Original')], ...rates.map((rate) => [String(rate), String(rate)])], state.videoFrameRate)
-    : rates.length === 1 ? `<p class="inline-note" data-role="native-fps">${tr('FPS de origen', 'Source frame rate')}: ${rates[0]} FPS</p>` : '';
+    ...heights.map((height) => mediaOption(height, height + 'p', state.videoQuality))].join(''), { disabled: !heights.length });
+  const rateControl = frameRateField(rates);
   const sourceThumbnail = safeThumbnail(analysis.thumbnail);
   const thumbnail = sourceThumbnail || './assets/brand/clear-download-manager-celeste.webp';
   return `<div class="multimedia-grid">
@@ -607,13 +645,23 @@ function mediaMarkup() {
     </article>
     <section class="media-options" aria-label="${tr('Opciones de descarga', 'Download options')}">
       ${choiceChips('media-type', tr('Contenido', 'Content'), [['video', 'Video'], ['audio', 'Audio']], audio ? 'audio' : 'video')}
-      <div class="media-fields">${outputControl}${audio ? '' : qualityControl + rateControl}</div>
-      ${audio && audioSourceDescription() ? `<p class="inline-note">${escapeHtml(audioSourceDescription())}</p>` : ''}
-      ${state.outputMode === 'audio_flac' ? `<p class="inline-note">${tr('FLAC no recupera calidad perdida en el audio de origen.', 'FLAC cannot restore audio quality lost in the source.')}</p>` : ''}
-      ${rates.length > 1 && !audio ? `<p class="inline-note">${tr('Frecuencias originales. 30 y 60 incluyen 29,97 y 59,94 respectivamente.', 'Original frame rates. 30 and 60 include 29.97 and 59.94, respectively.')}</p>` : ''}
+      <div class="media-settings ${audio ? 'is-audio' : 'is-video'}">
+        <div class="media-fields">
+          <div class="media-option-card">${outputControl}</div>
+          ${audio ? (state.outputMode === 'audio_flac'
+            ? `<p class="inline-note audio-detail">${tr('FLAC no recupera calidad perdida en el audio de origen.', 'FLAC cannot restore audio quality lost in the source.')}</p>`
+            : state.outputMode === 'audio_mp3' ? `<div class="media-option-card media-fixed-quality"><span class="field-label">${tr('Calidad', 'Quality')}</span><strong>320 kb/s</strong></div>` : '')
+            : `<div class="media-option-card">${qualityControl}</div><div class="media-option-card">${rateControl}</div>`}
+        </div>
+        <div class="media-save">
+          <div class="media-destination field-group"><span class="field-label">${tr('Guardar en', 'Save to')}</span>${destinationControl()}</div>
+          <label class="media-name field-group"><span class="field-label">${tr('Nombre del archivo', 'File name')}</span><div class="control"><input data-role="filename" value="${escapeHtml(state.filenameTouched ? state.filename : (state.useOriginalFileNames ? handoffFilename : ''))}" placeholder="${state.useOriginalFileNames ? tr('Automático (título original)', 'Automatic (original title)') : tr('Nombre asignado por Clear', 'Name assigned by Clear')}" maxlength="180" autocomplete="off"></div></label>
+          ${audio ? payloadSummary(true, analysis) : ''}
+        </div>
+        ${audio ? '' : payloadSummary(false, analysis)}
+      </div>
       ${state.formatError ? `<p class="inline-note" role="alert">${escapeHtml(state.formatError)}</p>` : ''}
-      <div class="media-destination field-group"><span class="field-label">${tr('Guardar en', 'Save to')}</span>${destinationControl()}</div>
-      <label class="media-name field-group"><span class="field-label">${tr('Nombre del archivo', 'File name')}</span><div class="control"><input data-role="filename" value="${escapeHtml(state.filenameTouched ? state.filename : (state.useOriginalFileNames ? handoffFilename : ''))}" placeholder="${state.useOriginalFileNames ? tr('Automático (título original)', 'Automatic (original title)') : tr('Nombre asignado por Clear', 'Name assigned by Clear')}" maxlength="180" autocomplete="off"></div></label>
+      <div class="media-hint" role="status" aria-live="polite" data-role="media-hint"></div>
     </section>
   </div>`;
 }
@@ -763,7 +811,7 @@ function changePlaylistFormat(value, role) {
   state.playlistFormat = value;
   if (playlistIsAudio()) state.playlistAudio = value;
   else state.playlistVideo = value;
-  persistMediaDownloadPreferences();
+  persistMediaDownloadPreferences('playlist');
   state.sizeGeneration += 1;
   state.sizeRefine = false;
   for (const item of state.items) primePlaylistSize(item);
@@ -797,11 +845,9 @@ function render() {
   if (httpCompact) {
     root.innerHTML = `<section class="app-window http-compact-window" data-window-type="http" aria-labelledby="window-title">${titlebar}<main class="content http-compact-content"><h1 id="window-title" class="visually-hidden">${title}</h1>${body}</main></section>`;
   } else {
-    const estimate = estimateMediaDownload();
     const footerStatus = state.busy ? tr('Analizando contenido', 'Analyzing content')
       : state.error ? tr('No se puede confirmar esta fuente', 'This source cannot be confirmed')
       : isPlaylist && state.analysis ? playlistFooterStatus()
-      : estimate ? estimate
       : tr('Listo para confirmar', 'Ready to confirm');
     root.innerHTML = `<section class="app-window" data-window-type="${isPlaylist ? 'playlist' : 'multimedia'}" aria-labelledby="window-title">${titlebar}<h1 id="window-title" class="visually-hidden">${title}</h1><form class="url-row" data-role="source-form"><div>${platformLogo(state.source)}</div><input class="url-input" data-role="url" value="${escapeHtml(state.source)}" placeholder="Pega un enlace multimedia, playlist o archivo directo" aria-label="Enlace de descarga"><button type="submit" class="btn" data-action="analyze" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Analizando…' : 'Analizar'}</button></form><main class="content" style="position:relative">${body}<div class="loading-overlay" data-role="loading-overlay" ${state.busy ? '' : 'hidden'}><div class="loading-card">${state.componentProgress ? renderOptionalComponentProgress(state.componentProgress) : `<div class="spinner"></div><strong data-role="loading-title">${escapeHtml(state.phase)}</strong><span data-role="loading-detail">Espera a que termine el análisis para confirmar la descarga.</span>`}</div></div></main><footer class="footer"><div class="status"><span class="status-dot"></span><span data-role="footer-status">${escapeHtml(footerStatus)}</span></div><div class="actions"><button type="button" class="btn" data-action="close">${tr('Cancelar', 'Cancel')}</button><button type="button" class="btn primary strong" data-action="download" ${confirmBlocked ? 'disabled' : ''}>${confirmLabel}</button></div></footer></section>`;
   }
@@ -1207,6 +1253,7 @@ document.addEventListener('click', (event) => {
     return;
   }
   if (action === 'download') { void confirmDownload(); return; }
+  if (action === 'explain-fps') { showMediaHint(fpsUnavailableMessage(Number(actionNode.dataset.fps))); return; }
   if (action === 'retry-analysis') { void analyzeSource(); return; }
   if (action === 'refine-sizes') {
     state.sizeRefine = true;

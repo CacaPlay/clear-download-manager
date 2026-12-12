@@ -810,3 +810,18 @@ input[type="range"]:active::-moz-range-thumb { width: 18px; height: 18px; }
 .settings-component-catalog-check { margin: 0; }
 
 .settings-experience-toggle > input[type="checkbox"] { accent-color: var(--accent); }
+
+.settings-workspace .settings-nav-icon::after {background-color:var(--ui-icon-accent-detail,var(--accent-strong))}
+:root[data-theme="light"] .settings-workspace .settings-nav-icon::before {background-color:#263b50}
+:root[data-theme="light"] .settings-workspace .settings-nav-icon::after {
+  background-color:color-mix(in srgb,var(--accent) 36%,#10415b);
+}
+#app .settings-workspace-nav :is(.settings-category-button,.settings-back):focus-visible {
+  outline:2px solid var(--settings-nav-item-ink) !important;
+  outline-offset:-4px !important;
+}
+@media (forced-colors:active) {
+  #app .settings-workspace-nav :is(.settings-category-button,.settings-back):focus-visible {
+    outline-color:Highlight !important;
+  }
+}

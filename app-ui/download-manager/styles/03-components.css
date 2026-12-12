@@ -2951,3 +2951,18 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 .dm-torrent-file-scroll label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dm-torrent-file-scroll label > small, [data-dm-torrent-selected-count] { color: var(--dm-muted); font-variant-numeric: tabular-nums; }
 .dm-torrent-dialog [data-dm-torrent-files-error] { color: var(--dm-danger); margin: 0; }
+
+/* Light sidebar artwork has a readable dark accent even when the chosen color is pale. */
+#app .dm-host[data-dm-theme="light"] .dm-zen-nav :is(nav,footer) .dm-nav-icon::before {
+  background-color:#263b50 !important;
+}
+#app .dm-host[data-dm-theme="light"] .dm-zen-nav :is(nav,footer) .dm-nav-icon::after {
+  background-color:color-mix(in srgb,var(--dm-accent) 36%,#10415b) !important;
+}
+#app .dm-host .dm-zen-nav :is(nav,footer) button:focus-visible {
+  outline:2px solid var(--dm-text) !important;
+  outline-offset:-4px !important;
+}
+@media (forced-colors:active) {
+  #app .dm-host .dm-zen-nav :is(nav,footer) button:focus-visible {outline-color:Highlight !important}
+}
