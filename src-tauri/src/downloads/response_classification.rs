@@ -54,7 +54,9 @@ mod tests {
         assert!(is_html_content_type_for_queue("application/xhtml+xml"));
         assert!(!is_html_content_type_for_queue("application/octet-stream"));
         assert!(!is_html_content_type_for_queue("video/mp4"));
-        assert!(!is_html_content_type_for_queue("text/plain; note=text/html"));
+        assert!(!is_html_content_type_for_queue(
+            "text/plain; note=text/html"
+        ));
         assert!(is_html_content_type_for_queue(" Text/HTML ; charset=UTF-8"));
     }
 }
