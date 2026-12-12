@@ -592,6 +592,23 @@ test('test installer build and runtime agree before touching production integrat
   assert.match(updater, /if crate::is_test_edition\(\) \{\r?\n        bundled.enabled = false;/);
 });
 
+test('Test startup smoke checks the distinct Windows profile rather than legacy overrides', () => {
+  const read = (file) => fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
+  const build = read('scripts/build-windows-beta.ps1');
+  const smoke = read('scripts/smoke-test-installed-beta.ps1');
+  const overlay = JSON.parse(read('src-tauri/tauri.test.conf.json'));
+  const stable = JSON.parse(read('src-tauri/tauri.conf.json'));
+
+  assert.notEqual(overlay.identifier, stable.identifier);
+  assert.match(build, /smoke-test-installed-beta\.ps1[^\r\n]*-TestEdition:\$TestInstaller/);
+  assert.match(smoke, /GetFolderPath\(\[Environment\+SpecialFolder\]::ApplicationData\)/);
+  assert.ok(smoke.includes(overlay.identifier));
+  assert.ok(smoke.includes(overlay.app.windows[0].title));
+  assert.match(smoke, /Test-Path -LiteralPath \$TestProfile[\s\S]*?Refusing[\s\S]*?Start-Process/);
+  assert.match(smoke, /\$ExpectedDatabase = Join-Path \$ExpectedDataDir "clear-download-manager\.sqlite3"/);
+  assert.match(smoke, /if \(\$OwnsTestProfile\)[\s\S]*?Remove-Item -LiteralPath \$TestProfile/);
+});
+
 test('PR Quality reuses the runtime binaries already prepared by its Rust gate', () => {
   const quality = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/quality.yml'), 'utf8');
   const installerStep = quality.match(/- name: Build isolated Windows test installer\n[\s\S]*?\n      - name: Upload Windows test installer/)?.[0] || '';

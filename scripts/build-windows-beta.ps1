@@ -220,10 +220,9 @@ if ($LASTEXITCODE -ne 0 -or -not $?) { throw "The Windows size report could not 
 
 $RawExecutable = Join-Path $TauriTargetRoot "release\clear-download-manager.exe"
 if (Test-Path $RawExecutable) {
-  # A cold first launch can spend several seconds initializing WebView2 and
-  # registering the optional native extension host before SQLite is created.
+  # A cold first launch can spend several seconds initializing WebView2.
   # Keep the smoke deterministic without masking real startup failures.
-  & (Join-Path $PSScriptRoot "smoke-test-installed-beta.ps1") -Executable $RawExecutable -Seconds 20
+  & (Join-Path $PSScriptRoot "smoke-test-installed-beta.ps1") -Executable $RawExecutable -Seconds 20 -TestEdition:$TestInstaller
   if ($LASTEXITCODE -ne 0 -or -not $?) { throw "The freshly compiled executable failed the startup smoke test." }
 }
 else {
