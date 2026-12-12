@@ -594,3 +594,25 @@ test('extension media download routes missing MediaTools to Settings without a p
     restoreWindow();
   }
 });
+
+test('pinned Torrent Engine Test opens the local importer instead of fetching the old signed engine', async () => {
+  let queued = false;
+  const calls = [];
+  const invoke = async (cmd, args) => {
+    calls.push(cmd);
+    if (cmd === 'queue_torrent_download') {
+      if (queued) return { job_id: 3 };
+      throw torrentMissing;
+    }
+    if (cmd === 'component_prompt_info') return { ...promptInfo('torrent-engine', 'bittorrent', false, 1234), localTestPackage: true };
+    if (cmd === 'install_component_from_package' && args.id === 'torrent-engine') {
+      queued = true;
+      return { state: 'installed' };
+    }
+    throw new Error('unexpected command');
+  };
+  assert.deepEqual(await invokeWithOptionalComponent(invoke, 'queue_torrent_download', {}, {
+    promptInstall: (info) => info.localTestPackage === true && info.packageBytes === 1234,
+  }), { job_id: 3 });
+  assert.deepEqual(calls, ['queue_torrent_download', 'component_prompt_info', 'install_component_from_package', 'queue_torrent_download']);
+});

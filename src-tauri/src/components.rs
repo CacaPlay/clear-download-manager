@@ -240,6 +240,7 @@ pub(crate) enum RuntimeArtifact {
     Ffprobe,
     Deno,
     Aria2,
+    Libtorrent,
 }
 
 impl RuntimeArtifact {
@@ -250,6 +251,7 @@ impl RuntimeArtifact {
             Self::Ffprobe => "ffprobe.exe",
             Self::Deno => "deno.exe",
             Self::Aria2 => "aria2c.exe",
+            Self::Libtorrent => "cdm-torrent-engine.exe",
         }
     }
 }
@@ -270,7 +272,17 @@ pub(crate) struct RuntimePins {
 
 impl RuntimePins {
     pub(crate) fn embedded() -> Result<Self, ComponentError> {
-        Self::from_runtime_manifest(include_str!("../resources/bin/runtime-manifest.json"))
+        let mut pins =
+            Self::from_runtime_manifest(include_str!("../resources/bin/runtime-manifest.json"))?;
+        if let (Some(hash), Some(size)) = (
+            option_env!("CDM_TEST_LIBTORRENT_SHA256"),
+            option_env!("CDM_TEST_LIBTORRENT_BYTES"),
+        ) {
+            if crate::is_test_edition() {
+                pins.set_test_torrent_pin(hash, size)?;
+            }
+        }
+        Ok(pins)
     }
 
     fn from_catalog_component(
@@ -378,8 +390,40 @@ impl RuntimePins {
         Ok(Self { artifacts })
     }
 
+    fn set_test_torrent_pin(&mut self, hash: &str, size: &str) -> Result<(), ComponentError> {
+        let size = size
+            .parse::<u64>()
+            .ok()
+            .filter(|size| *size > 0 && *size <= MAX_COMPONENT_FILE_BYTES);
+        if !is_sha256(hash) || size.is_none() {
+            return Err(ComponentError::InvalidManifest(
+                "invalid pinned Test torrent engine".into(),
+            ));
+        }
+        let artifact = RuntimeArtifact::Libtorrent;
+        self.artifacts.remove(&RuntimeArtifact::Aria2);
+        self.artifacts.insert(
+            artifact,
+            ArtifactPin {
+                artifact,
+                filename: artifact.filename().into(),
+                version: "2.1.3".into(),
+                sha256: hash.to_ascii_lowercase(),
+                size,
+            },
+        );
+        Ok(())
+    }
+
     fn files_for(&self, id: ComponentId) -> Vec<ComponentPackageFile> {
-        id.artifacts()
+        let expected: &[RuntimeArtifact] = if id == ComponentId::TorrentEngine
+            && self.pin(RuntimeArtifact::Libtorrent).is_some()
+        {
+            &[RuntimeArtifact::Libtorrent]
+        } else {
+            id.artifacts()
+        };
+        expected
             .iter()
             .filter_map(|artifact| self.artifacts.get(artifact))
             .map(|pin| ComponentPackageFile {
@@ -457,6 +501,7 @@ pub(crate) struct ComponentStatus {
     #[serde(rename = "availableVersion")]
     pub(crate) available_version: Option<String>,
     pub(crate) reclaimable_bytes: Option<u64>,
+    pub(crate) local_test_package_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -467,6 +512,7 @@ pub(crate) struct ComponentPromptInfo {
     pub(crate) purpose: &'static str,
     pub(crate) installed: bool,
     pub(crate) package_bytes: Option<u64>,
+    pub(crate) local_test_package: bool,
 }
 
 #[derive(Debug)]
@@ -677,12 +723,17 @@ impl ComponentManager {
             .lock()
             .ok()
             .and_then(|items| items.get(&id).copied());
-        let available_version = self.catalog_cache.lock().ok().and_then(|catalog| {
-            catalog
-                .as_ref()
-                .and_then(|catalog| catalog.component(id))
-                .map(|component| component.version.clone())
-        });
+        let test_package_bytes = self.local_test_torrent_package_bytes(id);
+        let available_version = if test_package_bytes.is_some() {
+            None
+        } else {
+            self.catalog_cache.lock().ok().and_then(|catalog| {
+                catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.component(id))
+                    .map(|component| component.version.clone())
+            })
+        };
         let mut status = match self.read_active(id) {
             Ok(Some((directory, manifest, pins))) => {
                 match self.verify_directory(id, &directory, &manifest, &pins) {
@@ -697,6 +748,7 @@ impl ComponentManager {
                         progress_percent,
                         available_version,
                         reclaimable_bytes: None,
+                        local_test_package_bytes: None,
                     },
                     Err(_) => ComponentStatus {
                         id,
@@ -709,6 +761,7 @@ impl ComponentManager {
                         progress_percent,
                         available_version,
                         reclaimable_bytes: None,
+                        local_test_package_bytes: None,
                     },
                 }
             }
@@ -727,6 +780,7 @@ impl ComponentManager {
                 progress_percent,
                 available_version,
                 reclaimable_bytes: None,
+                local_test_package_bytes: None,
             },
             Err(_) => ComponentStatus {
                 id,
@@ -739,6 +793,7 @@ impl ComponentManager {
                 progress_percent,
                 available_version,
                 reclaimable_bytes: None,
+                local_test_package_bytes: None,
             },
         };
         if let Some(activity) = activity {
@@ -754,17 +809,31 @@ impl ComponentManager {
                 status.state = ComponentState::UpdateAvailable;
             }
         }
+        status.local_test_package_bytes = test_package_bytes;
         status.reclaimable_bytes = managed_tree_bytes(&self.component_root(id), id, &self.pins);
         status
     }
 
+    fn local_test_torrent_package_bytes(&self, id: ComponentId) -> Option<u64> {
+        if id != ComponentId::TorrentEngine || self.pins.pin(RuntimeArtifact::Libtorrent).is_none()
+        {
+            return None;
+        }
+        option_env!("CDM_TEST_LIBTORRENT_PACKAGE_BYTES")?
+            .parse::<u64>()
+            .ok()
+            .filter(|size| *size > 0 && *size <= MAX_PACKAGE_BYTES)
+    }
+
     pub(crate) fn component_prompt_info(&self, capability: Capability) -> ComponentPromptInfo {
         let component_id = capability.component();
-        let package_bytes = self
-            .catalog_cache
-            .lock()
-            .ok()
-            .and_then(|catalog| Some(catalog.as_ref()?.component(component_id)?.package_bytes));
+        let test_bytes = self.local_test_torrent_package_bytes(component_id);
+        let package_bytes = test_bytes.or_else(|| {
+            self.catalog_cache
+                .lock()
+                .ok()
+                .and_then(|catalog| Some(catalog.as_ref()?.component(component_id)?.package_bytes))
+        });
         ComponentPromptInfo {
             component_id,
             capability,
@@ -774,6 +843,7 @@ impl ComponentManager {
             },
             installed: self.resolve_capability(capability).is_ok(),
             package_bytes,
+            local_test_package: test_bytes.is_some(),
         }
     }
 
@@ -829,6 +899,12 @@ impl ComponentManager {
     where
         F: FnMut(ComponentInstallProgress),
     {
+        if id == ComponentId::TorrentEngine && self.pins.pin(RuntimeArtifact::Libtorrent).is_some()
+        {
+            return Err(ComponentError::InvalidPackage(
+                "this Test needs its pinned local torrent package".into(),
+            ));
+        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -1164,8 +1240,15 @@ impl ComponentManager {
         }
         let (directory, manifest, pins) =
             self.read_active(id)?.ok_or(ComponentError::Missing(id))?;
+        let artifact = if capability == Capability::Bittorrent
+            && self.pins.pin(RuntimeArtifact::Libtorrent).is_some()
+        {
+            RuntimeArtifact::Libtorrent
+        } else {
+            capability.artifact()
+        };
         let pin = pins
-            .pin(capability.artifact())
+            .pin(artifact)
             .ok_or(ComponentError::CapabilityUnavailable(capability))?;
         if !manifest.files.iter().any(|file| {
             file.artifact == pin.artifact
@@ -1622,6 +1705,12 @@ impl ComponentManager {
         let manifest: ComponentPackageManifest = serde_json::from_slice(&fs::read(manifest_path)?)
             .map_err(|error| ComponentError::InvalidManifest(error.to_string()))?;
         let pins = catalog_pin.unwrap_or_else(|| (*self.pins).clone());
+        if id == ComponentId::TorrentEngine
+            && self.pins.pin(RuntimeArtifact::Libtorrent).is_some()
+            && pins.pin(RuntimeArtifact::Libtorrent).is_none()
+        {
+            return Err(ComponentError::Corrupted(id));
+        }
         validate_manifest(&manifest, &pins)?;
         if manifest.id != id {
             return Err(ComponentError::InvalidManifest(

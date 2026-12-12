@@ -1,13 +1,16 @@
 #![allow(clippy::invisible_characters)]
 
+mod engine;
+mod engine_protocol;
 mod files;
 mod manifest;
 mod swarm;
 
 pub(crate) use files::{
-    change_paused_selection, inspect_torrent_files, RequestedTorrentFiles, TorrentFilesPreview,
+    change_paused_selection_for_engine, inspect_torrent_files_with_engine, RequestedTorrentFiles,
+    TorrentFilesPreview,
 };
-pub(crate) use manifest::{manifest_input, TorrentManifestDetails};
+pub(crate) use manifest::{manifest_input_for_engine, TorrentManifestDetails};
 
 use super::*;
 use crate::progress::adapter::{
@@ -235,6 +238,7 @@ pub(crate) fn update_torrent_progress(
     measured_bytes: u64,
     sampler: &mut TransferRateSampler,
     progress_gate: &mut ProgressPersistenceGate,
+    engine_label: &str,
 ) -> Result<(), String> {
     let stored_total = connection
         .query_row(
@@ -305,7 +309,7 @@ pub(crate) fn update_torrent_progress(
                 params![
                     progress,
                     format!(
-                        "aria2c · {} de {} · {}/s",
+                        "{engine_label} · {} de {} · {}/s",
                         human_bytes(bounded_downloaded),
                         human_bytes(total),
                         human_bytes(stable_speed as u64)
@@ -321,12 +325,12 @@ pub(crate) fn update_torrent_progress(
                 params![
                     if bounded_downloaded > 0 {
                         format!(
-                            "aria2c · {} descargados · {}/s · calculando total",
+                            "{engine_label} · {} descargados · {}/s · calculando total",
                             human_bytes(bounded_downloaded),
                             human_bytes(stable_speed as u64)
                         )
                     } else {
-                        "aria2c · obteniendo metadatos y pares…".to_string()
+                        format!("{engine_label} · obteniendo metadatos y pares…")
                     },
                     id
                 ],
@@ -594,38 +598,10 @@ pub(crate) fn run_torrent_worker_inner(
                 .as_ref()
                 .map(files::StoredTorrentSelection::bytes)
                 .unwrap_or_else(|| directory_size(&destination_dir));
-            let completion = connection
-                .unchecked_transaction()
-                .map_err(|error| error.to_string())?;
-            let won = completion.execute(
-                "UPDATE jobs SET status='completed',progress=100,detail='Torrent completado y verificado',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
-                params![id],
-            ).map_err(|error| error.to_string())?;
-            if won == 0 {
-                return Ok(());
-            }
             shadow_mark_aria2_finalizing(id);
-            completion
-                .execute(
-                    "UPDATE torrent_jobs SET downloaded_bytes=?1,total_bytes=?1,speed_bps=0,eta_seconds=0,error=NULL,updated_at=CURRENT_TIMESTAMP WHERE job_id=?2",
-                    params![bytes.min(i64::MAX as u64) as i64, id],
-                )
-                .map_err(|error| error.to_string())?;
-            completion
-                .execute(
-                    "INSERT INTO recent_files(name,path,category,kind,opened_at) VALUES(?1,?2,'Torrents','torrent',CURRENT_TIMESTAMP)
-                     ON CONFLICT(path) DO UPDATE SET name=excluded.name,category=excluded.category,kind=excluded.kind,opened_at=CURRENT_TIMESTAMP",
-                    params![
-                        destination_dir
-                            .file_name()
-                            .and_then(|value| value.to_str())
-                            .unwrap_or("Torrent"),
-                        destination_dir.to_string_lossy().to_string()
-                    ],
-                )
-                .map_err(|error| error.to_string())?;
-            completion.commit().map_err(|error| error.to_string())?;
-            shadow_mark_aria2_completed(id, bytes);
+            if complete_torrent_job(&connection, id, &destination_dir, bytes)? {
+                shadow_mark_aria2_completed(id, bytes);
+            }
             return Ok(());
         }
 
@@ -683,8 +659,48 @@ pub(crate) fn run_torrent_worker_inner(
             measured_bytes,
             &mut speed_sampler,
             &mut progress_gate,
+            "aria2c",
         )?;
     }
+}
+
+fn complete_torrent_job(
+    connection: &Connection,
+    id: i64,
+    destination_dir: &Path,
+    bytes: u64,
+) -> Result<bool, String> {
+    let completion = connection
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    let won = completion.execute(
+        "UPDATE jobs SET status='completed',progress=100,detail='Torrent completado y verificado',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
+        params![id],
+    ).map_err(|error| error.to_string())?;
+    if won == 0 {
+        return Ok(false);
+    }
+    completion
+        .execute(
+            "UPDATE torrent_jobs SET downloaded_bytes=?1,total_bytes=?1,speed_bps=0,eta_seconds=0,error=NULL,updated_at=CURRENT_TIMESTAMP WHERE job_id=?2",
+            params![bytes.min(i64::MAX as u64) as i64, id],
+        )
+        .map_err(|error| error.to_string())?;
+    completion
+        .execute(
+            "INSERT INTO recent_files(name,path,category,kind,opened_at) VALUES(?1,?2,'Torrents','torrent',CURRENT_TIMESTAMP)
+             ON CONFLICT(path) DO UPDATE SET name=excluded.name,category=excluded.category,kind=excluded.kind,opened_at=CURRENT_TIMESTAMP",
+            params![
+                destination_dir
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("Torrent"),
+                destination_dir.to_string_lossy().to_string()
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    completion.commit().map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 fn torrent_worker_should_mark_failed(status: &str) -> bool {
@@ -693,7 +709,7 @@ fn torrent_worker_should_mark_failed(status: &str) -> bool {
 
 pub(crate) fn run_torrent_worker(
     db_path: PathBuf,
-    aria2_path: PathBuf,
+    engine_path: PathBuf,
     active: Arc<Mutex<HashMap<i64, u32>>>,
     id: i64,
 ) {
@@ -701,7 +717,7 @@ pub(crate) fn run_torrent_worker(
         let mut processes = match active.lock() {
             Ok(processes) => processes,
             Err(_) => {
-                fail_torrent_job(&db_path, id, "No se pudo bloquear el motor aria2c");
+                fail_torrent_job(&db_path, id, "No se pudo bloquear el motor de torrents");
                 return;
             }
         };
@@ -715,7 +731,39 @@ pub(crate) fn run_torrent_worker(
             id,
             active: active.clone(),
         };
-        if let Err(error) = run_torrent_worker_inner(&db_path, &aria2_path, active, id) {
+        let legacy = engine::is_aria2(&engine_path);
+        let selected_engine = if legacy {
+            "aria2"
+        } else if engine::is_libtorrent(&engine_path) {
+            "libtorrent"
+        } else {
+            fail_torrent_job(&db_path, id, "torrent_engine_protocol_error");
+            return;
+        };
+        let matches_job = Connection::open(&db_path).and_then(|connection| {
+            let persisted = connection.query_row("SELECT engine_id FROM torrent_jobs WHERE job_id=?1", [id], |row| row.get::<_, String>(0))?;
+            if persisted != selected_engine {
+                connection.execute(
+                    "UPDATE jobs SET status='paused',detail='torrent_original_engine_required',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('queued','running')",
+                    [id],
+                )?;
+            }
+            Ok(persisted == selected_engine)
+        });
+        match matches_job {
+            Ok(false) => return,
+            Err(_) => {
+                fail_torrent_job(&db_path, id, "torrent_storage_unavailable");
+                return;
+            }
+            Ok(true) => {}
+        }
+        let result = if legacy {
+            run_torrent_worker_inner(&db_path, &engine_path, active, id)
+        } else {
+            engine::run(&db_path, &engine_path, id)
+        };
+        if let Err(error) = result {
             if EXIT_REQUESTED.load(Ordering::SeqCst) {
                 return;
             }
@@ -730,7 +778,9 @@ pub(crate) fn run_torrent_worker(
                 })
                 .unwrap_or_else(|| "failed".into());
             if torrent_worker_should_mark_failed(&status) {
-                shadow_mark_aria2_failed(id);
+                if legacy {
+                    shadow_mark_aria2_failed(id);
+                }
                 fail_torrent_job(&db_path, id, &error);
             }
         }
@@ -739,7 +789,7 @@ pub(crate) fn run_torrent_worker(
 
 pub(crate) fn resume_torrent_worker_when_idle(
     db_path: PathBuf,
-    aria2_path: PathBuf,
+    engine_path: PathBuf,
     active: Arc<Mutex<HashMap<i64, u32>>>,
     id: i64,
 ) {
@@ -752,11 +802,11 @@ pub(crate) fn resume_torrent_worker_when_idle(
             if !busy {
                 if let Ok(connection) = Connection::open(&db_path) {
                     let _ = connection.execute(
-                        "UPDATE jobs SET status='queued',detail='Reanudando torrent con aria2c…',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status NOT IN ('completed','cancelled')",
+                        "UPDATE jobs SET status='queued',detail='Reanudando torrent…',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status NOT IN ('completed','cancelled')",
                         params![id],
                     );
                 }
-                run_torrent_worker(db_path, aria2_path, active, id);
+                run_torrent_worker(db_path, engine_path, active, id);
                 return;
             }
             thread::sleep(Duration::from_millis(50));
@@ -796,6 +846,37 @@ pub(crate) fn choose_torrent_file(
     }
     Ok(Some(normalized))
 }
+struct TorrentFolderReservation {
+    path: PathBuf,
+    committed: bool,
+}
+impl TorrentFolderReservation {
+    fn allocate(root: &Path, label: &str) -> Result<Self, String> {
+        for _ in 0..25 {
+            let path = unique_directory(root, label);
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path,
+                        committed: false,
+                    })
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Err("torrent_destination_unavailable".to_string())
+    }
+}
+impl Drop for TorrentFolderReservation {
+    fn drop(&mut self) {
+        if !self.committed {
+            // A rollback may remove only the still-empty directory we created.
+            let _ = fs::remove_dir(&self.path);
+        }
+    }
+}
+
 pub(crate) fn queue_torrent_download(
     source: String,
     selection: Option<RequestedTorrentFiles>,
@@ -806,7 +887,18 @@ pub(crate) fn queue_torrent_download(
         .aria2_path()
         .ok_or_else(crate::components::torrent_engine_required_error)?;
     let (source, source_kind, label) = normalize_torrent_source(&source)?;
-    if source_kind == "magnet"
+    let libtorrent = engine::is_libtorrent(&aria2_path);
+    if libtorrent
+        && source_kind == "magnet"
+        && Url::parse(&source).is_ok_and(|url| {
+            url.query_pairs()
+                .any(|(key, _)| key.eq_ignore_ascii_case("x.pe"))
+        })
+    {
+        return Err("torrent_magnet_explicit_peer_unsupported".into());
+    }
+    if !libtorrent
+        && source_kind == "magnet"
         && !Url::parse(&source).is_ok_and(|url| {
             url.query_pairs().any(|(key, value)| {
                 key == "xt" && value.strip_prefix("urn:btih:").is_some_and(valid_btih_hash)
@@ -815,14 +907,24 @@ pub(crate) fn queue_torrent_download(
     {
         return Err("torrent_engine_format_unsupported".into());
     }
-    let selected_files = match selection {
-        Some(request) => Some(files::StoredTorrentSelection::prepare(
+    let selected_files = if libtorrent && source_kind == "file" {
+        Some(files::StoredTorrentSelection::prepare_libtorrent(
             &source,
-            &source_kind,
-            request,
-        )?),
-        None if source_kind == "file" => Some(files::StoredTorrentSelection::prepare_all(&source)?),
-        None => None,
+            &aria2_path,
+            selection,
+        )?)
+    } else {
+        match selection {
+            Some(request) => Some(files::StoredTorrentSelection::prepare(
+                &source,
+                &source_kind,
+                request,
+            )?),
+            None if source_kind == "file" => {
+                Some(files::StoredTorrentSelection::prepare_all(&source)?)
+            }
+            None => None,
+        }
     };
     let downloads_root = match destination_root {
         Some(path) => path,
@@ -830,7 +932,8 @@ pub(crate) fn queue_torrent_download(
     };
     let downloads_dir = downloads_root.join("Torrents");
     fs::create_dir_all(&downloads_dir).map_err(|error| error.to_string())?;
-    let destination = unique_directory(&downloads_dir, &label);
+    let mut reserved = TorrentFolderReservation::allocate(&downloads_dir, &label)?;
+    let destination = reserved.path.clone();
 
     let mut connection = state
         .connection
@@ -841,20 +944,21 @@ pub(crate) fn queue_torrent_download(
         .map_err(|error| error.to_string())?;
     transaction
         .execute(
-            "INSERT INTO jobs(title,detail,progress,status,updated_at) VALUES(?1,'Torrent en cola · aria2c',0,'queued',CURRENT_TIMESTAMP)",
-            params![label],
+            "INSERT INTO jobs(title,detail,progress,status,updated_at) VALUES(?1,?2,0,'queued',CURRENT_TIMESTAMP)",
+            params![label, if libtorrent { "Torrent en cola · libtorrent" } else { "Torrent en cola · aria2c" }],
         )
         .map_err(|error| error.to_string())?;
     let job_id = transaction.last_insert_rowid();
     transaction
         .execute(
-            "INSERT INTO torrent_jobs(job_id,source,source_kind,destination_dir,total_bytes) VALUES(?1,?2,?3,?4,?5)",
+            "INSERT INTO torrent_jobs(job_id,source,source_kind,destination_dir,total_bytes,engine_id) VALUES(?1,?2,?3,?4,?5,?6)",
             params![
                 job_id,
                 source,
                 source_kind,
                 destination.to_string_lossy().to_string(),
                 selected_files.as_ref().map(|selection| selection.bytes() as i64),
+                if libtorrent { "libtorrent" } else { "aria2" },
             ],
         )
         .map_err(|error| error.to_string())?;
@@ -862,6 +966,7 @@ pub(crate) fn queue_torrent_download(
         selection.persist(&transaction, job_id)?;
     }
     transaction.commit().map_err(|error| error.to_string())?;
+    reserved.committed = true;
     drop(connection);
 
     run_torrent_worker(

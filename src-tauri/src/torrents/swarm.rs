@@ -17,7 +17,7 @@ static LIVE_SWARMS: LazyLock<Mutex<HashMap<i64, (Instant, SwarmSample)>>> =
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SwarmSample {
     connections: Option<u32>,
-    seeders: u32,
+    seeders: Option<u32>,
     upload_bytes_per_second: Option<u64>,
     uploaded_bytes: Option<u64>,
 }
@@ -53,7 +53,7 @@ fn parse_swarm_sample(line: &str) -> Option<SwarmSample> {
     Some(SwarmSample {
         connections,
         // SD differentiates the live BT registry from a web/download group.
-        seeders: seeders?,
+        seeders: Some(seeders?),
         upload_bytes_per_second,
         uploaded_bytes,
     })
@@ -70,9 +70,28 @@ impl ActiveSwarm {
 
     pub(super) fn observe(&self, line: &str) {
         if let Some(sample) = parse_swarm_sample(line) {
-            if let Ok(mut samples) = LIVE_SWARMS.lock() {
-                samples.insert(self.0, (Instant::now(), sample));
-            }
+            self.save_sample(sample);
+        }
+    }
+
+    pub(super) fn observe_libtorrent(
+        &self,
+        connections: Option<u32>,
+        seeders: Option<u32>,
+        upload_bps: u64,
+        uploaded_bytes: Option<u64>,
+    ) {
+        self.save_sample(SwarmSample {
+            connections,
+            seeders,
+            upload_bytes_per_second: Some(upload_bps),
+            uploaded_bytes,
+        });
+    }
+
+    fn save_sample(&self, sample: SwarmSample) {
+        if let Ok(mut samples) = LIVE_SWARMS.lock() {
+            samples.insert(self.0, (Instant::now(), sample));
         }
     }
 
@@ -124,15 +143,26 @@ impl TorrentTransferLimits {
         Ok(self)
     }
 
-    pub(super) fn apply(self, command: &mut Command, app_download_limit: Option<u64>) {
-        if let Some(limit) = [
+    pub(super) fn effective_download_limit(self, app_download_limit: Option<u64>) -> Option<u64> {
+        [
             self.download_bytes_per_second.map(u64::from),
             app_download_limit,
         ]
         .into_iter()
         .flatten()
         .min()
-        {
+    }
+
+    pub(super) fn max_peers(self) -> Option<u32> {
+        self.max_peers
+    }
+
+    pub(super) fn upload_limit(self) -> Option<u32> {
+        self.upload_bytes_per_second
+    }
+
+    pub(super) fn apply(self, command: &mut Command, app_download_limit: Option<u64>) {
+        if let Some(limit) = self.effective_download_limit(app_download_limit) {
             command.arg(format!("--max-download-limit={limit}"));
         }
         if let Some(max_peers) = self.max_peers {
@@ -193,7 +223,7 @@ pub(crate) fn save_transfer_limits(
     Ok(settings)
 }
 
-pub(crate) const SEEDING_DETAIL: &str = "aria2c · Compartiendo";
+pub(crate) const SEEDING_DETAIL: &str = "Compartiendo torrent";
 
 pub(super) fn seed_remaining_seconds(connection: &Connection, id: i64) -> rusqlite::Result<i64> {
     let seconds = connection.query_row(
@@ -281,7 +311,7 @@ mod tests {
             ),
             Some(SwarmSample {
                 connections: Some(4),
-                seeders: 2,
+                seeders: Some(2),
                 upload_bytes_per_second: Some(0),
                 uploaded_bytes: Some(524_288),
             })
@@ -290,7 +320,7 @@ mod tests {
             parse_swarm_sample("[#2089b0 SEED(1.0) CN:0 SD:0]"),
             Some(SwarmSample {
                 connections: Some(0),
-                seeders: 0,
+                seeders: Some(0),
                 upload_bytes_per_second: None,
                 uploaded_bytes: None,
             })

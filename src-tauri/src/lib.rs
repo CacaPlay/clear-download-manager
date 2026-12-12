@@ -543,6 +543,18 @@ where
 
 fn runtime_status(state: State<'_, LocalState>) -> serde_json::Value {
     let aria2_path = state.aria2_path();
+    let torrent_engine = aria2_path
+        .as_ref()
+        .and_then(|path| path.file_stem())
+        .and_then(|name| name.to_str())
+        .map(|name| {
+            if name == "cdm-torrent-engine" {
+                "libtorrent"
+            } else {
+                "aria2c"
+            }
+        })
+        .unwrap_or("aria2c");
     let aria2_version = aria2_path
         .as_deref()
         .map(|path| runtime_binary_version(path, "--version"))
@@ -552,7 +564,7 @@ fn runtime_status(state: State<'_, LocalState>) -> serde_json::Value {
         "server_dependency": false,
         "loopback_only": true,
         "download_engine": "rust-http-sequential-v3",
-        "torrent_engine": "aria2c",
+        "torrent_engine": torrent_engine,
         "aria2_available": aria2_path.is_some(),
         "aria2_version": aria2_version,
         "media_available": state.media_runtime().is_some(),

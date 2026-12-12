@@ -103,6 +103,7 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         );
         CREATE TABLE IF NOT EXISTS torrent_jobs (
             job_id INTEGER PRIMARY KEY,
+            engine_id TEXT NOT NULL DEFAULT 'aria2' CHECK(engine_id IN ('aria2','libtorrent')),
             source TEXT NOT NULL,
             source_kind TEXT NOT NULL,
             destination_dir TEXT NOT NULL,
@@ -320,6 +321,7 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE media_jobs ADD COLUMN disc_number INTEGER",
         "ALTER TABLE media_jobs ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE media_jobs ADD COLUMN artist TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE torrent_jobs ADD COLUMN engine_id TEXT NOT NULL DEFAULT 'aria2' CHECK(engine_id IN ('aria2','libtorrent'))",
         "ALTER TABLE torrent_transfer_limits ADD COLUMN download_bytes_per_second INTEGER CHECK(download_bytes_per_second BETWEEN 1024 AND 1073741824 AND download_bytes_per_second % 1024 = 0)",
         "ALTER TABLE torrent_transfer_limits ADD COLUMN seed_minutes INTEGER CHECK(seed_minutes BETWEEN 1 AND 1440)",
         "ALTER TABLE torrent_transfer_limits ADD COLUMN seed_started_at INTEGER CHECK(seed_started_at >= 0)",

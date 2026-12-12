@@ -1653,7 +1653,9 @@ function bindEvents() {
     button.disabled = true;
     try {
       if (action === 'install') {
-        const installed = await invoke('install_component_from_catalog', { id });
+        const installed = button.hasAttribute('data-component-local-package')
+          ? await invoke('install_component_from_package', { id })
+          : await invoke('install_component_from_catalog', { id });
         if (!installed) return;
       } else if (action === 'verify') {
         await invoke('verify_component', { id });

@@ -1,5 +1,8 @@
 // Read-only: never starts aria2, fetches peers, or announces to trackers.
-use super::files::{read_metadata, validated_metadata, StoredTorrentSelection, TorrentFileEntry};
+use super::files::{
+    inspect_snapshot, is_v2_metadata, read_metadata, tracker_source_entries, validated_metadata,
+    verify_v2_snapshot, StoredTorrentSelection, TorrentFileEntry,
+};
 use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -216,28 +219,47 @@ pub(crate) struct ManifestInput {
     destination: String,
     status: String,
     selection: Option<StoredTorrentSelection>,
+    engine: Option<std::path::PathBuf>,
 }
 
+#[cfg(test)]
 pub(crate) fn manifest_input(connection: &Connection, id: i64) -> Result<ManifestInput, String> {
-    let (source, kind, destination, status) = connection
+    manifest_input_for_engine(connection, id, None)
+}
+
+pub(crate) fn manifest_input_for_engine(
+    connection: &Connection,
+    id: i64,
+    engine: Option<std::path::PathBuf>,
+) -> Result<ManifestInput, String> {
+    let (source, kind, destination, status, engine_id): (String, String, String, String, String) = connection
         .query_row(
-            "SELECT torrent_jobs.source,torrent_jobs.source_kind,torrent_jobs.destination_dir,jobs.status
+            "SELECT torrent_jobs.source,torrent_jobs.source_kind,torrent_jobs.destination_dir,jobs.status,torrent_jobs.engine_id
              FROM torrent_jobs JOIN jobs ON jobs.id=torrent_jobs.job_id
              WHERE jobs.id=?1 AND jobs.status <> 'deleting'",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
         .optional()
         .map_err(|_| "torrent_storage_unavailable")?
         .ok_or("torrent_not_found")?;
-    let selection =
-        StoredTorrentSelection::load(connection, id).map_err(|_| "torrent_preview_unavailable")?;
+    let engine =
+        engine.filter(|path| engine_id == "libtorrent" && super::engine::is_libtorrent(path));
+    let selection = if let Some(engine) = engine.as_deref() {
+        StoredTorrentSelection::load_libtorrent(connection, id, engine)
+    } else if engine_id == "aria2" {
+        StoredTorrentSelection::load(connection, id)
+    } else {
+        Ok(None)
+    }
+    .map_err(|_| "torrent_preview_unavailable")?;
     Ok(ManifestInput {
         source,
         kind,
         destination,
         status,
         selection,
+        engine,
     })
 }
 
@@ -248,6 +270,12 @@ impl ManifestInput {
         }
         let selection = self.selection.ok_or("torrent_verification_unavailable")?;
         let (bytes, indexes) = selection.manifest_data();
+        if let Some(engine) = self.engine.as_deref().filter(|_| is_v2_metadata(bytes)) {
+            if inspect_snapshot(engine, bytes)?.len() != indexes.len() {
+                return Err("torrent_verification_unavailable".into());
+            }
+            return verify_v2_snapshot(engine, bytes, Path::new(&self.destination));
+        }
         if validated_metadata(bytes)?.files.len() != indexes.len() {
             return Err("torrent_verification_unavailable".into());
         }
@@ -268,6 +296,15 @@ impl ManifestInput {
         if let Some(selection) = self.selection {
             let (bytes, indexes) = selection.manifest_data();
             details.load_file(bytes, Some(indexes));
+            if let Some(engine) = self.engine.as_deref() {
+                if let Ok(files) = inspect_snapshot(engine, bytes) {
+                    details.set_files(files, Some(indexes));
+                    if let Ok(trackers) = tracker_source_entries(bytes) {
+                        details.trackers = visible_trackers(trackers.into_iter());
+                        details.tracker_status = "available";
+                    }
+                }
+            }
             details.verification_available = self.status == "completed"
                 && !details.files.is_empty()
                 && details.files.iter().all(|file| file.selected);

@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FILES: usize = 1000;
@@ -214,31 +215,37 @@ pub(super) struct ValidatedMetadata<'a> {
 
 impl<'a> ValidatedMetadata<'a> {
     pub(super) fn announce_tiers(&self) -> impl Iterator<Item = (usize, &'a [u8])> + '_ {
-        let tiers = self
-            .root
-            .key(b"announce-list")
-            .and_then(|value| value.list().ok());
-        let fallback = if tiers.is_none() {
-            self.root
-                .key(b"announce")
-                .and_then(|value| value.bytes().ok())
-        } else {
-            None
-        };
-        tiers
-            .into_iter()
-            .flat_map(|tiers| tiers.iter().filter_map(|value| value.list().ok()))
-            .filter(|tier| tier.iter().any(|value| value.bytes().is_ok()))
-            .enumerate()
-            .flat_map(|(index, tier)| {
-                tier.iter()
-                    .filter_map(move |value| value.bytes().ok().map(|url| (index + 1, url)))
-            })
-            .chain(fallback.map(|url| (1, url)))
+        tracker_entries(&self.root)
     }
 }
 
-pub(super) fn validated_metadata(bytes: &[u8]) -> ParseResult<ValidatedMetadata<'_>> {
+fn tracker_entries<'r, 'a>(root: &'r Value<'a>) -> impl Iterator<Item = (usize, &'a [u8])> + 'r {
+    let tiers = root
+        .key(b"announce-list")
+        .and_then(|value| value.list().ok());
+    let fallback = if tiers.is_none() {
+        root.key(b"announce").and_then(|value| value.bytes().ok())
+    } else {
+        None
+    };
+    tiers
+        .into_iter()
+        .flat_map(|tiers| tiers.iter().filter_map(|value| value.list().ok()))
+        .filter(|tier| tier.iter().any(|value| value.bytes().is_ok()))
+        .enumerate()
+        .flat_map(|(index, tier)| {
+            tier.iter()
+                .filter_map(move |value| value.bytes().ok().map(|url| (index + 1, url)))
+        })
+        .chain(fallback.map(|url| (1, url)))
+}
+
+pub(super) fn tracker_source_entries(metadata: &[u8]) -> ParseResult<Vec<(usize, &[u8])>> {
+    let (root, _) = decode_metainfo(metadata)?;
+    Ok(tracker_entries(&root).take(128).collect())
+}
+
+fn decode_metainfo(bytes: &[u8]) -> ParseResult<(Value<'_>, &[u8])> {
     let mut decoder = Decoder {
         remaining: bytes,
         nodes: 0,
@@ -248,6 +255,11 @@ pub(super) fn validated_metadata(bytes: &[u8]) -> ParseResult<ValidatedMetadata<
     if !decoder.remaining.is_empty() {
         return Err(INVALID);
     }
+    Ok((root, decoder.raw_info.ok_or(INVALID)?))
+}
+
+pub(super) fn validated_metadata(bytes: &[u8]) -> ParseResult<ValidatedMetadata<'_>> {
+    let (root, raw_info) = decode_metainfo(bytes)?;
     // Reject hybrid or pure v2 files rather than assuming their numbering.
     let info = root.key(b"info").ok_or(INVALID)?;
     if info.key(b"meta version").is_some()
@@ -325,7 +337,7 @@ pub(super) fn validated_metadata(bytes: &[u8]) -> ParseResult<ValidatedMetadata<
     }
     Ok(ValidatedMetadata {
         files,
-        raw_info: decoder.raw_info.ok_or(INVALID)?,
+        raw_info,
         root,
     })
 }
@@ -365,6 +377,186 @@ pub(crate) fn inspect_torrent_files(source: &str) -> Result<TorrentFilesPreview,
     })
 }
 
+fn parse_engine_file_listing(bytes: &[u8]) -> ParseResult<Vec<TorrentFileEntry>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FileRow {
+        index: u32,
+        path: String,
+        bytes: u64,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ResultRow {
+        event: String,
+        format: String,
+        files: Vec<FileRow>,
+    }
+    let result: ResultRow = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    if result.event != "metadata"
+        || !matches!(result.format.as_str(), "v1" | "v2" | "hybrid")
+        || result.files.is_empty()
+        || result.files.len() > MAX_FILES
+    {
+        return Err(UNSUPPORTED);
+    }
+    let mut previous = None;
+    let mut paths = BTreeSet::new();
+    let mut files = Vec::with_capacity(result.files.len());
+    for row in result.files {
+        if previous.is_some_and(|prev| prev >= row.index)
+            || row.index >= 20_000
+            || row.bytes > i64::MAX as u64
+            || row.path.len() > 1024
+            || row.path.split('/').count() > 33
+        {
+            return Err(UNSUPPORTED);
+        }
+        for component in row.path.split('/') {
+            safe_component(component.as_bytes())?;
+        }
+        if !paths.insert(row.path.to_uppercase()) {
+            return Err(UNSUPPORTED);
+        }
+        previous = Some(row.index);
+        files.push(TorrentFileEntry {
+            index: row.index + 1,
+            path: row.path,
+            bytes: row.bytes,
+        });
+    }
+    if paths.iter().any(|path| {
+        path.match_indices('/')
+            .any(|(at, _)| paths.contains(&path[..at]))
+    }) {
+        return Err(UNSUPPORTED);
+    }
+    Ok(files)
+}
+
+pub(super) fn inspect_snapshot(
+    engine: &Path,
+    metadata: &[u8],
+) -> Result<Vec<TorrentFileEntry>, String> {
+    let bytes = engine_metadata_request(engine, metadata, None)?;
+    Ok(parse_engine_file_listing(&bytes)?)
+}
+
+pub(super) fn verify_v2_snapshot(
+    engine: &Path,
+    metadata: &[u8],
+    destination: &Path,
+) -> Result<&'static str, String> {
+    let bytes = engine_metadata_request(engine, metadata, Some(destination))?;
+    let result: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    if result["event"] != "verified" {
+        return Err(INVALID.into());
+    }
+    match result["matches"].as_bool() {
+        Some(true) => Ok("verified"),
+        Some(false) => Ok("mismatch"),
+        None => Err(INVALID.into()),
+    }
+}
+
+pub(super) fn is_v2_metadata(metadata: &[u8]) -> bool {
+    decode_metainfo(metadata).is_ok_and(|(root, _)| {
+        root.key(b"info")
+            .and_then(|info| info.key(b"meta version"))
+            .and_then(|v| v.unsigned().ok())
+            == Some(2)
+    })
+}
+
+fn engine_metadata_request(
+    engine: &Path,
+    metadata: &[u8],
+    destination: Option<&Path>,
+) -> Result<Vec<u8>, String> {
+    const MAX_RESULT: usize = 2 * 1024 * 1024;
+    let mut src = tempfile::Builder::new()
+        .prefix("cdm-torrent-inspect-")
+        .suffix(".torrent")
+        .tempfile()
+        .map_err(|_| INVALID)?;
+    src.write_all(metadata).map_err(|_| INVALID)?;
+    src.flush().map_err(|_| INVALID)?;
+    let payload = serde_json::json!({"protocol":1,"source":src.path(),"source_kind":"file","destination":destination});
+    let mut child = crate::background_command(engine)
+        .arg(if destination.is_some() {
+            "verify-v2"
+        } else {
+            "inspect"
+        })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "torrent_engine_required")?;
+    let setup = child
+        .stdin
+        .take()
+        .ok_or(INVALID)
+        .and_then(|mut stdin| writeln!(stdin, "{payload}").map_err(|_| INVALID));
+    if setup.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(INVALID.into());
+    }
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(INVALID.into());
+    };
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout
+            .take((MAX_RESULT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| INVALID)?;
+        if bytes.len() > MAX_RESULT {
+            return Err(UNSUPPORTED);
+        }
+        Ok(bytes)
+    });
+    let deadline =
+        Instant::now() + Duration::from_secs(if destination.is_some() { 1800 } else { 6 });
+    let result = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let bytes = reader.join().map_err(|_| INVALID)??;
+    if !result {
+        return Err(INVALID.into());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn inspect_torrent_files_with_engine(
+    source: &str,
+    engine: Option<&Path>,
+) -> Result<TorrentFilesPreview, String> {
+    let Some(engine) = engine.filter(|path| super::engine::is_libtorrent(path)) else {
+        return inspect_torrent_files(source);
+    };
+    let (normalized, kind, _) = super::normalize_torrent_source(source)?;
+    if kind != "file" {
+        return Err(UNSUPPORTED.into());
+    }
+    let data = read_metadata(normalized)?;
+    Ok(TorrentFilesPreview {
+        fingerprint: fingerprint(&data),
+        files: inspect_snapshot(engine, &data)?,
+    })
+}
+
 struct EngineIndexes {
     indexes: Vec<u32>,
     bytes: u64,
@@ -379,9 +571,10 @@ fn select_indexes(files: &[TorrentFileEntry], mut indexes: Vec<u32>) -> ParseRes
     }
     let mut bytes = 0_u64;
     for &id in &indexes {
-        let file = id
-            .checked_sub(1)
-            .and_then(|index| files.get(index as usize))
+        let file = files
+            .binary_search_by_key(&id, |file| file.index)
+            .ok()
+            .and_then(|index| files.get(index))
             .ok_or("torrent_selection_invalid")?;
         bytes = bytes
             .checked_add(file.bytes)
@@ -414,6 +607,54 @@ impl StoredTorrentSelection {
         let indexes = files.iter().map(|file| file.index).collect();
         let chosen = select_indexes(&files, indexes)?;
         Ok(Self { metadata, chosen })
+    }
+
+    pub(super) fn prepare_libtorrent(
+        source: &str,
+        engine: &Path,
+        request: Option<RequestedTorrentFiles>,
+    ) -> Result<Self, String> {
+        let metadata = read_metadata(source)?;
+        if request
+            .as_ref()
+            .is_some_and(|request| request.fingerprint != fingerprint(&metadata))
+        {
+            return Err(CHANGED.into());
+        }
+        Self::from_engine_snapshot(metadata, engine, request.map(|request| request.indexes))
+    }
+
+    fn from_engine_snapshot(
+        metadata: Vec<u8>,
+        engine: &Path,
+        selected: Option<Vec<u32>>,
+    ) -> Result<Self, String> {
+        let files = inspect_snapshot(engine, &metadata)?;
+        let indexes = selected.unwrap_or_else(|| files.iter().map(|file| file.index).collect());
+        let chosen = select_indexes(&files, indexes)?;
+        if chosen.bytes > i64::MAX as u64 {
+            return Err(UNSUPPORTED.into());
+        }
+        Ok(Self { metadata, chosen })
+    }
+
+    pub(super) fn load_libtorrent(
+        connection: &Connection,
+        id: i64,
+        engine: &Path,
+    ) -> Result<Option<Self>, String> {
+        let row: Option<(Vec<u8>, String, String)> = connection.query_row(
+            "SELECT metadata,fingerprint,selected_indexes FROM torrent_file_selections WHERE job_id=?1",
+            [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))
+            .optional().map_err(|_| INVALID)?;
+        row.map(|(metadata, digest, selected)| {
+            if digest != fingerprint(&metadata) {
+                return Err(CHANGED.into());
+            }
+            let indexes = serde_json::from_str(&selected).map_err(|_| INVALID)?;
+            Self::from_engine_snapshot(metadata, engine, Some(indexes))
+        })
+        .transpose()
     }
 
     pub(super) fn fingerprint(&self) -> String {
@@ -495,10 +736,20 @@ impl StoredTorrentSelection {
 
 // Only change pinned metadata on a stopped job. Resume re-verifies the
 // selected pieces; the counters do not claim the old selection's bytes.
+#[cfg(test)]
 pub(crate) fn change_paused_selection(
     connection: &mut Connection,
     id: i64,
     request: RequestedTorrentFiles,
+) -> Result<(), String> {
+    change_paused_selection_for_engine(connection, id, request, None)
+}
+
+pub(crate) fn change_paused_selection_for_engine(
+    connection: &mut Connection,
+    id: i64,
+    request: RequestedTorrentFiles,
+    engine: Option<&Path>,
 ) -> Result<(), String> {
     let tx = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -514,12 +765,36 @@ pub(crate) fn change_paused_selection(
     if !may_edit {
         return Err("torrent_selection_requires_pause".into());
     }
-    let stored = StoredTorrentSelection::load(&tx, id)?.ok_or(UNSUPPORTED)?;
-    let revised = StoredTorrentSelection::from_snapshot(
-        stored.metadata,
-        &request.fingerprint,
-        request.indexes,
-    )?;
+    let job_engine: String = tx
+        .query_row(
+            "SELECT engine_id FROM torrent_jobs WHERE job_id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|_| INVALID)?;
+    let engine = engine.filter(|path| super::engine::is_libtorrent(path));
+    let stored = if job_engine == "libtorrent" {
+        StoredTorrentSelection::load_libtorrent(&tx, id, engine.ok_or(UNSUPPORTED)?)?
+    } else {
+        StoredTorrentSelection::load(&tx, id)?
+    }
+    .ok_or(UNSUPPORTED)?;
+    if stored.fingerprint() != request.fingerprint {
+        return Err(CHANGED.into());
+    }
+    let revised = if let Some(engine) = engine.filter(|_| job_engine == "libtorrent") {
+        StoredTorrentSelection::from_engine_snapshot(
+            stored.metadata,
+            engine,
+            Some(request.indexes),
+        )?
+    } else {
+        StoredTorrentSelection::from_snapshot(
+            stored.metadata,
+            &request.fingerprint,
+            request.indexes,
+        )?
+    };
     if stored.chosen.indexes == revised.chosen.indexes {
         return Ok(());
     }
@@ -789,5 +1064,30 @@ mod tests {
         assert!(!path.exists());
         db.execute("DELETE FROM jobs WHERE id=1", []).unwrap();
         assert!(StoredTorrentSelection::load(&db, 1).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod engine_index_tests {
+    use super::*;
+
+    #[test]
+    fn engine_indices_survive_hidden_padding() {
+        let data = br#"{"event":"metadata","format":"hybrid","files":[
+            {"index":0,"path":"Album/a.bin","bytes":15},
+            {"index":2,"path":"Album/b.bin","bytes":30}
+        ]}"#;
+        let files = parse_engine_file_listing(data).unwrap();
+        assert_eq!(files.iter().map(|f| f.index).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(select_indexes(&files, vec![3]).unwrap().bytes, 30);
+        assert!(select_indexes(&files, vec![2]).is_err());
+    }
+
+    #[test]
+    fn engine_results_still_pass_windows_payload_path_checks() {
+        for path in ["../a", "C:/a", "Album/CON", "Album/x:y", "/a"] {
+            let value = serde_json::json!({"event":"metadata","format":"v2","files":[{"index":0,"path":path,"bytes":1}]});
+            assert!(parse_engine_file_listing(&serde_json::to_vec(&value).unwrap()).is_err());
+        }
     }
 }

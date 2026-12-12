@@ -103,6 +103,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed.' }
           cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --no-default-features --features microsoft-store
           if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store feature check failed.' }
+      - name: Build and verify optional Test torrent engine
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'cdm-libtorrent'
+          $out = Join-Path $PWD 'output/windows-torrent-engine'
+          ./tools/torrent-engine/build-windows.ps1 -Version 2.1.3 -BuildRoot $root -OutputDir $out
+          $raw = Join-Path $out 'cdm-torrent-engine-2.1.3-win-x64.zip'
+          $binary = Join-Path $root 'x64-release/Release/cdm-torrent-engine.exe'
+          python tools/torrent-engine/tests/smoke.py $binary
+          if ($LASTEXITCODE -ne 0) { throw 'Torrent engine offline smoke failed.' }
+          python tools/torrent-engine/tests/loopback.py $binary
+          if ($LASTEXITCODE -ne 0) { throw 'Torrent engine private loopback transfer or pause failed.' }
+          python tools/torrent-engine/make-test-component.py $raw (Join-Path $out 'torrent-engine-2.1.3.cdmcomponent') --github-env $env:GITHUB_ENV
+          if ($LASTEXITCODE -ne 0) { throw 'Could not pin the exact Windows component.' }
       - name: Build isolated Windows test installer
         shell: pwsh
         run: ./scripts/build-windows-beta.ps1 -Bundle nsis -TestInstaller -SkipTests -SkipRustGate -SkipMediaRuntime
@@ -115,5 +130,9 @@ jobs:
             output/windows-beta/Clear_Download_Manager_*_x64-setup.exe.sha256
             output/windows-beta/build-report.json
             output/windows-beta/INSTALL_THIS_BUILD.txt
+            output/windows-torrent-engine/*.cdmcomponent
+            output/windows-torrent-engine/*.size.json
+            output/windows-torrent-engine/cdm-torrent-engine-2.1.3-win-x64.zip
+            output/windows-torrent-engine/cdm-torrent-engine-2.1.3-win-x64.json
           if-no-files-found: error
           retention-days: 14

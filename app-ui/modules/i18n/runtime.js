@@ -53,7 +53,7 @@ const ES_TO_EN = Object.freeze({
 // same runtime authority so settings, preparation dialogs, details, player,
 // and updater text are localized without changing their functional logic.
 const EXTRA_ES_TO_EN = Object.freeze({
-  'COMPLEMENTO NECESARIO': 'REQUIRED COMPONENT', 'Descargar e instalar': 'Download and install',
+  'COMPLEMENTO NECESARIO': 'REQUIRED COMPONENT', 'Descargar e instalar': 'Download and install', 'Instalar paquete Test': 'Install test package', 'Paquete Test': 'Test package',
   'Descarga y procesamiento de medios': 'Media download and processing', 'Descargas BitTorrent': 'BitTorrent downloads',
   'Descarga aproximada:': 'Approximate download:', 'Solicitud aceptada. Esperando el estado del componente.': 'Request accepted. Waiting for component status.',
   'Preparando descarga': 'Preparing download', 'Verificando integridad': 'Verifying integrity', 'Preparando instalación': 'Preparing installation',

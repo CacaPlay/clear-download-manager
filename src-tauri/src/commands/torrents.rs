@@ -23,10 +23,16 @@ pub(crate) fn queue_torrent_download(
 }
 
 #[tauri::command]
-pub(crate) async fn preview_torrent_files(source: String) -> Result<TorrentFilesPreview, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::torrents::inspect_torrent_files(&source))
-        .await
-        .map_err(|_| "torrent_preview_unavailable".to_string())?
+pub(crate) async fn preview_torrent_files(
+    source: String,
+    state: State<'_, LocalState>,
+) -> Result<TorrentFilesPreview, String> {
+    let engine = state.aria2_path();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::torrents::inspect_torrent_files_with_engine(&source, engine.as_deref())
+    })
+    .await
+    .map_err(|_| "torrent_preview_unavailable".to_string())?
 }
 
 #[tauri::command]
@@ -60,11 +66,12 @@ pub(crate) async fn torrent_manifest_details(
     state: State<'_, LocalState>,
 ) -> Result<TorrentManifestDetails, String> {
     let db_path = state.db_path.clone();
+    let engine = state.aria2_path();
     tauri::async_runtime::spawn_blocking(move || {
         let connection =
             Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(|_| "torrent_storage_unavailable")?;
-        let input = crate::torrents::manifest_input(&connection, id)?;
+        let input = crate::torrents::manifest_input_for_engine(&connection, id, engine)?;
         Ok(input.details())
     })
     .await
@@ -90,7 +97,13 @@ pub(crate) fn set_torrent_file_selection(
         .connection
         .lock()
         .map_err(|_| "torrent_storage_unavailable")?;
-    crate::torrents::change_paused_selection(&mut connection, id, selection)
+    let engine = state.aria2_path();
+    crate::torrents::change_paused_selection_for_engine(
+        &mut connection,
+        id,
+        selection,
+        engine.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -100,6 +113,7 @@ pub(crate) async fn verify_torrent_payload(
 ) -> Result<&'static str, String> {
     static VERIFYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let db_path = state.db_path.clone();
+    let engine = state.aria2_path();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = VERIFYING
             .try_lock()
@@ -107,7 +121,7 @@ pub(crate) async fn verify_torrent_payload(
         let connection =
             Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(|_| "torrent_storage_unavailable")?;
-        let input = crate::torrents::manifest_input(&connection, id)?;
+        let input = crate::torrents::manifest_input_for_engine(&connection, id, engine)?;
         drop(connection);
         input.verify_payload()
     })

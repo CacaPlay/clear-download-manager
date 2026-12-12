@@ -1737,3 +1737,21 @@ fn staging_entries(root: &Path) -> usize {
         .map(|entries| entries.count())
         .unwrap_or(0)
 }
+
+#[test]
+fn optional_test_engine_replaces_aria_pin_and_rejects_old_package() {
+    let legacy = fixture_pins();
+    let old = package_manifest(ComponentId::TorrentEngine, "1.0.0", &legacy);
+    let mut next = legacy;
+    let digest = format!("{:x}", Sha256::digest(b"fixture"));
+    next.set_test_torrent_pin(&digest, "7")
+        .expect("compile-time pin");
+    let expected = next.files_for(ComponentId::TorrentEngine);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].artifact, RuntimeArtifact::Libtorrent);
+    assert_eq!(expected[0].name, "cdm-torrent-engine.exe");
+    assert_eq!(expected[0].size, 7);
+    assert!(validate_manifest(&old, &next).is_err());
+    assert!(next.set_test_torrent_pin("bad", "7").is_err());
+    assert!(next.set_test_torrent_pin(&digest, "0").is_err());
+}
