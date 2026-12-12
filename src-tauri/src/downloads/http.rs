@@ -345,19 +345,37 @@ fn remote_download_probe_from_response(
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let content_length = response
-        .headers()
-        .get(CONTENT_RANGE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit('/').next())
-        .and_then(|value| value.parse::<u64>().ok())
-        .or_else(|| response.content_length());
+    let content_length = remote_probe_content_length(
+        response.status() == StatusCode::PARTIAL_CONTENT,
+        response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok()),
+        response
+            .headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()),
+    );
     Ok(RemoteDownloadProbe {
         final_url,
         content_disposition,
         content_type,
         content_length,
     })
+}
+
+fn remote_probe_content_length(
+    partial: bool,
+    content_range: Option<&str>,
+    content_length: Option<&str>,
+) -> Option<u64> {
+    if partial {
+        // A range request's Content-Length describes only the returned slice.
+        content_range.and_then(parse_content_range)?.total
+    } else {
+        // The header also works for HEAD, where there is no response body.
+        content_length?.parse().ok()
+    }
 }
 
 fn sanitize_http_diagnostic(message: &str) -> String {
@@ -910,6 +928,30 @@ mod tests {
     use rusqlite::{params, Connection};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn remote_probe_never_uses_partial_body_as_full_size() {
+        use super::remote_probe_content_length;
+
+        assert_eq!(
+            remote_probe_content_length(true, Some("bytes 0-0/12345"), Some("1")),
+            Some(12345)
+        );
+        assert_eq!(
+            remote_probe_content_length(true, Some("bytes 0-0/*"), Some("1")),
+            None
+        );
+        assert_eq!(
+            remote_probe_content_length(true, Some("malformed/12345"), Some("1")),
+            None
+        );
+        assert_eq!(remote_probe_content_length(true, None, Some("1")), None);
+        assert_eq!(
+            remote_probe_content_length(false, None, Some("128")),
+            Some(128)
+        );
+        assert_eq!(remote_probe_content_length(false, None, None), None);
+    }
 
     #[test]
     fn sanitized_http_diagnostic_redacts_query_strings() {

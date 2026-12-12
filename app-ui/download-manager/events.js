@@ -272,6 +272,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     event.stopImmediatePropagation();
     openRowContextMenu(row, { x: Number(event.clientX || 0), y: Number(event.clientY || 0) });
   });
+  const resolvePlayerJob = (id) => (runtimeState.liveJobs || jobs).find((entry) => Number(entry.id) === id);
   root.addEventListener('dblclick', async (event) => {
     const row = event.target.closest?.('[data-dm-select-job]');
     if (!row || event.target.closest('button,input,select,a,.dm-row-select')) return;
@@ -285,7 +286,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
       if (job.kind === 'playlist' && job.playlistBatchId) {
         await context.onOpenPlaylistPlayer?.(Number(job.playlistBatchId));
       } else if (job.status === 'completed' && job.destination) {
-        if (isPlayableJob(job)) await context.onOpenPlayer?.(id);
+        if (isPlayableJob(job)) await context.onOpenPlayer?.(id, job);
         else await context.invoke?.('open_local_file', { path: job.destination });
       } else {
         context.onToast?.('El archivo todavía no está disponible para abrirlo.', 'info');
@@ -578,7 +579,9 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     const playerButton = target.closest('[data-dm-open-player]');
     if (playerButton) {
       event.stopPropagation();
-      await context.onOpenPlayer?.(Number(playerButton.dataset.dmOpenPlayer || 0));
+      const id = Number(playerButton.dataset.dmOpenPlayer || 0);
+      try { await context.onOpenPlayer?.(id, resolvePlayerJob(id)); }
+      catch (error) { context.onToast?.(String(error), 'error'); }
       return;
     }
     const row = target.closest('[data-dm-select-job]');
@@ -767,7 +770,8 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   root.querySelectorAll('[data-dm-open-player]').forEach((button) => button.addEventListener('click', async (event) => {
     if (button.closest('.dm-download-scroll[data-dm-virtual-list="1"]')) return;
     event.stopPropagation();
-    try { await context.onOpenPlayer?.(Number(button.dataset.dmOpenPlayer || 0)); }
+    const id = Number(button.dataset.dmOpenPlayer || 0);
+    try { await context.onOpenPlayer?.(id, resolvePlayerJob(id)); }
     catch (error) { context.onToast?.(String(error), 'error'); }
   }));
   root.querySelectorAll('[data-dm-selection-toggle]').forEach((button) => button.addEventListener('click', (event) => {

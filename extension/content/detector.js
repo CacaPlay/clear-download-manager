@@ -4,6 +4,9 @@
 
   const MAX_DETECTIONS = 20;
   const MIN_CONFIDENCE = 60;
+  const MAX_JSON_LD_NODES = 200;
+  const MAX_JSON_LD_SCRIPTS = 24;
+  const MAX_JSON_LD_LENGTH = 256_000;
   const MEDIA_EXTENSIONS = /\.(?:mp3|m4a|aac|wav|flac|ogg|opus|mp4|webm|mkv|mov|avi|m3u8)(?:$|[?#])/i;
   const DIRECT_FILE_EXTENSIONS = /\.(?:zip|7z|rar|tar|gz|bz2|xz|zst|cab|jar|exe|msi|msix|appx|apk|deb|rpm|dmg|iso|img|vhd|vhdx|pdf|csv|json|xml)(?:$|[?#])/i;
   const BLOB_SCHEME = 'blob:';
@@ -17,14 +20,24 @@
   const cleanText = (value, limit = 300) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, limit);
   const safeUrl = (value) => {
     try {
-      const url = new URL(String(value || '').trim(), location.href);
-      return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
+      const source = String(value || '').trim();
+      if (!source) return '';
+      const url = new URL(source, location.href);
+      return ['http:', 'https:'].includes(url.protocol) && url.href.startsWith(url.origin + '/') ? url.href : '';
     } catch { return ''; }
   };
   const meta = (...selectors) => {
     for (const selector of selectors) {
       const value = cleanText(document.querySelector(selector)?.getAttribute('content'));
       if (value) return value;
+    }
+    return '';
+  };
+  const metaUrl = (...selectors) => {
+    for (const selector of selectors) {
+      const raw = document.querySelector(selector)?.getAttribute('content');
+      const url = raw && raw.length <= 8192 ? safeUrl(raw) : '';
+      if (url) return url;
     }
     return '';
   };
@@ -114,7 +127,7 @@
     let id = canonical;
     try {
       const parsed = new URL(canonical);
-      id = `${parsed.hostname}${parsed.pathname}${parsed.search}`.toLowerCase();
+      id = `${parsed.host}${parsed.pathname}${parsed.search}`;
     } catch { /* URL already normalized above. */ }
     return `${hostName()}|${type}|${id}`;
   }
@@ -169,15 +182,37 @@
     return list;
   }
 
-  function parseJsonLd() {
-    const values = [];
-    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
-      try {
-        const parsed = JSON.parse(script.textContent || '');
-        values.push(...(Array.isArray(parsed) ? parsed : [parsed]));
-      } catch { /* JSON-LD incompleto durante la carga: se ignora y continúa el fallback. */ }
+  function* mediaJsonLd() {
+    const pending = [];
+    function enqueue(items) {
+      const entries = Array.isArray(items) ? items : [items];
+      for (const entry of entries) {
+        if (pending.length >= MAX_JSON_LD_NODES) break;
+        if (entry && typeof entry === 'object' && !Array.isArray(entry)) pending.push(entry);
+      }
     }
-    return values;
+    for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, MAX_JSON_LD_SCRIPTS)) {
+      const raw = script.textContent || '';
+      if (!raw || raw.length > MAX_JSON_LD_LENGTH) continue;
+      try { enqueue(JSON.parse(raw)); }
+      catch { /* Dynamic pages can briefly expose incomplete metadata. */ }
+    }
+    for (let index = 0; index < pending.length; index += 1) {
+      const entry = pending[index];
+      const types = (Array.isArray(entry['@type']) ? entry['@type'] : [entry['@type']])
+        .map((type) => String(type || '').split(/[\/#:]/).pop().toLowerCase());
+      if (types.includes('videoobject')) yield [entry, 'video'];
+      else if (types.includes('audioobject')) yield [entry, 'audio'];
+      for (const key of ['@graph', 'mainEntity', 'subjectOf', 'video', 'audio', 'hasPart']) enqueue(entry[key]);
+    }
+  }
+
+  function structuredUrl(value) {
+    for (const candidate of (Array.isArray(value) ? value : [value]).slice(0, 8)) {
+      const url = safeUrl(typeof candidate === 'string' ? candidate : candidate?.url || candidate?.['@id']);
+      if (url) return url;
+    }
+    return '';
   }
 
   function genericAdapter() {
@@ -185,17 +220,14 @@
     const title = pageTitle();
     const author = pageAuthor();
     const thumbnail = pageImage();
-    const structured = parseJsonLd();
-    for (const entry of structured) {
-      const type = String(entry?.['@type'] || '').toLowerCase();
-      if (['videoobject', 'audioobject'].includes(type)) {
-        const mediaUrl = entry.contentUrl || entry.embedUrl || entry.url;
-        if (!mediaUrl) continue;
-        add(list, { type: type === 'audioobject' ? 'audio' : 'video', mediaUrl, sourceKind: entry.contentUrl ? 'structured_media' : 'structured_page', canonicalUrl: entry.url || mediaUrl, title: entry.name || title, author: entry.author?.name || entry.author || author, thumbnail: entry.thumbnailUrl || entry.image || thumbnail, duration: entry.duration, confidence: 90 });
-      }
+    for (const [entry, type] of mediaJsonLd()) {
+      const contentUrl = structuredUrl(entry.contentUrl);
+      const mediaUrl = contentUrl || structuredUrl(entry.embedUrl) || structuredUrl(entry.url);
+      if (!mediaUrl) continue;
+      add(list, { type, mediaUrl, sourceKind: contentUrl ? 'structured_media' : 'structured_page', title: entry.name || title, author: entry.author?.name || (typeof entry.author === 'string' && entry.author) || author, thumbnail: structuredUrl(entry.thumbnailUrl) || structuredUrl(entry.image) || thumbnail, duration: entry.duration, confidence: 90 });
     }
-    const ogVideo = meta('meta[property="og:video:url"]', 'meta[property="og:video"]', 'meta[property="twitter:player:stream"]');
-    const ogAudio = meta('meta[property="og:audio:url"]', 'meta[property="og:audio"]');
+    const ogVideo = metaUrl('meta[property="og:video:secure_url"]', 'meta[property="og:video:url"]', 'meta[property="og:video"]', 'meta[name="twitter:player:stream"]', 'meta[property="twitter:player:stream"]');
+    const ogAudio = metaUrl('meta[property="og:audio:secure_url"]', 'meta[property="og:audio:url"]', 'meta[property="og:audio"]');
     if (ogVideo) add(list, { type: 'video', mediaUrl: ogVideo, title, author, thumbnail, confidence: 92 });
     if (ogAudio) add(list, { type: 'audio', mediaUrl: ogAudio, title, author, thumbnail, confidence: 92 });
     for (const element of document.querySelectorAll('video, audio')) {
@@ -207,12 +239,16 @@
     for (const source of document.querySelectorAll('video source, audio source')) {
       const url = safeUrl(source.src || source.getAttribute?.('src'));
       if (!url) continue;
-       add(list, { type: /audio/i.test(source.type || '') ? 'audio' : 'video', mediaUrl: url, sourceKind: 'dom_source', title, author, thumbnail, confidence: 94 });
+       const type = /^audio\//i.test(source.type || '') || source.parentElement?.tagName.toLowerCase() === 'audio' ? 'audio' : 'video';
+      add(list, { type, mediaUrl: url, sourceKind: 'dom_source', title, author, thumbnail, confidence: 94 });
     }
     for (const element of document.querySelectorAll('[data-video],[data-video-url],[data-media-url],[data-audio-url],[data-src]')) {
-      const url = safeUrl(element.getAttribute('data-video') || element.getAttribute('data-video-url') || element.getAttribute('data-media-url') || element.getAttribute('data-audio-url') || element.getAttribute('data-src'));
-      if (!url) continue;
-      const audio = /audio|\.mp3(?:$|[?#])|\.m4a(?:$|[?#])/i.test(`${element.tagName} ${element.getAttribute('data-audio-url') || ''} ${url}`);
+      const tag = element.tagName.toLowerCase();
+      const audioUrl = element.getAttribute('data-audio-url');
+      const videoUrl = element.getAttribute('data-video-url') || element.getAttribute('data-video');
+      const url = safeUrl(audioUrl || videoUrl || element.getAttribute('data-media-url') || element.getAttribute('data-src'));
+      if (!url || (!audioUrl && !videoUrl && !['audio', 'video'].includes(tag) && !MEDIA_EXTENSIONS.test(url))) continue;
+      const audio = Boolean(audioUrl) || tag === 'audio' || AUDIO_EXTENSIONS.test(url);
       add(list, { type: audio ? 'audio' : 'video', mediaUrl: url, sourceKind: 'data_media', title: cleanText(element.getAttribute('aria-label') || element.textContent) || title, author, thumbnail, confidence: 88 });
     }
     for (const link of document.querySelectorAll('link[rel="video_src"], link[rel="alternate"][type^="video/"]')) {

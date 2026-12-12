@@ -1,3 +1,4 @@
+import { LOCAL_VIDEO_PLAYER_KEY, loadLocalVideoPlayerPreference, openDownloadedMedia, saveLocalVideoPlayerPreference } from './modules/media/local-video-player.js';
 import { bandwidthProfileTarget, bandwidthStorage, isValidBandwidthLimit, rememberBandwidthLimit } from './modules/settings/bandwidth-profile.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
 import { renderDownloadManager, bindDownloadManager, patchDownloadManagerAppearance, patchDownloadManagerLive, forceDownloadManagerAllView, clearDownloadManagerSearchState, setOptimisticJobStatus, isTransientUiOpen } from './download-manager/index.js?v=0.95.5-ui-redesign-20260930-r2';
@@ -351,6 +352,7 @@ const LOCAL_APPLICATION_PREFERENCE_KEYS = [
   'cdm.download-manager.v2',
   'cdm.download-manager.v1',
   MEDIA_DOWNLOAD_PREFERENCES_KEY,
+  LOCAL_VIDEO_PLAYER_KEY,
   'clear-download-manager/locale-v1',
   AUTO_UPDATE_STORAGE_KEY,
   LAST_UPDATE_CHECK_KEY
@@ -1347,6 +1349,9 @@ function localModuleMarkup(section) {
 function libraryPageMarkup() {
   return localModuleMarkup('library');
 }
+function openVideoFromDownloads(jobId, job) {
+  if (!previewMode) return openDownloadedMedia(jobId, job, { invoke, translate: t });
+}
 function downloadsPageMarkup() {
   const openDownloadDialog = (prefillUrl = '') => { void openInternalDownloadWorkspace(prefillUrl); };
   return renderDownloadManager({
@@ -1437,7 +1442,7 @@ function downloadsPageMarkup() {
         await invoke('open_external_url', { url: parsed.toString() });
       } catch (error) { showToast(friendlyError(error), 'error'); }
     },
-    onOpenPlayer: async (jobId) => { if (!previewMode) await invoke('open_media_player', { jobId: Number(jobId) }); },
+    onOpenPlayer: openVideoFromDownloads,
     onOpenPlaylistPlayer: async (batchId) => { if (!previewMode) await invoke('open_playlist_media_player', { batchId: Number(batchId) }); },
     onSection: (section) => {
       if (section !== 'settings') return false;
@@ -1491,6 +1496,14 @@ function bindEvents() {
     appState.settingsCategory = button.dataset.settingsCategory || 'general';
     render();
   }));
+  document.querySelector('#local-video-player-select')?.addEventListener('change', (event) => {
+    const select = event.currentTarget;
+    try { saveLocalVideoPlayerPreference(select.value); }
+    catch (error) {
+      select.value = loadLocalVideoPlayerPreference();
+      showToast(String(error), 'error');
+    }
+  });
   document.querySelector('[data-bandwidth-profile-toggle]')?.addEventListener('click', async (event) => {
     if (bandwidthSavePending) return;
     const button = event.currentTarget;
@@ -2054,10 +2067,7 @@ function bindEvents() {
       setOptimisticJobStatus(id, status, options);
       patchCurrentDownloadManagerLive(new Set([String(id)]));
     },
-    onOpenPlayer: async (jobId) => {
-      if (previewMode) return;
-      await invoke('open_media_player', { jobId: Number(jobId) });
-    },
+    onOpenPlayer: openVideoFromDownloads,
     onOpenPlaylistPlayer: async (batchId) => {
       if (previewMode) return;
       await invoke('open_playlist_media_player', { batchId: Number(batchId) });

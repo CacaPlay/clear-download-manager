@@ -257,6 +257,14 @@ export function effectiveJobKind(job = {}) {
   return kindFromExtension(jobFileExtension(job)) || String(job.kind || 'file').toLowerCase();
 }
 
+export function isCompletedLocalVideo(job = {}) {
+  if (job?.status !== 'completed' || ['playlist', 'torrent'].includes(job.kind)) return false;
+  const path = String(job.destination || '');
+  // Classify the actual absolute file path, not untrusted source metadata or an online URL.
+  const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase();
+  return /^(?:[a-z]:[\\/]|\\\\|\/(?!\/))/i.test(path) && videoExtensions.has(extension);
+}
+
 export function isPlayableJob(job = {}) {
   return ['video', 'audio', 'media'].includes(effectiveJobKind(job));
 }

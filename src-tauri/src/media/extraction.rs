@@ -7,9 +7,7 @@ pub(super) fn run_analysis_attempt<F>(
     extractor_args: &str,
     session: &MediaSessionOptions,
     likely_playlist: bool,
-    is_tiktok: bool,
-    analysis_retries: &str,
-    extractor_retries: &str,
+    socket_timeout: &str,
     analysis_timeout: Duration,
     should_cancel: F,
 ) -> Result<Output, String>
@@ -26,11 +24,11 @@ where
         .arg("--skip-download")
         .arg("--no-warnings")
         .arg("--socket-timeout")
-        .arg(if is_tiktok { "15" } else { "10" })
+        .arg(socket_timeout)
         .arg("--retries")
-        .arg(analysis_retries)
+        .arg("1")
         .arg("--extractor-retries")
-        .arg(extractor_retries);
+        .arg("1");
     if likely_playlist {
         command
             .arg("--flat-playlist")
@@ -53,6 +51,9 @@ pub(super) fn run_tiktok_embed_attempt<F>(
     binary: &std::path::Path,
     embed_source: &str,
     session: &MediaSessionOptions,
+    timeout: Duration,
+    socket_timeout: &str,
+    retries: &str,
     should_cancel: F,
 ) -> Result<Output, String>
 where
@@ -70,15 +71,15 @@ where
         .arg("--no-playlist")
         .arg("--no-warnings")
         .arg("--socket-timeout")
-        .arg("15")
+        .arg(socket_timeout)
         .arg("--retries")
-        .arg("3")
+        .arg(retries)
         .arg("--extractor-retries")
-        .arg("3")
+        .arg(retries)
         .arg(embed_source);
     command_output_with_timeout_cancelable_owned(
         &mut command,
-        Duration::from_secs(45),
+        timeout,
         "el análisis multimedia alternativo",
         should_cancel,
         None,

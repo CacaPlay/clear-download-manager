@@ -439,14 +439,20 @@ function selectedItems() { return state.items.filter((item) => item.selected); }
 
 function playlistSummary() {
   const selected = selectedItems();
-  const known = selected.filter((item) => Number(item.filesize) > 0);
+  const valid = selected.filter((item) => Number.isSafeInteger(item.filesize) && item.filesize > 0);
+  const output = valid.some((item) => item.sizeBasis === 'output');
+  const known = valid.filter((item) => item.sizeBasis === (output ? 'output' : 'source'));
   if (!known.length) return '';
   const total = known.reduce((sum, item) => sum + item.filesize, 0);
-  const label = known.every((item) => item.sizeBasis === 'output')
+  if (!Number.isSafeInteger(total)) return '';
+  const estimated = output || known.some((item) => item.sizeEstimated !== false);
+  const label = output
     ? tr('Tamaño estimado de salida', 'Estimated output size')
-    : tr('Tamaño aprox. del origen', 'Approx. source size');
-  const coverage = known.length !== selected.length ? ' · ' + known.length + '/' + selected.length : '';
-  return label + ': ' + formatBytes(total, true) + coverage;
+    : estimated ? tr('Tamaño aprox. del origen', 'Approx. source size') : tr('Tamaño del origen', 'Source size');
+  const coverage = known.length !== selected.length
+    ? ' · ' + tr(`${known.length} de ${selected.length} elementos`, `${known.length} of ${selected.length} items`)
+    : '';
+  return label + ': ' + formatBytes(total, estimated) + coverage;
 }
 
 function primePlaylistSize(item, analysis = item) {
@@ -454,6 +460,7 @@ function primePlaylistSize(item, analysis = item) {
   const known = state.playlistFormat === 'MP3 320 kbps' && Number.isSafeInteger(bytes) && bytes > 0;
   item.filesize = known ? bytes : null;
   item.sizeBasis = known ? 'output' : '';
+  item.sizeEstimated = true;
   item.sizeStatus = known ? 'known' : item.sourceUrl ? 'pending' : 'unknown';
   return known;
 }
@@ -559,21 +566,30 @@ function normalizeMediaAvailability() {
 function estimateMediaDownload() {
   if (!state.analysis || state.kind === 'playlist' || state.direct) return '';
   let source;
-  if (state.outputMode === 'audio_mp3') {
-    const output = formatBytes(state.analysis.mp3_320_estimated_output_bytes, true);
-    if (output) return tr('Tamaño estimado de salida', 'Estimated output size') + ': ' + output;
-  }
-  if (outputModeIsAudio()) source = state.analysis.source_audio;
-  else {
+  if (outputModeIsAudio()) {
+    // Audio queues can pin a specific source format ID. Prefer that exact
+    // candidate over the generic bitrate-based source description.
+    source = state.analysis.formats?.find((format) => format.audio_only && format.id === state.selectedFormat)
+      || state.analysis.source_audio;
+    // yt-dlp may pass through existing MP3 instead of re-encoding it to 320 kb/s.
+    if (state.outputMode === 'audio_mp3' && String(source?.audio_codec || '').toLowerCase() !== 'mp3') {
+      const output = formatBytes(state.analysis.mp3_320_estimated_output_bytes, true);
+      if (output) return tr('Tamaño estimado de salida', 'Estimated output size') + ': ' + output;
+    }
+  } else {
     const height = Number(state.videoQuality);
-    if (!height) return '';
-    const matching = currentVideoChoices().filter((row) => row.height === height
-      && (state.videoFrameRate === 'auto' || row.frame_rate === Number(state.videoFrameRate)));
-    // Auto may pick either stream, so do not show one arbitrary size.
-    if (matching.length === 1) source = matching[0];
+    const rate = Number(state.videoFrameRate);
+    // Auto MP4/MKV may be rewritten or use a provider-specific selector.
+    if (!height && !rate && state.outputMode !== 'video_webm') return '';
+    const candidates = currentVideoChoices().filter((row) => !rate || row.frame_rate === rate);
+    const matching = candidates.filter((row) => row.height === (height || candidates[0]?.height));
+    // Do not infer one arbitrary track size when multiple FPS groups match.
+    if (matching.length === 1) source = height ? matching[0] : { ...matching[0], filesize_estimated: true };
   }
-  const bytes = formatBytes(source?.filesize, true);
-  return bytes ? tr('Tamaño aprox. del origen', 'Approx. source size') + ': ' + bytes : '';
+  const estimated = source?.filesize_estimated !== false;
+  const bytes = formatBytes(source?.filesize, estimated);
+  const label = estimated ? tr('Tamaño aprox. del origen', 'Approx. source size') : tr('Tamaño del origen', 'Source size');
+  return bytes ? label + ': ' + bytes : '';
 }
 
 function audioSourceDescription() {
@@ -706,8 +722,7 @@ function httpCompactStateMarkup() {
   }
   const direct = state.direct;
   const descriptor = direct.descriptor || directFileDescriptor(direct.filename, direct.contentType);
-  const contentLength = Number(direct.contentLength || 0);
-  const knownSize = contentLength > 0 ? formatBytes(contentLength) : '';
+  const knownSize = formatBytes(direct.contentLength);
   const sizeMarkup = knownSize ? `<span class="http-file-size">${escapeHtml(knownSize)}</span>` : '';
   const destinationLabel = displayWindowsPath(state.destination);
   const destination = `<div class="http-compact-control"><span class="http-field-label">Guardar en</span><div class="control split"><span data-role="destination-path" title="${escapeHtml(destinationLabel)}">${escapeHtml(destinationLabel)}</span><button type="button" class="btn" data-action="change-folder">Cambiar</button></div></div>`;
@@ -723,11 +738,13 @@ function directMarkup() {
   const destination = `<div class="control split"><span data-role="destination-path" title="${escapeHtml(destinationLabel)}">${escapeHtml(destinationLabel)}</span><button type="button" class="btn" data-action="change-folder">Cambiar</button></div>`;
   const filename = state.direct?.filename || 'Descarga';
   const extension = (filename.match(/\.([a-z0-9]{1,10})$/i)?.[1] || 'FILE').toUpperCase();
+  const knownSize = formatBytes(state.direct?.contentLength);
+  const sizeFact = knownSize ? `<div class="fact"><span>${tr('Tamaño', 'Size')}</span><strong data-role="file-size">${escapeHtml(knownSize)}</strong></div>` : '';
   let domain = platformInfo(state.source)[1];
   try { domain = new URL(state.direct?.url || state.source).hostname; } catch {}
   return `<div class="http-layout">
     <article class="panel accent-rail http-info"><div class="file-hero"><div class="file-poster"><div class="file-sheet" data-role="file-ext">.${escapeHtml(extension)}</div></div><div><div class="eyebrow">ARCHIVO DISPONIBLE</div><h2 class="file-title" data-role="file-name">${escapeHtml(filename)}</h2><div class="file-domain">${escapeHtml(domain)}</div></div></div>
-      <div class="file-facts"><div class="fact"><span>Tipo de archivo</span><strong data-role="file-type">${escapeHtml(state.direct?.contentType || 'Archivo directo')}</strong></div><div class="fact"><span>Protocolo</span><strong>HTTPS/HTTP</strong></div><div class="fact"><span>Estado</span><strong>Listo para descargar</strong></div></div><div class="http-note">Se descargará como archivo original.</div></article>
+      <div class="file-facts"><div class="fact"><span>Tipo de archivo</span><strong data-role="file-type">${escapeHtml(state.direct?.contentType || 'Archivo directo')}</strong></div><div class="fact"><span>Protocolo</span><strong>HTTPS/HTTP</strong></div>${sizeFact}<div class="fact"><span>Estado</span><strong>Listo para descargar</strong></div></div><div class="http-note">Se descargará como archivo original.</div></article>
     <article class="panel http-destination"><div class="panel-head"><div class="icon-box" data-role="destination-icon">${icon('folder')}</div><div><div class="panel-kicker">DESTINO</div><h3>Destino y opciones</h3></div></div><label class="field-group"><span class="field-label">Guardar en</span>${destination}</label><label class="field-group"><span class="field-label">Nombre del archivo</span><div class="control"><input data-role="filename" aria-label="Nombre del archivo" value="${escapeHtml(state.filenameTouched ? state.filename : '')}" placeholder="${state.useOriginalFileNames ? 'Automático (nombre original)' : 'Nombre asignado por Clear'}" maxlength="180" autocomplete="off"></div></label></article>
   </div>`;
 }
@@ -1135,8 +1152,11 @@ function pumpSizeAnalysis(generation) {
       if (generation !== state.sizeGeneration) return;
       if (primePlaylistSize(item, result)) return;
       const format = state.playlistFormat === 'MP3 320 kbps' ? null : selectedFormatForItem(result);
-      item.filesize = Number(format?.filesize || 0) || null;
+      const bytes = Number(format?.filesize);
+      item.filesize = Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
       item.sizeBasis = item.filesize ? 'source' : '';
+      // Playlist jobs select tracks by generic rules, not exact format IDs.
+      item.sizeEstimated = true;
       item.sizeStatus = item.filesize ? 'known' : 'unknown';
     }).catch(() => { if (generation === state.sizeGeneration) item.sizeStatus = 'unknown'; }).finally(() => {
       state.sizeWorkers = Math.max(0, state.sizeWorkers - 1);

@@ -1,3 +1,4 @@
+import { LOCAL_VIDEO_PLAYERS, loadLocalVideoPlayerPreference } from '../media/local-video-player.js';
 import { bandwidthProfileTarget, bandwidthStorage } from './bandwidth-profile.js';
 import { DEFAULT_ICON_COLOR, DEFAULT_ICON_COLOR_MODE } from '../appearance/tokens.js';
 import { iconVariantForColor } from '../appearance/index.js';
@@ -140,7 +141,7 @@ function range(id, label, value, min, max) {
 }
 
 function selectControl(id, field, label, value, options) {
-  return `<label class="settings-control"><span><b>${label}</b></span><select id="${id}" data-appearance-field="${field}">${options.map(([option, text]) => `<option value="${option}" ${selected(value, option)}>${text}</option>`).join('')}</select></label>`;
+  return `<label class="settings-control"><span><b>${label}</b></span><select id="${id}"${field ? ` data-appearance-field="${field}"` : ''}>${options.map(([option, text]) => `<option value="${option}" ${selected(value, option)}>${text}</option>`).join('')}</select></label>`;
 }
 
 function numericStepper(id, label, value, min, max) {
@@ -225,7 +226,7 @@ function multimediaPage() {
   const preference = appState.selectedVideoQuality;
   const height = String(preference || '').match(/^(\d+)p?$/)?.[1];
   const visibleQuality = height ? `${height}p` : 'Mejor disponible';
-  return `<div class="settings-page settings-page-multimedia">${pageIntro('Multimedia', 'Motores y preferencias')}<section class="settings-section">${sectionHeading('Disponibilidad')}${statusRow('Sesión', session)} ${statusRow('yt-dlp', ytdlp ? 'Disponible' : 'No detectado', ytdlp ? 'ok' : 'warn')} ${statusRow('FFmpeg', ffmpeg ? 'Disponible' : 'No detectado', ffmpeg ? 'ok' : 'warn')} ${statusRow('Calidad preferida', escapeHtml(visibleQuality))}</section><section class="settings-section settings-section-compact">${sectionHeading('Compatibilidad')}<div class="settings-callout">Las políticas multimedia y el reproductor se conservan sin cambios.</div></section></div>`;
+  return `<div class="settings-page settings-page-multimedia">${pageIntro('Multimedia', 'Motores y preferencias')}<section class="settings-section">${sectionHeading('Disponibilidad')}${statusRow('Sesión', session)} ${statusRow('yt-dlp', ytdlp ? 'Disponible' : 'No detectado', ytdlp ? 'ok' : 'warn')} ${statusRow('FFmpeg', ffmpeg ? 'Disponible' : 'No detectado', ffmpeg ? 'ok' : 'warn')} ${statusRow('Calidad preferida', escapeHtml(visibleQuality))}</section><section class="settings-section settings-section-compact">${sectionHeading(tr('localVideoPlayback'))}${selectControl('local-video-player-select', '', tr('localVideoPlayerLabel'), loadLocalVideoPlayerPreference(), LOCAL_VIDEO_PLAYERS.map(([value, key]) => [value, tr(key)]))}</section></div>`;
 }
 
 function progressColorRow(id, label, value) {

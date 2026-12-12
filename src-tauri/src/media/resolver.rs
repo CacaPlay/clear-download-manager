@@ -20,6 +20,9 @@ use crate::{
     window_operation_is_cancelled, WindowOperation,
 };
 
+mod analysis_policy;
+use analysis_policy::{AnalysisPolicy, AnalysisProvider};
+
 const ANALYSIS_CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 const ANALYSIS_CACHE_LIMIT: usize = 32;
 const ANALYSIS_URL_SAFETY_MARGIN: Duration = Duration::from_secs(30);
@@ -212,28 +215,6 @@ fn resolve_uncached(
     }
 }
 
-/// Once results are usable, discovering optional provider formats is bounded
-/// independently of the longer budget for recovering from primary failures.
-struct AnalysisTiming {
-    started: Instant,
-    first_usable: Option<Instant>,
-    attempt_limit: Duration,
-    total_limit: Duration,
-}
-
-impl AnalysisTiming {
-    fn attempt_budget(&self, now: Instant) -> Option<Duration> {
-        let remaining = self
-            .total_limit
-            .saturating_sub(now.saturating_duration_since(self.started));
-        let optional_remaining = self.first_usable.map_or(remaining, |usable| {
-            Duration::from_secs(4).saturating_sub(now.saturating_duration_since(usable))
-        });
-        let budget = self.attempt_limit.min(remaining).min(optional_remaining);
-        (!budget.is_zero()).then_some(budget)
-    }
-}
-
 fn flat_playlist_ready(value: &Value) -> bool {
     value
         .get("entries")
@@ -260,26 +241,25 @@ fn resolve_analysis_uncached(
     let path = parsed.path().to_ascii_lowercase();
     let likely_playlist =
         query.contains("list=") || path.contains("playlist") || path.contains("album");
-    let is_tiktok = media_host_is(parsed, "tiktok.com");
-    let analysis_retries = if is_tiktok { "3" } else { "1" };
-    let extractor_retries = if is_tiktok { "3" } else { "1" };
-    let mut timing = AnalysisTiming {
-        started: Instant::now(),
-        first_usable: None,
-        attempt_limit: Duration::from_secs(if likely_playlist || is_tiktok { 45 } else { 28 }),
-        total_limit: Duration::from_secs(if likely_playlist || is_tiktok { 65 } else { 50 }),
+    let provider = if media_host_is(parsed, "tiktok.com") {
+        AnalysisProvider::TikTok
+    } else if media_host_is(parsed, "pinterest.com") || media_host_is(parsed, "pin.it") {
+        AnalysisProvider::Pinterest
+    } else {
+        AnalysisProvider::Generic
     };
+    let mut timing = AnalysisPolicy::new(likely_playlist, provider);
     let binary = resolver_binary(app)?;
     let mut active_session = session;
     let mut selected: Option<AnalysisResolution> = None;
     let mut last_error = String::new();
     let mut stable_attempts = 0_u8;
 
-    for extractor_args in media_extraction_profiles(parsed) {
+    for (index, extractor_args) in media_extraction_profiles(parsed).into_iter().enumerate() {
         if shared_operation_cancelled(flight, operation) {
             return Err("preparation_cancelled".into());
         }
-        let Some(analysis_timeout) = timing.attempt_budget(Instant::now()) else {
+        let Some(analysis_timeout) = timing.profile_budget(Instant::now(), index) else {
             break;
         };
         let attempt = extraction::run_analysis_attempt(
@@ -288,9 +268,7 @@ fn resolve_analysis_uncached(
             extractor_args,
             &active_session,
             likely_playlist,
-            is_tiktok,
-            analysis_retries,
-            extractor_retries,
+            timing.socket_timeout(),
             analysis_timeout,
             || shared_operation_cancelled(flight, operation),
         );
@@ -318,6 +296,15 @@ fn resolve_analysis_uncached(
             } else {
                 message
             };
+            if provider.stops_on_error(&last_error) {
+                if selected
+                    .as_ref()
+                    .is_some_and(|resolution| analysis_contract_complete(&resolution.json))
+                {
+                    break;
+                }
+                return Err(sanitize_media_error_for_display(&last_error));
+            }
             if active_session.use_brave_cookies && is_browser_cookie_copy_error(&last_error) {
                 active_session = MediaSessionOptions::default();
             }
@@ -330,6 +317,17 @@ fn resolve_analysis_uncached(
                 continue;
             }
         };
+        if provider != AnalysisProvider::Generic
+            && value.get("has_drm").and_then(Value::as_bool) == Some(true)
+        {
+            if selected
+                .as_ref()
+                .is_some_and(|resolution| analysis_contract_complete(&resolution.json))
+            {
+                break;
+            }
+            return Err("This content is DRM protected".into());
+        }
         let profile = extractor_args.to_string();
         if flat_playlist_ready(&value) {
             // Flat playlists have no video tracks by design. Do not spawn
@@ -375,14 +373,16 @@ fn resolve_analysis_uncached(
         };
 
         if analysis_contract_complete(&merged.json) {
-            timing.first_usable.get_or_insert_with(Instant::now);
+            timing.mark_usable(Instant::now());
         }
         if quality_discovery_complete(&merged.json, stable_attempts) {
             break;
         }
     }
     if selected.is_none() {
-        if let Some(embed_source) = tiktok_embed_source_url(parsed) {
+        if let Some((embed_source, timeout)) =
+            tiktok_embed_source_url(parsed).zip(timing.embed_budget(Instant::now()))
+        {
             if shared_operation_cancelled(flight, operation) {
                 return Err("preparation_cancelled".into());
             }
@@ -390,6 +390,9 @@ fn resolve_analysis_uncached(
                 &binary,
                 &embed_source,
                 &active_session,
+                timeout,
+                timing.socket_timeout(),
+                "1",
                 || shared_operation_cancelled(flight, operation),
             ) {
                 Ok(output) if output.status.success() => {
@@ -552,6 +555,9 @@ fn resolve_preview_uncached(
                 &binary,
                 &embed_source,
                 &MediaSessionOptions::default(),
+                Duration::from_secs(45),
+                "15",
+                "3",
                 || shared_operation_cancelled(flight, operation),
             ) {
                 Ok(output) if output.status.success() => {
@@ -1310,25 +1316,6 @@ mod tests {
         assert!(!flat_playlist_ready(
             &serde_json::json!({"formats":[{"url":"https://video.example.test/file"}]})
         ));
-    }
-
-    #[test]
-    fn successful_analysis_limits_optional_profiles_to_four_seconds() {
-        let timing = AnalysisTiming {
-            started: Instant::now(),
-            first_usable: None,
-            attempt_limit: Duration::from_secs(28),
-            total_limit: Duration::from_secs(50),
-        };
-        let at_10 = timing.started + Duration::from_secs(10);
-        assert_eq!(timing.attempt_budget(at_10), Some(Duration::from_secs(28)));
-        let mut timing = timing;
-        timing.first_usable = Some(at_10);
-        assert_eq!(
-            timing.attempt_budget(at_10 + Duration::from_millis(1500)),
-            Some(Duration::from_millis(2500))
-        );
-        assert_eq!(timing.attempt_budget(at_10 + Duration::from_secs(4)), None);
     }
 
     #[test]

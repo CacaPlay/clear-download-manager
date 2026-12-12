@@ -111,4 +111,59 @@ const directArchive = runFixture({
 });
 if (directArchive.detections[0]?.type !== 'direct_file' || directArchive.detections[0]?.mediaKind !== 'file') throw new Error('El archivo directo no conservó tipo direct_file');
 
+
+const ordinaryPage = { href: 'https://media.example.test/article', hostname: 'media.example.test', pathname: '/article' };
+const lazyAttrs = '[data-video],[data-video-url],[data-media-url],[data-audio-url],[data-src]';
+function attrElement(tagName, attrs) {
+  return { tagName, textContent: '', getAttribute: (name) => attrs[name] || null };
+}
+const structuredGraph = runFixture({
+  location: ordinaryPage,
+  selectors: {
+    'script[type="application/ld+json"]': [{ textContent: JSON.stringify({
+      '@graph': [{ '@type': 'WebPage', mainEntity: {
+        '@type': ['CreativeWork', 'https://schema.org/VideoObject'],
+        url: '/article',
+        contentUrl: ['https://cdn.example.test/public/Movie.mp4'],
+        name: 'Clip'
+      }}]
+    }) }],
+    [lazyAttrs]: [
+      attrElement('IMG', { 'data-src': '/poster.webp' }),
+      attrElement('DIV', { 'data-src': '/download' }),
+      attrElement('DIV', {}),
+      attrElement('VIDEO', { 'data-src': '/video-endpoint' }),
+      attrElement('AUDIO', { 'data-src': '/audio-endpoint' })
+    ]
+  }
+});
+const structuredUrls = structuredGraph.detections.map((item) => [item.type, item.mediaUrl]);
+if (JSON.stringify(structuredUrls) !== JSON.stringify([
+  ['video', 'https://cdn.example.test/public/Movie.mp4'],
+  ['video', 'https://media.example.test/video-endpoint'],
+  ['audio', 'https://media.example.test/audio-endpoint']
+])) throw new Error('Detectar multimedia anidada y diferida sin tratar imágenes o páginas como videos: ' + JSON.stringify(structuredUrls));
+
+const distinctStreams = runFixture({
+  location: ordinaryPage,
+  selectors: {'video source, audio source': [
+    { src: 'https://cdn.example.test/Stream.mp4', type: 'video/mp4' },
+    { src: 'https://cdn.example.test/stream.mp4', type: 'video/mp4' },
+    { src: 'https://cdn.example.test/audio-endpoint', type: '', parentElement: { tagName: 'AUDIO' } }
+  ]}
+});
+if (distinctStreams.detections.length !== 3 || distinctStreams.detections[2]?.type !== 'audio') {
+  throw new Error('No se deben fusionar rutas sensibles a mayúsculas ni confundir una pista de audio');
+}
+const longMedia = 'https://cdn.example.test/video.mp4?resource=' + 'a'.repeat(420) + '%2FOriginal';
+const extendedMetadata = runFixture({
+  location: ordinaryPage,
+  selectors: {
+    'meta[name="twitter:player:stream"]': [attrElement('META', { content: longMedia })]
+  }
+});
+if (extendedMetadata.detections[0]?.mediaUrl !== longMedia) {
+  throw new Error('La URL multimedia del metadato debe llegar completa, sin truncar sus parámetros');
+}
+
 console.log('OK: detector de vídeo reconoce blob de YouTube y archivos multimedia directos.');

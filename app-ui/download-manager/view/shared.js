@@ -1,4 +1,4 @@
-import { categoriesFromJobs, connectionCapacity, effectiveJobKind, escapeHtml, formatBytes, formatEta, formatSpeed, isPlayableJob, jobFileExtension, thumbnailUrl, youtubeThumbnailFromSource } from '../core/model.js';
+import { categoriesFromJobs, connectionCapacity, effectiveJobKind, escapeHtml, formatBytes, formatEta, formatSpeed, isCompletedLocalVideo, isPlayableJob, jobFileExtension, thumbnailUrl, youtubeThumbnailFromSource } from '../core/model.js';
 import { dmFileAsset, dmIcon } from './icons.js';
 
 export const statusLabel = (status) => ({ running: 'Descargando', queued: 'En cola', paused: 'En pausa', completed: 'Completada', failed: 'Error', cancelled: 'Cancelada' })[status] || status;
@@ -231,7 +231,7 @@ function rowMenuActions(job, locale) {
     }
     if (job.status === 'completed' && job.destination) {
       const path = escapeHtml(job.destination);
-      actions.push(`<button data-dm-open-path="${path}">${dmIcon('file')}<span>Abrir</span></button>`);
+      if (!isCompletedLocalVideo(job)) actions.push(`<button data-dm-open-path="${path}">${dmIcon('file')}<span>Abrir</span></button>`);
       actions.push(`<button data-dm-file-action="copy" data-dm-file-path="${path}">${dmIcon('clipboard')}<span>Copiar</span></button>`);
       actions.push(`<button data-dm-file-action="cut" data-dm-file-path="${path}">${dmIcon('scissors')}<span>Cortar</span></button>`);
       actions.push(`<button data-dm-rename-job="${job.id}">${dmIcon('edit')}<span>Renombrar</span></button>`);
