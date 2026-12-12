@@ -2966,3 +2966,35 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 @media (forced-colors:active) {
   #app .dm-host .dm-zen-nav :is(nav,footer) button:focus-visible {outline-color:Highlight !important}
 }
+
+/* Keep pastel custom accents for decoration, not for actionable text or focus. */
+#app .dm-host[data-dm-theme="light"] {
+  --dm-accent-fill: var(--dm-accent-detail);
+}
+#app .dm-host[data-dm-theme="light"] :is(.dm-add-menu-toggle, .dm-primary-button, .dm-action-primary, .dm-modal-primary,
+  .dm-video-search-box button, .dm-news-actions button:first-child, .dm-news-filters button.is-active,
+  .dm-news-support button, .dm-playlist-stack > b, .optional-component-inline-actions button.primary) {
+  border-color: var(--dm-accent-fill) !important;
+  background: var(--dm-accent-fill) !important;
+  color: var(--dm-accent-ink) !important;
+}
+#app .dm-host[data-dm-theme="light"] :is(.dm-search-card em, .optional-component-inline-copy > span) {
+  color: var(--dm-accent-detail);
+}
+#app .dm-host[data-dm-theme="light"] .dm-unified-input-wrap {
+  border-color: var(--border-control) !important;
+}
+#app .dm-host[data-dm-theme="light"] .dm-unified-input-wrap:has(input:focus-visible),
+#app .dm-host[data-dm-theme="light"] :is(.dm-zen-top, .dm-zen-toolbar-actions, .dm-add-split, .dm-modal, .dm-video-search-box)
+  :is(button, select, textarea):focus-visible {
+  outline: 2px solid var(--dm-accent-detail) !important;
+  outline-offset: 2px;
+}
+#app .dm-host[data-dm-theme="light"] .dm-add-menu-toggle:focus-visible { filter: none; }
+@media (forced-colors: active) {
+  #app .dm-host[data-dm-theme="light"] .dm-unified-input-wrap:has(input:focus-visible),
+  #app .dm-host[data-dm-theme="light"] :is(.dm-zen-top, .dm-zen-toolbar-actions, .dm-add-split, .dm-modal, .dm-video-search-box)
+    :is(button, select, textarea):focus-visible {
+    outline-color: Highlight !important;
+  }
+}

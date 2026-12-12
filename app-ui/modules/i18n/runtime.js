@@ -6,6 +6,10 @@
  * untouched.
  */
 const ES_TO_EN = Object.freeze({
+  'Tipografía y contenido': 'Typography and content',
+  'Reducir HTTP': 'Decrease HTTP concurrency', 'Aumentar HTTP': 'Increase HTTP concurrency',
+  'Reducir Multimedia': 'Decrease media concurrency', 'Aumentar Multimedia': 'Increase media concurrency',
+  'Azul cian': 'Cyan blue', 'Verde': 'Green', 'Azul': 'Blue',
   'Ajustes': 'Settings', 'Cambiar tema': 'Change theme', 'Novedades': "What's new", 'Navegación principal': 'Main navigation', 'Abrir navegación': 'Open navigation', 'Accesos de entrada': 'Input shortcuts', 'Cola': 'Queue',
   'Descargas': 'Downloads', 'Descargas activas': 'Active downloads', 'Todos los trabajos locales y sus estados.': 'All local jobs and their status.',
   'Gestor local de archivos y multimedia.': 'Local file and media manager.', 'Documentos': 'Documents', 'Biblioteca': 'Library', 'Imágenes': 'Images', 'Utilidades': 'Utilities', 'Inicio': 'Home',

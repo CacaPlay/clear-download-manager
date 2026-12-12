@@ -31,7 +31,7 @@ with http.server.ThreadingHTTPServer(
           window.playerCalls = [];
           window.__TAURI__ = { event: {listen: async () => () => {}}, core: {invoke: async (command, args) => {
             if (['desktop_snapshot','download_activity_snapshot'].includes(command)) return snapshot;
-            if (['open_media_player','open_local_file','open_playlist_media_player','open_online_media_player'].includes(command)) {
+            if (['open_media_player','open_local_file','open_local_video_with_windows','open_playlist_media_player','open_online_media_player'].includes(command)) {
               window.playerCalls.push([command,args]);
             }
             return {};
@@ -50,10 +50,10 @@ with http.server.ThreadingHTTPServer(
         play.click()
         dialog.get_by_role('button', name='Windows default player').click()
         page.wait_for_function('window.playerCalls.length === 1')
-        assert page.evaluate('window.playerCalls') == [['open_local_file', {'path': 'C:/Downloads/clip.mp4'}]], page.evaluate('window.playerCalls')
+        assert page.evaluate('window.playerCalls') == [['open_local_video_with_windows', {'path': 'C:/Downloads/clip.mp4'}]], page.evaluate('window.playerCalls')
         page.reload()
         row.get_by_text('Downloaded clip', exact=True).dblclick()
-        assert page.evaluate('window.playerCalls') == [['open_local_file', {'path': 'C:/Downloads/clip.mp4'}]], page.evaluate('window.playerCalls')
+        assert page.evaluate('window.playerCalls') == [['open_local_video_with_windows', {'path': 'C:/Downloads/clip.mp4'}]], page.evaluate('window.playerCalls')
         assert dialog.count() == 0
         page.locator('[data-dm-open-settings]').click()
         page.locator('[data-settings-category="multimedia"]').click()

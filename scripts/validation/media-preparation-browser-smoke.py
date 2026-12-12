@@ -36,7 +36,7 @@ with sync_playwright() as p:
  }; if(cmd==='get_appearance_settings' && location.search.includes('light=1')) return {theme:'light'}; if(cmd==='inspect_download_url') return {kind:'media'};
  if(cmd==='desktop_settings') return {downloads_dir:'C:/Downloads/Test',mediaVideoDirectory:'C:/Downloads/Test/Videos',mediaAudioDirectory:'C:/Downloads/Test/Audio'};
  if(cmd==='analyze_media_url_with_session_for_window') return location.search.includes('kind=playlist') ? {kind:'playlist',title:'Playlist fixture',items:[{source_id:'1',source_url:'https://example.org/one',title:'Primero',mp3_320_estimated_output_bytes:9600000},{source_id:'2',source_url:'https://example.org/two',title:'Segundo',mp3_320_estimated_output_bytes:9600000}]} : {
- kind:'video',title:'Contenido multimedia',creator:'Demo studio',duration_seconds:5,mp3_320_estimated_output_bytes:200000,duration_label:'0:05',thumbnail:'/fixture-art.svg',formats:[{id:'bestvideo*+bestaudio/best',label:'Mejor disponible',audio_only:false},{id:'bestaudio/best',label:'Mejor audio',audio_only:true}],
+ kind:'video',title:'Midnight Harbor Sessions',creator:'Demo studio',duration_seconds:5,mp3_320_estimated_output_bytes:200000,duration_label:'0:05',thumbnail:'/fixture-art.svg',formats:[{id:'bestvideo*+bestaudio/best',label:'Mejor disponible',audio_only:false},{id:'bestaudio/best',label:'Mejor audio',audio_only:true}],
  source_audio:{audio_codec:'opus',bitrate_kbps:130,filesize:800000},
  video_choices:args.url.endsWith('/thirty') ? [{output_mode:'video_mp4',height:1080,frame_rate:30}] : [{output_mode:'video_mp4',height:1080,frame_rate:30},{output_mode:'video_mp4',height:1080,frame_rate:60,filesize:88080384},{output_mode:'video_mkv',height:720,frame_rate:60,filesize:10000000}]
  }; return {};
@@ -45,11 +45,11 @@ with sync_playwright() as p:
  page.goto(base+'/app-ui/subwindow.html?preview=1&source=https%3A%2F%2Fexample.org%2Ffixture')
  page.get_by_role('radio',name='MP4').wait_for()
  thumbnail=page.locator('.media-thumb').bounding_box()
- assert thumbnail['width'] >= 232 and abs(thumbnail['width']/thumbnail['height']-16/9)<.03, thumbnail
+ assert thumbnail['width'] >= 320 and abs(thumbnail['width']/thumbnail['height']-16/9)<.03, thumbnail
  assert page.get_by_role('button',name='Play preview').locator('xpath=parent::*').evaluate("node=>node.classList.contains('media-hero')")
  assert page.locator('.content').evaluate("e=>e.scrollHeight<=e.clientHeight+1")
  assert page.locator('[data-role=quality] option').all_text_contents()==['Best available','1080p']
- assert page.get_by_role('heading',name='Contenido multimedia').count()==1
+ assert page.get_by_role('heading',name='Midnight Harbor Sessions').count()==1
  assert page.get_by_role('radio',name='60',exact=True).count()==1
  assert page.locator('.media-option-card').count()==3
  assert 'Original frame rates.' not in page.locator('.media-options').inner_text()
@@ -71,7 +71,16 @@ with sync_playwright() as p:
  assert page.locator('[data-role=quality]').count()==0 and page.locator('[data-role=fps]').count()==0
  assert page.locator('[data-role=destination-path]').get_attribute('title')=='C:/Downloads/Test/Audio'
  page.get_by_role('radio',name='FLAC',exact=True).check()
- assert 'cannot restore' in page.locator('.media-options').inner_text()
+ assert 'cannot restore' in page.get_by_role('radio',name='FLAC',exact=True).get_attribute('aria-description')
+ audio_grid=page.locator('.media-audio-formats')
+ assert audio_grid.get_by_role('radio').count()==4
+ assert audio_grid.evaluate("e=>getComputedStyle(e).gridTemplateColumns.split(' ').length")==2
+ original=page.get_by_role('radio',name='Original',exact=True)
+ original.focus()
+ original.press('Space')
+ assert original.is_checked()
+ assert page.locator('.media-source-facts').inner_text().count('0:05')==1
+ assert 'Opus' in page.locator('.media-source-facts').inner_text()
  page.get_by_role('radio',name='MP3',exact=True).check()
  assert page.locator('.content').evaluate("e=>e.scrollHeight<=e.clientHeight+1")
  if capture_dir:
@@ -95,7 +104,9 @@ with sync_playwright() as p:
  assert '60 FPS' in page.get_by_role('status').inner_text()
  assert page.get_by_role('radio',name='Original',exact=True).is_checked()
  page.locator('[data-role=quality]').select_option('720')
- assert 'Approx. source size' in page.locator('.media-payload-summary').inner_text()
+ assert 'Estimated transfer' in page.locator('.media-size').inner_text()
+ assert 'Approx. source size' not in page.locator('.app-window').inner_text()
+ assert '720p' in page.locator('.media-source-facts').inner_text()
  page.get_by_role('button',name='Download',exact=True).click()
  args=page.evaluate("window.calls.find(([c])=>c==='queue_media_download_secure')[1]")
  assert args['outputMode']=='video_mkv' and args['formatSelector'].count('[height=720]')==2,args
@@ -127,6 +138,30 @@ with sync_playwright() as p:
  page.get_by_role('radio',name='Video',exact=True).check()
  assert not any('MP3' in option for option in page.locator('[data-role=playlist-format] option').all_text_contents())
  page.emulate_media(color_scheme='light')
+ page.goto(base+'/app-ui/subwindow.html?preview=1&light=1&source=https%3A%2F%2Fexample.org%2Ffixture')
+ page.get_by_role('radio',name='Audio',exact=True).check()
+ assert page.locator('.content').evaluate("e=>e.scrollHeight<=e.clientHeight+1")
+ assert page.locator('html').get_attribute('data-theme')=='light'
+ contrast=page.evaluate("""() => {
+  function rgb(css) {
+   const ctx=document.createElement('canvas').getContext('2d');
+   ctx.fillStyle=css; ctx.fillRect(0,0,1,1); return [...ctx.getImageData(0,0,1,1).data].slice(0,3);
+  }
+  const light=css=>rgb(css).reduce((sum,v,i)=>{
+   const c=v/255; return sum+[.2126,.7152,.0722][i]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+  },0);
+  const ratio=(fg,bg)=>{const a=light(fg),b=light(bg);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)};
+  const style=s=>getComputedStyle(document.querySelector(s)), button=style('.footer .primary'),
+    hero=style('.media-hero'), muted=style('.media-meta'), selected=style('.media-audio-formats input:checked+span');
+  return [ratio(muted.color,hero.backgroundColor),ratio(button.color,button.backgroundColor),
+    ratio(selected.color,selected.backgroundColor),ratio(selected.borderColor,selected.backgroundColor)];
+ }""")
+ assert min(contrast[:3])>=4.5 and contrast[3]>=3, contrast
+ if capture_dir:
+  page.locator('.media-thumb img.loaded').wait_for(state='attached')
+  page.evaluate('document.activeElement?.blur()')
+  page.mouse.move(1,1)
+  page.screenshot(path=os.path.join(capture_dir,'CDM Audio - tema claro.png'),animations='disabled')
  page.goto(base+'/app-ui/subwindow.html?preview=1&kind=playlist&light=1&source=https%3A%2F%2Fexample.org%2Flarge')
  page.get_by_role('button',name='Download (1000)').wait_for()
  page.get_by_role('radio',name='Audio',exact=True).check()

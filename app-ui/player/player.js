@@ -1042,7 +1042,7 @@ function schedulePreviewRecovery() {
   }, 350);
 }
 
-async function startPlayback(element, generation = mediaGeneration) {
+async function startPlayback(element, generation = mediaGeneration, { allowMutedFallback = true } = {}) {
   if (!isCurrentMediaBinding(element, generation)) return;
   try {
     await element.play();
@@ -1050,7 +1050,7 @@ async function startPlayback(element, generation = mediaGeneration) {
     return;
   } catch (error) {
     if (!isCurrentMediaBinding(element, generation)) return;
-    if (error?.name === 'NotAllowedError' && !element.muted) {
+    if (allowMutedFallback && error?.name === 'NotAllowedError' && !element.muted) {
       element.muted = true;
       setButtonIcon(muteButton, 'muted');
       try {
@@ -1067,20 +1067,40 @@ function prepareMedia(next, src, poster = '') {
   const generation = bindMediaElement(next);
   setPlayerBackdrop(poster);
   if (poster && next === video) next.poster = poster;
-  next.autoplay = true;
+  next.autoplay = false;
   next.src = src;
   next.addEventListener('loadedmetadata', () => {
+    if (!isCurrentMediaBinding(next, generation)) return;
     if (next === video) {
       naturalWidth = Number(next.videoWidth || naturalWidth || 854);
       naturalHeight = Number(next.videoHeight || naturalHeight || 480);
     }
-    if (next === video) restorePreviewPosition();
     resizeForMedia(false);
     updateTimeline();
-    void startPlayback(next, generation);
   }, { once: true });
-  next.addEventListener('canplay', () => { void startPlayback(next, generation); }, { once: true });
   next.load();
+  void startPlayback(next, generation, { allowMutedFallback: false });
+}
+
+function resumeActivePlayback() {
+  if (isYoutubeMode()) {
+    youtubePlayer?.playVideo?.();
+    return;
+  }
+  if (currentSource === 'preview') {
+    if (activePreviewAudioUrl) void startPreviewPlayback({ userInitiated: true });
+    else void startPlayback(activeMedia, mediaGeneration, { allowMutedFallback: false });
+    return;
+  }
+  if (shell.dataset.playerState !== 'ready' || !activeMedia.getAttribute('src')) return;
+  if (activeMedia.ended) {
+    // Rebuild the ended decoder on WebView2 before manually replaying a
+    // local file. Keep the source, mute, volume and playlist state.
+    activeMedia.load();
+    activeMedia.playbackRate = playbackRate;
+  }
+  // Call play in the same gesture turn, not after loadedmetadata/canplay.
+  void startPlayback(activeMedia, mediaGeneration, { allowMutedFallback: false });
 }
 
 function syncPreviewAudio(force = false) {
@@ -1900,8 +1920,7 @@ playButton.addEventListener('click', () => {
     return;
   }
   if (activeMedia.paused) {
-    if (activePreviewAudioUrl) void startPreviewPlayback({ userInitiated: true });
-    else void activeMedia.play();
+    resumeActivePlayback();
   } else {
     activeMedia.pause();
     if (activePreviewAudioUrl) audio.pause();
@@ -1917,7 +1936,7 @@ playerStage?.addEventListener('click', (event) => {
   if (target?.closest?.('button, input, select, a, .player-controls, .player-popover, .player-info, .player-playlist-panel')) return;
   if (target !== mediaWrap && !target?.closest?.('.player-media-wrap, .player-audio-card')) return;
   if (!activeMedia || shell.dataset.playerState !== 'ready') return;
-  if (activeMedia.paused) void activeMedia.play();
+  if (activeMedia.paused) resumeActivePlayback();
   else activeMedia.pause();
 });
 document.querySelector('[data-player-action="back"]').addEventListener('click', () => {
@@ -2007,7 +2026,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && shell.classList.contains('is-info-open')) { setInfoOpen(false); return; }
   if (event.key === 'Escape' && shell.classList.contains('is-compact-menu-open')) { setCompactMenuOpen(false); return; }
   if (event.target instanceof HTMLInputElement && event.target !== timeline && event.target !== volume) return;
-  if (event.code === 'Space') { event.preventDefault(); if (activeMedia.paused) void activeMedia.play(); else activeMedia.pause(); }
+  if (event.code === 'Space') { event.preventDefault(); playButton.click(); }
   if (event.key === 'ArrowLeft') activeMedia.currentTime = Math.max(0, activeMedia.currentTime - 5);
   if (event.key === 'ArrowRight') activeMedia.currentTime = Math.min(activeMedia.duration || Infinity, activeMedia.currentTime + 5);
   if (event.key.toLowerCase() === 'm') activeMedia.muted = !activeMedia.muted;
@@ -2027,7 +2046,7 @@ function bindMediaSession() {
   const handlers = {
     play: () => {
       if (isYoutubeMode()) youtubePlayer?.playVideo?.();
-      else if (activeMedia.paused) void activeMedia.play();
+      else if (activeMedia.paused) resumeActivePlayback();
     },
     pause: () => {
       if (isYoutubeMode()) youtubePlayer?.pauseVideo?.();

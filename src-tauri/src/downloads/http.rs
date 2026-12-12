@@ -273,57 +273,84 @@ pub(crate) fn remote_download_probe(parsed: &Url) -> Result<RemoteDownloadProbe,
         .build()
         .map_err(|error| format!("No se pudo preparar la comprobación del archivo: {error}"))?;
 
+    probe_with_client(parsed, &client)
+}
+
+fn probe_with_client(parsed: &Url, client: &Client) -> Result<RemoteDownloadProbe, String> {
+    use super::response_classification::is_html_content_type_for_queue;
+
     let head = client
         .head(parsed.clone())
         .header("Accept", "*/*")
         .header("Accept-Encoding", "identity")
         .send();
+    let mut head_is_html = false;
     if let Ok(response) = head {
-        if response.status().is_success()
+        head_is_html = response_content_type(&response).is_some_and(is_html_content_type_for_queue);
+        if !head_is_html
+            && response.status().is_success()
             && (response.headers().contains_key(CONTENT_TYPE)
+                || response.headers().contains_key(CONTENT_DISPOSITION)
                 || response.headers().contains_key(CONTENT_LENGTH)
                 || response.headers().contains_key(CONTENT_RANGE))
         {
-            return remote_download_probe_from_response(response);
+            return remote_download_probe_from_response(response, false);
         }
     }
 
-    let ranged = client
-        .get(parsed.clone())
-        .header("Accept", "*/*")
-        .header("Accept-Encoding", "identity")
-        .header(RANGE, "bytes=0-0")
-        .send();
-    if let Ok(response) = ranged {
-        if response.status().is_success()
-            && (response.headers().contains_key(CONTENT_TYPE)
-                || response.headers().contains_key(CONTENT_LENGTH)
-                || response.headers().contains_key(CONTENT_RANGE))
-        {
-            return remote_download_probe_from_response(response);
+    // A successful HEAD that reports HTML is not authoritative: some hosts
+    // send the download only on a normal GET. Skip RANGE in that case so an
+    // interstitial returned only to HEAD/range cannot block a valid file.
+    if !head_is_html {
+        let ranged = client
+            .get(parsed.clone())
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity")
+            .header(RANGE, "bytes=0-2047")
+            .send();
+        if let Ok(response) = ranged {
+            if response.status().is_success()
+                && (response.status() == StatusCode::OK
+                    || response_content_range(&response).is_some_and(|range| range.start == 0))
+            {
+                let probe = remote_download_probe_from_response(response, true);
+                if let Ok(probe) = probe {
+                    if !probe
+                        .content_type
+                        .as_deref()
+                        .is_some_and(is_html_content_type_for_queue)
+                        && (probe.content_type.is_some()
+                            || probe.content_disposition.is_some()
+                            || probe.content_length.is_some())
+                    {
+                        return Ok(probe);
+                    }
+                }
+            }
         }
     }
-
-    // Some document/object stores reject HEAD and byte-range probes with 400,
-    // while a normal GET is a valid download.  Read headers only and drop the
-    // body; this does not persist or consume the file in the application.
     let response = client
         .get(parsed.clone())
         .header("Accept", "*/*")
         .header("Accept-Encoding", "identity")
         .send()
         .map_err(|error| format!("No se pudo inspeccionar el archivo remoto: {error}"))?;
-    if response.status().is_success() {
-        return remote_download_probe_from_response(response);
+    if matches!(response.status().as_u16(), 401 | 403 | 404 | 410) {
+        return Err(format!("http_probe_status:{}", response.status().as_u16()));
     }
-    Err(format!(
-        "El servidor respondió {} al inspeccionar el archivo",
-        response.status()
-    ))
+    remote_download_probe_from_response(response, true)
+}
+
+fn response_content_type(response: &reqwest::blocking::Response) -> Option<&str> {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
 }
 
 fn remote_download_probe_from_response(
-    response: reqwest::blocking::Response,
+    mut response: reqwest::blocking::Response,
+    inspect_prefix: bool,
 ) -> Result<RemoteDownloadProbe, String> {
     if !response.status().is_success() {
         return Err(format!(
@@ -340,11 +367,7 @@ fn remote_download_probe_from_response(
         .get(CONTENT_DISPOSITION)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
+    let mut content_type = response_content_type(&response).map(str::to_string);
     let content_length = remote_probe_content_length(
         response.status() == StatusCode::PARTIAL_CONTENT,
         response
@@ -356,6 +379,21 @@ fn remote_download_probe_from_response(
             .get(CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok()),
     );
+    // Read at most 2 KiB from GET. Ignore read errors here: the worker
+    // verifies the actual response and complete artifact again.
+    if inspect_prefix
+        && !content_type
+            .as_deref()
+            .is_some_and(super::response_classification::is_html_content_type_for_queue)
+        && (response.status() != StatusCode::PARTIAL_CONTENT
+            || response_content_range(&response).is_some_and(|range| range.start == 0))
+    {
+        let mut prefix = Vec::with_capacity(2048);
+        let _ = response.by_ref().take(2048).read_to_end(&mut prefix);
+        if bytes_look_like_html(&prefix) {
+            content_type = Some("text/html".into());
+        }
+    }
     Ok(RemoteDownloadProbe {
         final_url,
         content_disposition,
@@ -861,24 +899,9 @@ pub(super) fn response_content_range(
         .and_then(parse_content_range)
 }
 
-pub(crate) fn response_is_unexpected_html(
-    response: &reqwest::blocking::Response,
-    destination: &Path,
-) -> bool {
-    let extension = destination
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if matches!(extension.as_str(), "html" | "htm" | "xhtml") {
-        return false;
-    }
-    response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.to_ascii_lowercase().contains("text/html"))
-        .unwrap_or(false)
+pub(crate) fn response_is_unexpected_html(response: &reqwest::blocking::Response) -> bool {
+    response_content_type(response)
+        .is_some_and(super::response_classification::is_html_content_type_for_queue)
 }
 
 pub(crate) fn should_try_curl_fallback(error: &str) -> bool {
@@ -928,6 +951,141 @@ mod tests {
     use rusqlite::{params, Connection};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn direct_probe_confirms_html_with_get_and_detects_disguised_html() {
+        // A local fixture handles a public-looking hostname; production URL
+        // checks and DNS resolver are not relaxed.
+        use reqwest::blocking::Client;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+        use std::time::Duration;
+        use url::Url;
+
+        fn check(replies: &[(&str, &str, &str)], expected_type: Option<&str>, error: Option<&str>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
+            let address = listener.local_addr().unwrap();
+            let replies: Vec<_> = replies
+                .iter()
+                .map(|(method, headers, body)| {
+                    (method.to_string(), headers.to_string(), body.to_string())
+                })
+                .collect();
+            let fixture = thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                for (method, headers, body) in replies {
+                    let started = std::time::Instant::now();
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    && started.elapsed() < Duration::from_secs(3) =>
+                            {
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(e) => panic!("missing {method} request: {e}"),
+                        }
+                    };
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut request = Vec::new();
+                    let mut byte = [0];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    let request = String::from_utf8(request).unwrap();
+                    let actual_method = request.split_whitespace().next().unwrap();
+                    assert_eq!(actual_method, method.split_whitespace().next().unwrap());
+                    assert_eq!(
+                        request.to_ascii_lowercase().contains("\r\nrange:"),
+                        method.ends_with("range")
+                    );
+                    write!(stream, "HTTP/1.1 {headers}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            let url = Url::parse(&format!(
+                "http://files.example.test:{}/asset.zip",
+                address.port()
+            ))
+            .unwrap();
+            let client = Client::builder()
+                .no_proxy()
+                .resolve("files.example.test", address)
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap();
+            let result = super::probe_with_client(&url, &client);
+            fixture.join().unwrap();
+            if let Some(marker) = error {
+                assert_eq!(result.unwrap_err(), marker);
+            } else {
+                assert_eq!(result.unwrap().content_type.as_deref(), expected_type);
+            }
+        }
+
+        check(
+            &[
+                ("HEAD", "200 OK\r\nContent-Type: text/html", ""),
+                (
+                    "GET",
+                    "200 OK\r\nContent-Type: application/zip",
+                    "PK\x03\x04zip",
+                ),
+            ],
+            Some("application/zip"),
+            None,
+        );
+        check(
+            &[
+                ("HEAD", "200 OK\r\nContent-Type: text/html", ""),
+                (
+                    "GET",
+                    "200 OK\r\nContent-Type: application/octet-stream",
+                    "<!DOCTYPE html><html>Login</html>",
+                ),
+            ],
+            Some("text/html"),
+            None,
+        );
+        check(
+            &[
+                ("HEAD", "405 Method Not Allowed", ""),
+                (
+                    "GET range",
+                    "200 OK\r\nContent-Type: application/xhtml+xml",
+                    "<html>Sign in</html>",
+                ),
+                (
+                    "GET",
+                    "200 OK\r\nContent-Type: application/zip",
+                    "PK\x03\x04zip",
+                ),
+            ],
+            Some("application/zip"),
+            None,
+        );
+        check(
+            &[
+                ("HEAD", "200 OK\r\nContent-Type: text/html", ""),
+                ("GET", "403 Forbidden", ""),
+            ],
+            None,
+            Some("http_probe_status:403"),
+        );
+        check(&[
+            ("HEAD", "405 Method Not Allowed", ""),
+            ("GET range", "206 Partial Content\r\nContent-Type: application/zip\r\nContent-Range: bytes 0-6/5000", "PK\x03\x04zip"),
+        ], Some("application/zip"), None);
+        check(
+            &[("HEAD", "200 OK\r\nContent-Type: application/zip", "")],
+            Some("application/zip"),
+            None,
+        );
+    }
 
     #[test]
     fn remote_probe_never_uses_partial_body_as_full_size() {

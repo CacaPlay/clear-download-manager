@@ -10,6 +10,8 @@ pub(crate) struct DownloadUrlInspection {
     pub(crate) suggested_filename: String,
     pub(crate) content_type: Option<String>,
     pub(crate) content_length: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) http_status: Option<u16>,
     pub(crate) requires_media_resolver: bool,
 }
 

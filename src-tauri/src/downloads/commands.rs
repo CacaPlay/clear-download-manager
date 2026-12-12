@@ -522,7 +522,11 @@ pub(crate) async fn queue_http_download(
         let original_url = parse_public_http_url(&url, "El enlace no es válido")?;
         let request_url =
             canonical_google_docs_export_url(&original_url).unwrap_or_else(|| original_url.clone());
-        let probe = remote_download_probe(&request_url).ok();
+        let probe = match remote_download_probe(&request_url) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.starts_with("http_probe_status:") => return Err(error),
+            Err(_) => None,
+        };
         let final_url = probe
             .as_ref()
             .map(|metadata| metadata.final_url.clone())
@@ -1298,6 +1302,132 @@ pub(crate) fn open_local_file(path: String, app: AppHandle) -> Result<(), String
         .map_err(|error| error.to_string())?;
     Ok(())
 }
+pub(crate) fn open_local_video_with_windows(path: String, app: AppHandle) -> Result<(), String> {
+    let file_path = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|_| "WINDOWS_VIDEO_FILE_MISSING".to_string())?;
+    if !file_path.is_file() {
+        return Err("WINDOWS_VIDEO_FILE_MISSING".into());
+    }
+    let extension = file_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|value| {
+            matches!(
+                value.as_str(),
+                "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v"
+            )
+        })
+        .ok_or_else(|| "WINDOWS_VIDEO_OPEN_FAILED".to_string())?;
+
+    #[cfg(windows)]
+    let shell_path = {
+        if windows_video_handler_is_cdm(&extension) {
+            return Err("WINDOWS_VIDEO_HANDLER_IS_CDM".into());
+        }
+        // The opener uses ShellExecuteExW with the default verb. Supply the
+        // equivalent Explorer path when canonicalize() added a verbatim prefix.
+        dunce::simplified(&file_path)
+    };
+    #[cfg(not(windows))]
+    let shell_path = {
+        let _ = extension;
+        &file_path
+    };
+    app.opener()
+        .open_path(shell_path.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|_| "WINDOWS_VIDEO_OPEN_FAILED".to_string())
+}
+
+#[cfg(windows)]
+fn windows_video_handler_is_cdm(extension: &str) -> bool {
+    let current_exe = std::env::current_exe().ok();
+    windows_default_handler(extension)
+        .is_some_and(|handler| is_cdm_handler_path(&handler, current_exe.as_deref()))
+}
+
+#[cfg(windows)]
+fn windows_default_handler(extension: &str) -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr};
+    const ASSOCSTR_EXECUTABLE: i32 = 2;
+    const S_FALSE: i32 = 1;
+    const S_OK: i32 = 0;
+    #[link(name = "shlwapi")]
+    unsafe extern "system" {
+        fn AssocQueryStringW(
+            flags: u32,
+            value: i32,
+            association: *const u16,
+            verb: *const u16,
+            buffer: *mut u16,
+            buffer_length: *mut u32,
+        ) -> i32;
+    }
+
+    let association = format!(".{extension}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let mut size = 0;
+    // Request the user's default verb and handler (no NOUSERSETTINGS flag).
+    // Safety: association is NUL-terminated; the first call only writes size.
+    let result = unsafe {
+        AssocQueryStringW(
+            0,
+            ASSOCSTR_EXECUTABLE,
+            association.as_ptr(),
+            ptr::null(),
+            ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if result != S_FALSE || !(2..=32_768).contains(&size) {
+        // Some packaged apps do not advertise a regular executable. Let the
+        // Windows shell resolve them rather than trying to launch a guessed app.
+        return None;
+    }
+    let mut buffer = vec![0u16; size as usize];
+    // Safety: the UTF-16 output buffer has exactly the advertised capacity.
+    let result = unsafe {
+        AssocQueryStringW(
+            0,
+            ASSOCSTR_EXECUTABLE,
+            association.as_ptr(),
+            ptr::null(),
+            buffer.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    if result != S_OK {
+        return None;
+    }
+    let length = buffer.iter().position(|&unit| unit == 0)?;
+    Some(PathBuf::from(OsString::from_wide(&buffer[..length])))
+}
+
+#[cfg(any(windows, test))]
+fn is_cdm_handler_path(handler: &std::path::Path, current_exe: Option<&std::path::Path>) -> bool {
+    let Some(name) = handler.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    // Test and stable installations can be in different folders. The stock
+    // executable is owned by CDM in either case.
+    if name.eq_ignore_ascii_case(concat!(env!("CARGO_PKG_NAME"), ".exe")) {
+        return true;
+    }
+    let Some((handler, current)) = handler
+        .canonicalize()
+        .ok()
+        .zip(current_exe.and_then(|path| path.canonicalize().ok()))
+    else {
+        return false;
+    };
+    handler
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&current.to_string_lossy())
+}
+
 pub(crate) fn record_recent_file(
     path: String,
     category: String,
@@ -1641,15 +1771,20 @@ pub(crate) fn inspect_download_url(url: String) -> Result<DownloadUrlInspection,
         .iter()
         .any(|marker| query.contains(marker));
     let request_url = canonical_google_docs_export_url(&parsed).unwrap_or_else(|| parsed.clone());
+    let mut http_status = None;
     let probe = if !media_host && !playlist {
         match remote_download_probe(&request_url) {
             Ok(value) => Some(value),
-            // A direct URL remains queueable when a provider rejects HEAD or
-            // byte-range inspection.  The transfer worker performs the
-            // authoritative response/type/size validation without blocking
-            // the user at the preparation screen.
-            Err(_) if direct_request_hint => None,
-            Err(_) => None,
+            Err(error) => {
+                // Route known HTTP errors to the preparation window rather
+                // than throwing in the first (main-window) classification.
+                http_status = error
+                    .strip_prefix("http_probe_status:")
+                    .and_then(|value| value.parse().ok());
+                // A rejected/failed speculative probe otherwise stays
+                // queueable. The transfer validates the actual response.
+                None
+            }
         }
     } else {
         None
@@ -1662,10 +1797,7 @@ pub(crate) fn inspect_download_url(url: String) -> Result<DownloadUrlInspection,
     let content_length = probe.as_ref().and_then(|value| value.content_length);
     let content_type_is_html = content_type
         .as_deref()
-        .map(|value| {
-            let lower = value.to_ascii_lowercase();
-            lower.contains("text/html") || lower.contains("application/xhtml")
-        })
+        .map(response_classification::is_html_content_type_for_queue)
         .unwrap_or(false);
     let suggested_filename = probe
         .as_ref()
@@ -1687,7 +1819,9 @@ pub(crate) fn inspect_download_url(url: String) -> Result<DownloadUrlInspection,
         "playlist"
     } else if media_host {
         "media"
-    } else if content_type_is_html && direct_request_hint {
+    } else if http_status.is_some() {
+        "http_error"
+    } else if content_type_is_html {
         "html_page"
     } else if direct {
         "direct_file"
@@ -1702,6 +1836,7 @@ pub(crate) fn inspect_download_url(url: String) -> Result<DownloadUrlInspection,
         suggested_filename,
         content_type,
         content_length,
+        http_status,
         requires_media_resolver: media_host || playlist,
     })
 }
@@ -1786,4 +1921,96 @@ pub(crate) fn delete_download_schedule(
         return Err("La tarea programada ya no existe".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod windows_video_handler_tests {
+    use super::is_cdm_handler_path;
+    use std::path::Path;
+
+    #[test]
+    fn cdm_association_does_not_launch_another_edition() {
+        assert!(is_cdm_handler_path(
+            Path::new("stable/CLEAR-DOWNLOAD-MANAGER.EXE"),
+            Some(Path::new("test/clear-download-manager.exe")),
+        ));
+        assert!(!is_cdm_handler_path(Path::new("apps/vlc.exe"), None));
+        assert!(!is_cdm_handler_path(
+            Path::new("not-clear-download-manager.exe"),
+            None
+        ));
+    }
+
+    /// Real Shlwapi association lookup on a disposable Windows runner only.
+    /// Creates no UserChoice entry and never edits real media extensions.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opt-in: creates and removes unique synthetic associations under HKCU"]
+    fn synthetic_windows_default_associations() {
+        use std::{path::PathBuf, process::Command};
+
+        struct TestAssociation {
+            reg: PathBuf,
+            keys: [String; 2],
+        }
+        impl Drop for TestAssociation {
+            fn drop(&mut self) {
+                for key in &self.keys {
+                    let _ = Command::new(&self.reg).args(["delete", key, "/f"]).output();
+                }
+            }
+        }
+
+        let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows SystemRoot"))
+            .join("System32");
+        let other_exe = system.join("notepad.exe");
+        let cdm_exe = std::env::current_exe().expect("current test executable");
+        for (handler, is_cdm) in [(other_exe, false), (cdm_exe, true)] {
+            assert!(handler.is_file(), "handler fixture missing: {handler:?}");
+            let unique = tempfile::Builder::new()
+                .prefix("CdmAssociationTest")
+                .tempdir()
+                .expect("unique fixture");
+            let token = unique.path().file_name().unwrap().to_str().unwrap();
+            let extension = token.to_ascii_lowercase();
+            let prog_id = format!("{token}.File");
+            let registry = TestAssociation {
+                reg: system.join("reg.exe"),
+                keys: [
+                    format!(r"HKCU\Software\Classes\.{extension}"),
+                    format!(r"HKCU\Software\Classes\{prog_id}"),
+                ],
+            };
+            for (key, value) in [
+                (
+                    format!(r"{}\shell\open\command", registry.keys[1]),
+                    format!(r#""{}" "%1""#, handler.display()),
+                ),
+                (registry.keys[0].clone(), prog_id),
+            ] {
+                let result = Command::new(&registry.reg)
+                    .args(["add", &key, "/ve", "/d", &value, "/f"])
+                    .output()
+                    .expect("register unique synthetic association");
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+            let actual = super::windows_default_handler(&extension)
+                .expect("Shlwapi resolves synthetic association");
+            assert_eq!(
+                actual.canonicalize().unwrap(),
+                handler.canonicalize().unwrap()
+            );
+            assert_eq!(super::windows_video_handler_is_cdm(&extension), is_cdm);
+        }
+    }
+
+    #[test]
+    fn cdm_association_recognizes_the_running_executable_at_a_renamed_path() {
+        let file = tempfile::NamedTempFile::new().expect("test executable path");
+        assert!(is_cdm_handler_path(file.path(), Some(file.path())));
+    }
 }

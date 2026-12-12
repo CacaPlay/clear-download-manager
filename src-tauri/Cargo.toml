@@ -60,6 +60,9 @@ zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 
 tempfile = "=3.27.0"
 
+[target.'cfg(windows)'.dependencies]
+dunce = "=1.0.5"
+
 [profile.release]
 codegen-units = 1
 lto = true

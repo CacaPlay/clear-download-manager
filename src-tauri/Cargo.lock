@@ -514,6 +514,7 @@ name = "clear-download-manager"
 version = "1.0.2"
 dependencies = [
  "base64 0.22.1",
+ "dunce",
  "ed25519-dalek",
  "fs2",
  "reqwest 0.12.28",

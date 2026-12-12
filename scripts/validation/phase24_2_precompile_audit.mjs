@@ -115,7 +115,7 @@ check('Preview online conserva formato combinado y validación de red pública',
   && rust.includes('quality.audio_url = safe_stream(&quality.audio_url)?.to_string()'));
 check('Reproductor mantiene autoplay e iconos reales', (main.includes('data-youtube-preview-player')
   || unified.includes('data-dm-open-player') || unified.includes('dm-player-trigger'))
-  && read('app-ui/player/player.js').includes('next.autoplay = true')
+  && /function prepareMedia\(next, src, poster = ''\) \{[\s\S]*?next\.src = src;[\s\S]*?next\.load\(\);\s*void startPlayback\(next, generation, \{ allowMutedFallback: false \}\);/.test(read('app-ui/player/player.js'))
   && read('app-ui/player/player.js').includes('await element.play()')
   && read('app-ui/player/player.js').includes('const ICONS =')
   && !read('app-ui/player/player.js').includes("'Ⅱ'"));

@@ -130,10 +130,12 @@ test('startup and batch review app copy is bilingual and keeps terms in whole ph
   }
 });
 
-test('Windows NSIS language fallback matches the app without changing its language picker', () => {
+test('Windows Test NSIS uses the OS language with English first and no stable hooks', () => {
   const { bundle } = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+  const { bundle: testBundle } = JSON.parse(fs.readFileSync('src-tauri/tauri.test.conf.json', 'utf8'));
   assert.deepEqual(bundle.windows.nsis.languages, ['English', 'Spanish']);
-  assert.equal(bundle.windows.nsis.displayLanguageSelector, true);
+  assert.equal(testBundle.windows.nsis.displayLanguageSelector, false);
+  assert.equal(testBundle.windows.nsis.installerHooks, null);
 });
 
 test('inherited opt-out preserves provider titles and their accessible labels', async () => {
@@ -236,4 +238,30 @@ test('live Settings component progress respects the interface language without a
   assert.equal(error.hidden, true);
   patchComponentDownloadProgress(root, 'media-tools', {});
   assert.equal(phase.textContent, 'Estado no disponible');
+});
+
+test('unsupported primary display language defaults to English, not to a secondary language', async () => {
+  const { localeFromLanguageTags } = await import('../../app-ui/modules/i18n/index.js');
+  assert.equal(setSystemLocale(['fr-FR', 'es-ES']), 'en');
+  assert.equal(detectSystemLocale(), 'en');
+  assert.equal(localeFromLanguageTags(['fr-FR', 'es-ES']), '');
+  assert.equal(setSystemLocale(['ES-do', 'en-US']), 'es');
+});
+
+test('appearance palette names are bilingual', () => {
+  for (const [es, en] of [
+    ['Azul cian', 'Cyan blue'],
+    ['Verde', 'Green'],
+    ['Azul', 'Blue']
+  ]) assert.equal(translateRuntimeText(es, 'en'), en);
+});
+
+test('expanded appearance and concurrency control labels are translated as whole phrases', () => {
+  for (const [es, en] of [
+    ['Tipografía y contenido', 'Typography and content'],
+    ['Reducir HTTP', 'Decrease HTTP concurrency'],
+    ['Aumentar HTTP', 'Increase HTTP concurrency'],
+    ['Reducir Multimedia', 'Decrease media concurrency'],
+    ['Aumentar Multimedia', 'Increase media concurrency']
+  ]) assert.equal(translateRuntimeText(es, 'en'), en);
 });

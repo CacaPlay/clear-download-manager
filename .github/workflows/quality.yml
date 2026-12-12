@@ -60,6 +60,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'language regression tests failed.' }
           python scripts/validation/media-preparation-browser-smoke.py
           if ($LASTEXITCODE -ne 0) { throw 'media preparation browser smoke failed.' }
+          python scripts/validation/local-video-player-browser-smoke.py
+          if ($LASTEXITCODE -ne 0) { throw 'local player choice browser smoke failed.' }
+          $env:CDM_PLAYER_ONLY = '1'
+          python scripts/validation/pre2i_player_interaction.py
+          if ($LASTEXITCODE -ne 0) { throw 'local player replay browser smoke failed.' }
+          Remove-Item Env:CDM_PLAYER_ONLY -ErrorAction SilentlyContinue
+          python scripts/validation/light-contrast-browser-smoke.py
+          if ($LASTEXITCODE -ne 0) { throw 'light contrast browser smoke failed.' }
+          python scripts/validation/http-preparation-recovery.py
+          if ($LASTEXITCODE -ne 0) { throw 'direct-file recovery browser smoke failed.' }
       - name: Prepare pinned SAFE LEAN MSYS2 toolchain
         shell: pwsh
         run: ./scripts/prepare-safe-lean-toolchain.ps1
@@ -85,6 +95,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo check failed.' }
           cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed.' }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib synthetic_windows_default_associations -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Windows file association smoke failed.' }
           cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed.' }
           cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --no-default-features --features microsoft-store

@@ -412,13 +412,6 @@ fn run_rust_http_worker(db_path: &Path, id: i64, lease: &super::HttpLease) -> Re
         return Err(format!("El servidor respondió {}", response.status()));
     }
     let mut partial = response.status() == StatusCode::PARTIAL_CONTENT;
-    if response_is_unexpected_html(&response, &destination) {
-        return Err(
-            "El enlace devolvió una página web en vez del archivo. Usa el enlace directo de descarga o vuelve a analizarlo"
-                .into(),
-        );
-    }
-
     if response.status() == StatusCode::PARTIAL_CONTENT {
         let facts = response_content_range(&response)
             .ok_or_else(|| "El servidor devolvió 206 sin Content-Range válido".to_string())?;
@@ -447,6 +440,13 @@ fn run_rust_http_worker(db_path: &Path, id: i64, lease: &super::HttpLease) -> Re
         if !response.status().is_success() {
             return Err(format!("El servidor respondió {}", response.status()));
         }
+    }
+
+    if response_is_unexpected_html(&response) {
+        return Err(
+            "El enlace devolvió una página web en vez del archivo. Usa el enlace directo de descarga o vuelve a analizarlo"
+                .into(),
+        );
     }
 
     let accepts_ranges = response
@@ -643,6 +643,9 @@ fn run_rust_http_worker(db_path: &Path, id: i64, lease: &super::HttpLease) -> Re
                         return Err("La representación remota cambió durante el resume; no se concatenará el parcial".into());
                     }
                 }
+                if response_is_unexpected_html(&response) {
+                    return Err("El enlace devolvió una página web en vez del archivo".into());
+                }
                 speed_sampler.reset(downloaded);
                 continue;
             }
@@ -683,6 +686,9 @@ fn run_rust_http_worker(db_path: &Path, id: i64, lease: &super::HttpLease) -> Re
                     )
                 {
                     return Err("La representación remota cambió durante el resume; no se concatenará el parcial".into());
+                }
+                if response_is_unexpected_html(&response) {
+                    return Err("El enlace devolvió una página web en vez del archivo".into());
                 }
                 speed_sampler.reset(downloaded);
                 continue;

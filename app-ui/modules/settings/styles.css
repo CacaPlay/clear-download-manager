@@ -686,9 +686,11 @@ input[type="range"]:active::-moz-range-thumb { width: 18px; height: 18px; }
 .optional-component-dialog p { margin:0; color:var(--text-secondary); font-size:.88rem; line-height:1.45; }
 .optional-component-dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }
 .optional-component-dialog-actions button { min-height:34px; padding:0 12px; border:1px solid var(--border-subtle,#526174); border-radius:var(--radius-control,8px); color:var(--text-primary); background:var(--surface-primary,#0c1826); cursor:pointer; }
-.local-video-player-dialog { width:min(470px,calc(100vw - 36px)); }
-.local-video-player-dialog .optional-component-dialog-actions { flex-wrap:wrap; }
-.local-video-player-dialog .optional-component-dialog-actions button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.local-video-player-dialog { box-sizing:border-box; width:min(470px,calc(100vw - 36px)); }
+.local-video-player-dialog .optional-component-dialog-actions { display:grid; justify-content:stretch; gap:10px; }
+.local-video-player-dialog .optional-component-dialog-actions button { min-height:42px; padding:8px 12px; white-space:normal; }
+.local-video-player-dialog .optional-component-dialog-actions button[value="cancel"] { justify-self:end; margin-top:4px; }
+.local-video-player-dialog .optional-component-dialog-actions button:focus-visible { outline:2px solid var(--accent-detail,var(--accent)); outline-offset:2px; }
 .optional-component-dialog-actions button.primary { border-color:var(--accent); background:var(--accent); color:#fff; }
 .optional-component-inline-status { color:inherit; font-size:.82rem; }
 .optional-component-progress { display:grid; gap:.42rem; min-width:0; color:inherit; }
@@ -703,6 +705,15 @@ input[type="range"]:active::-moz-range-thumb { width: 18px; height: 18px; }
 .settings-official-site { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; }
 .settings-official-site p { margin:0; color:var(--text-secondary); font-size:.86rem; line-height:1.5; }
 .settings-control small { display: block; margin-top: 4px; color: var(--text-secondary); font-size: .82rem; font-weight: 400; }
+.settings-bandwidth-limit-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; border-top:1px solid var(--settings-divider); padding:8px 0; }
+.settings-bandwidth-limit-row .settings-control { min-height:46px; border-top:0; }
+.settings-bandwidth-limit-row .settings-inline-actions { margin:0; justify-content:flex-end; min-width:0; }
+.settings-bandwidth-limit-row [data-bandwidth-profile-toggle] { min-height:46px; padding-block:7px; text-wrap:balance; }
+@media(max-width:850px) {
+  .settings-bandwidth-limit-row { grid-template-columns:minmax(0,1fr); gap:8px; }
+  .settings-bandwidth-limit-row .settings-control { grid-template-columns:minmax(0,1fr) minmax(0,auto); gap:10px; }
+  .settings-bandwidth-limit-row .settings-control select { width:100%; min-width:0; }
+}
 .settings-bandwidth-custom { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(7rem, .55fr) auto; align-items: end; gap: 10px; padding: 12px 0; border-top: 1px solid var(--settings-divider); }
 .settings-bandwidth-custom label { display: grid; gap: 6px; color: var(--text-secondary); font-size: .8rem; }
 .settings-bandwidth-custom input,
@@ -827,4 +838,35 @@ input[type="range"]:active::-moz-range-thumb { width: 18px; height: 18px; }
   #app .settings-workspace-nav :is(.settings-category-button,.settings-back):focus-visible {
     outline-color:Highlight !important;
   }
+}
+
+/* Decorative dividers stay subtle; input boundaries and keyboard focus do not. */
+:root[data-theme="light"] .settings-workspace :is(.settings-control select, .settings-control input[type="number"],
+  .settings-progress-color-row input, .settings-switch-control input[type="checkbox"][role="switch"]) {
+  border-color: var(--border-control);
+}
+:root[data-theme="light"] .settings-workspace .settings-switch-control input[type="checkbox"][role="switch"]:not(:checked)::before {
+  background: var(--border-control);
+}
+:root[data-theme="light"] .settings-workspace .settings-switch-control input[type="checkbox"][role="switch"]:checked {
+  border-color: var(--accent-detail);
+  background: var(--accent-detail);
+}
+#app .settings-workspace :is(.settings-control input, .settings-control select, .settings-accent-swatch,
+  .settings-tool-repo, .settings-component-action, .settings-progress-color-row input):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  #app .settings-workspace :is(.settings-control input, .settings-control select, .settings-accent-swatch,
+    .settings-tool-repo, .settings-component-action, .settings-progress-color-row input):focus-visible {
+    outline-color: Highlight;
+  }
+}
+:root[data-theme="light"] .settings-workspace :is(.settings-choice input, input[type="range"]) {
+  accent-color: var(--accent-detail);
+}
+:root[data-theme="light"] .settings-workspace .settings-accent-swatch.is-active {
+  border-color: var(--accent-detail);
+  box-shadow: 0 0 0 3px var(--settings-surface), 0 0 0 5px var(--accent-detail);
 }

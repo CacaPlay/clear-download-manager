@@ -1684,6 +1684,7 @@ fn run_app() {
             commands::downloads::delete_playlist_batch,
             commands::downloads::choose_local_file,
             commands::downloads::open_local_file,
+            commands::downloads::open_local_video_with_windows,
             commands::downloads::record_recent_file,
             commands::downloads::open_external_url,
             commands::downloads::choose_file_metadata,

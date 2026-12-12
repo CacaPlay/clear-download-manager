@@ -36,7 +36,7 @@ function askPlayer(translate) {
   const actions = document.createElement('form');
   actions.method = 'dialog';
   actions.className = 'optional-component-dialog-actions';
-  for (const [value, key] of [['cancel', 'localVideoPlayerCancel'], ...LOCAL_VIDEO_PLAYERS.slice(1)]) {
+  for (const [value, key] of [...LOCAL_VIDEO_PLAYERS.slice(1), ['cancel', 'localVideoPlayerCancel']]) {
     const button = document.createElement('button');
     button.type = 'submit';
     button.value = value;
@@ -58,14 +58,28 @@ function askPlayer(translate) {
   });
 }
 
+const WINDOWS_PLAYER_ERRORS = Object.freeze({
+  WINDOWS_VIDEO_HANDLER_IS_CDM: 'localVideoPlayerWindowsSelfAssociation',
+  WINDOWS_VIDEO_FILE_MISSING: 'localVideoPlayerWindowsMissingFile',
+  WINDOWS_VIDEO_OPEN_FAILED: 'localVideoPlayerWindowsOpenFailed'
+});
+
 let choosingPlayer = false;
 
 export async function openDownloadedMedia(jobId, job, { invoke, translate, choose = askPlayer }) {
   if (!isCompletedLocalVideo(job)) return invoke('open_media_player', { jobId });
   const preferred = loadLocalVideoPlayerPreference();
-  const open = (choice) => choice === 'windows'
-    ? invoke('open_local_file', { path: job.destination })
-    : invoke('open_media_player', { jobId });
+  const open = async (choice) => {
+    if (choice !== 'windows') return invoke('open_media_player', { jobId });
+    try {
+      return await invoke('open_local_video_with_windows', { path: job.destination });
+    } catch (error) {
+      const code = error?.message || error;
+      const key = Object.hasOwn(WINDOWS_PLAYER_ERRORS, code) && WINDOWS_PLAYER_ERRORS[code];
+      if (key) throw new Error(translate(key));
+      throw error;
+    }
+  };
 
   if (preferred !== 'ask') return open(preferred);
   if (choosingPlayer) return;

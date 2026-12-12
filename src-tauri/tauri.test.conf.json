@@ -24,6 +24,7 @@
     "windows": {
       "nsis": {
         "installerHooks": null,
+        "displayLanguageSelector": false,
         "startMenuFolder": "Clear Download Manager Test"
       }
     }

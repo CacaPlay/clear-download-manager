@@ -76,8 +76,8 @@ fn preferred_ui_locale(mode: &str, languages: &[String]) -> &'static str {
         "en" => "en",
         "es" => "es",
         _ => languages
-            .iter()
-            .find_map(|tag| match tag.trim().split(['-', '_']).next() {
+            .first()
+            .and_then(|tag| match tag.trim().split(['-', '_']).next() {
                 Some(value) if value.eq_ignore_ascii_case("en") => Some("en"),
                 Some(value) if value.eq_ignore_ascii_case("es") => Some("es"),
                 _ => None,
@@ -121,33 +121,6 @@ fn apply_locale_change(app: &AppHandle, mode: &str) {
             "resolvedLocale": locale
         }),
     );
-}
-
-#[cfg(test)]
-mod system_ui_language_tests {
-    use super::{parse_windows_ui_language_buffer, preferred_ui_locale};
-
-    #[test]
-    fn respects_explicit_ui_preference_and_uses_first_supported_language() {
-        let languages = vec![
-            "fr-FR".to_string(),
-            "es-DO".to_string(),
-            "en-US".to_string(),
-        ];
-        assert_eq!(preferred_ui_locale("system", &languages), "es");
-        assert_eq!(preferred_ui_locale("en", &languages), "en");
-        assert_eq!(preferred_ui_locale("es", &[]), "es");
-        assert_eq!(preferred_ui_locale("system", &[]), "en");
-    }
-
-    #[test]
-    fn parses_the_ordered_windows_language_multistring() {
-        let buffer: Vec<u16> = "en-US\0es-MX\0\0".encode_utf16().collect();
-        assert_eq!(
-            parse_windows_ui_language_buffer(&buffer),
-            vec!["en-US", "es-MX"]
-        );
-    }
 }
 
 const APPLICATION_PREFERENCE_SETTING_KEYS: &[&str] = &[
@@ -433,5 +406,33 @@ mod preference_reset_tests {
         assert_eq!(setting_count, 0);
         assert_eq!(retained_count, 1);
         assert_eq!(job_count, 1);
+    }
+}
+
+#[cfg(test)]
+mod system_ui_language_tests {
+    use super::{parse_windows_ui_language_buffer, preferred_ui_locale};
+
+    #[test]
+    fn respects_explicit_ui_preference_and_uses_only_primary_display_language() {
+        let languages = vec![
+            "fr-FR".to_string(),
+            "es-DO".to_string(),
+            "en-US".to_string(),
+        ];
+        assert_eq!(preferred_ui_locale("system", &languages), "en");
+        assert_eq!(preferred_ui_locale("system", &languages[1..]), "es");
+        assert_eq!(preferred_ui_locale("en", &languages), "en");
+        assert_eq!(preferred_ui_locale("es", &[]), "es");
+        assert_eq!(preferred_ui_locale("system", &[]), "en");
+    }
+
+    #[test]
+    fn parses_the_ordered_windows_language_multistring() {
+        let buffer: Vec<u16> = "en-US\0es-MX\0\0".encode_utf16().collect();
+        assert_eq!(
+            parse_windows_ui_language_buffer(&buffer),
+            vec!["en-US", "es-MX"]
+        );
     }
 }

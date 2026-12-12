@@ -46,13 +46,31 @@ test('only successful choice persists; cancel, failures and unrelated files do n
   }), /Missing file/);
   assert.equal(loadLocalVideoPlayerPreference(), 'ask');
   await openDownloadedMedia(11, clip, { invoke, choose: () => 'windows' });
-  assert.deepEqual(calls.pop(), ['open_local_file', { path: clip.destination }]);
+  assert.deepEqual(calls.pop(), ['open_local_video_with_windows', { path: clip.destination }]);
   assert.equal(loadLocalVideoPlayerPreference(), 'windows');
   const unexpectedPrompt = () => { throw new Error('Unexpected prompt'); };
   await openDownloadedMedia(11, clip, { invoke, choose: unexpectedPrompt });
-  assert.deepEqual(calls.pop(), ['open_local_file', { path: clip.destination }]);
+  assert.deepEqual(calls.pop(), ['open_local_video_with_windows', { path: clip.destination }]);
   await openDownloadedMedia(12, { ...clip, destination: 'C:\\Downloads\\sound.mp3' }, { invoke, choose: unexpectedPrompt });
   assert.deepEqual(calls.pop(), ['open_media_player', { jobId: 12 }]);
   saveLocalVideoPlayerPreference('ask');
+  assert.equal(loadLocalVideoPlayerPreference(), 'ask');
+});
+
+test('self association is explained and is never retried in the integrated player', async (t) => {
+  const storage = new Map();
+  const prior = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (key) => storage.get(key),
+    setItem: (key, value) => storage.set(key, value)
+  };
+  t.after(() => { if (prior == null) delete globalThis.localStorage; else globalThis.localStorage = prior; });
+  const calls = [];
+  await assert.rejects(openDownloadedMedia(11, clip, {
+    invoke: async (command) => { calls.push(command); throw 'WINDOWS_VIDEO_HANDLER_IS_CDM'; },
+    choose: () => 'windows',
+    translate: (key) => key === 'localVideoPlayerWindowsSelfAssociation' ? 'Change the default app for this extension in Windows.' : key
+  }), /Change the default app for this extension in Windows/);
+  assert.deepEqual(calls, ['open_local_video_with_windows']);
   assert.equal(loadLocalVideoPlayerPreference(), 'ask');
 });

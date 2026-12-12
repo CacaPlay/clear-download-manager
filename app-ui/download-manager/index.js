@@ -6,7 +6,7 @@ import { batchLinksDialog, bulkDeleteDialog, cancelDialog, clipboardPreviewDialo
 import { applyOptimisticJobStatuses, createVirtualizationDescriptor, runtimeState } from './state.js';
 import { patchDownloadManagerLiveCore, scheduleVirtualListUpdate } from './live.js';
 import { bindDownloadManagerEvents } from './events.js?v=0.95.5-ui-redesign-20260929-r1';
-import { iconVariantForColor } from '../modules/appearance/index.js?v=0.95.5-ui-redesign-20260929-r1';
+import { accentPresentation, iconVariantForColor, readableLightAccent } from '../modules/appearance/index.js?v=0.95.5-ui-redesign-20260929-r1';
 import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { setSectionLocale } from './view/sections.js';
 
@@ -19,6 +19,7 @@ function dmLuminance(value) { return dmHexRgb(value).map((channel) => { const no
 function dmBlend(first, second, amount) { const a = dmHexRgb(first); const b = dmHexRgb(second); const ratio = Math.max(0, Math.min(1, Number(amount) || 0)); return `#${a.map((channel, index) => Math.round(channel * (1 - ratio) + b[index] * ratio).toString(16).padStart(2, '0')).join('')}`; }
 function dmContrast(first, second) { const a = dmLuminance(first); const b = dmLuminance(second); return (Math.max(a, b) + .05) / (Math.min(a, b) + .05); }
 function dmReadableAccent(accent, theme) {
+  if (theme === 'light') return readableLightAccent(accent);
   const surface = theme === 'light' ? '#f7f9fb' : '#0f151d';
   const dark = theme === 'light' ? '#0d1b2a' : '#07111d';
   const candidates = [
@@ -36,6 +37,7 @@ function dmReadableAccent(accent, theme) {
   return ranked.find((entry) => entry.contrast >= 4.5)?.value || ranked[0].value;
 }
 function dmAccentPresentation(accent, theme) {
+  if (theme === 'light') return accentPresentation(accent, theme);
   return {
     ink: dmContrast(accent, '#07111d') >= dmContrast(accent, '#ffffff') ? '#07111d' : '#ffffff',
     detail: dmReadableAccent(accent, theme)

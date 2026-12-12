@@ -224,6 +224,11 @@ pub(crate) fn open_local_file(path: String, app: AppHandle) -> Result<(), String
 }
 
 #[tauri::command]
+pub(crate) fn open_local_video_with_windows(path: String, app: AppHandle) -> Result<(), String> {
+    crate::downloads::open_local_video_with_windows(path, app)
+}
+
+#[tauri::command]
 pub(crate) fn record_recent_file(
     path: String,
     category: String,

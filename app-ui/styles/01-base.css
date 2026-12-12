@@ -600,3 +600,12 @@ html[data-motion="on"] .dm-floating-workspace{animation:cdm-workspace-enter .2s 
   .dm-floating-workspace.playlist-dialog:not(.is-queue) .playlist-v2-list .playlist-thumb{width:5.4rem!important;height:3.4rem!important}
 }
 /* Phase 15 UX/HiDPI pass: tamaño consistente y texto nítido */
+
+:root[data-theme="light"] :is(button, input, select, textarea, [tabindex]):focus-visible {
+  outline-color: var(--focus-ring);
+}
+@media (forced-colors: active) {
+  :root[data-theme="light"] :is(button, input, select, textarea, [tabindex]):focus-visible {
+    outline-color: Highlight;
+  }
+}

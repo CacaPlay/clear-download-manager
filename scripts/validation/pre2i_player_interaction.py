@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.server
 import io
 import math
+import os
 import struct
 import threading
 import wave
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def tone_wav() -> bytes:
     sample_rate = 8_000
     frames = bytearray()
-    for index in range(sample_rate * 8):
+    for index in range(sample_rate * 4):
         sample = int(2_000 * math.sin(2 * math.pi * 440 * index / sample_rate))
         frames.extend(struct.pack("<h", sample))
     output = io.BytesIO()
@@ -57,7 +58,8 @@ def main() -> None:
     port = server.server_address[1]
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required"])
+            browser = playwright.chromium.launch(headless=True, executable_path=os.environ.get("CDM_PW_BINARY"),
+                args=["--autoplay-policy=no-user-gesture-required"])
             context = browser.new_context(viewport={"width": 1280, "height": 760})
             context.add_init_script(
                 """
@@ -101,6 +103,7 @@ def main() -> None:
                 """
             )
             page = context.new_page()
+            page.set_default_timeout(15_000)
             page.goto(
                 f"http://127.0.0.1:{port}/app-ui/player/index.html?job=44",
                 wait_until="networkidle",
@@ -113,6 +116,60 @@ def main() -> None:
             assert not page.locator('.player-shell').evaluate("node => node.classList.contains('is-ui-idle')")
             play.click()
             page.wait_for_function("document.querySelector('.player-audio').paused")
+
+            # Exercise the actual media element at natural EOF. A fresh load
+            # is needed to discard the WebView2 decoder pipeline at replay.
+            page.evaluate("""() => {
+              const media = document.querySelector('.player-audio');
+              const nativeLoad = media.load.bind(media);
+              window.replayLoads = 0;
+              media.load = () => { window.replayLoads++; nativeLoad(); };
+              media.volume = .4;
+            }""")
+            play.click()
+            page.wait_for_function("document.querySelector('.player-audio').ended")
+            play.click()
+            page.wait_for_function("""() => {
+              const audio = document.querySelector('.player-audio');
+              return !audio.paused && !audio.ended && audio.currentTime > .1 && audio.currentTime < 2;
+            }""")
+            assert page.evaluate("window.replayLoads") == 1, "replay should restart the local decoder"
+            assert page.evaluate("document.querySelector('.player-audio').volume") == .4
+            assert not page.evaluate("document.querySelector('.player-audio').muted")
+            # Read decoded samples from the replay without redirecting the
+            # element's output (the app normally owns the audio sink).
+            assert page.evaluate("""async () => {
+              const audio = document.querySelector('.player-audio');
+              if (!audio.captureStream || !window.MediaRecorder) return true;
+              const stream = audio.captureStream();
+              if (!stream.getAudioTracks().length) return false;
+              const recorder = new MediaRecorder(stream);
+              const chunks = [];
+              recorder.ondataavailable = event => chunks.push(event.data);
+              await new Promise((resolve, reject) => {
+                recorder.onerror = event => reject(event.error);
+                recorder.onstop = resolve;
+                recorder.start();
+                setTimeout(() => recorder.stop(), 420);
+              });
+              const blob = new Blob(chunks, { type: recorder.mimeType });
+              const context = new OfflineAudioContext(1, 8000, 8000);
+              const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+              return decoded.getChannelData(0).some(sample => Math.abs(sample) > .025);
+            }"""), "replayed track should contain a real audio signal"
+
+            # A deliberate mute survives keyboard replay; normal resumes do
+            # not reload the source or change the seek position.
+            page.evaluate("""() => {
+              const media = document.querySelector('.player-audio');
+              media.muted = true;
+            }""")
+            page.wait_for_function("document.querySelector('.player-audio').ended")
+            page.keyboard.press("Space")
+            page.wait_for_function("!document.querySelector('.player-audio').paused")
+            assert page.evaluate("window.replayLoads") == 2
+            assert page.evaluate("document.querySelector('.player-audio').muted")
+            print("OK: natural EOF button and keyboard replay, fresh decoder, decoded audio signal, and mute/volume preserved")
 
             accent = "getComputedStyle(document.documentElement).getPropertyValue('--player-accent').trim()"
             assert page.evaluate(accent) == "#249ee4"
@@ -132,6 +189,8 @@ def main() -> None:
 
             print("OK: Player pause first-click, hover controls, accent sync, and fullscreen re-entry")
             page.close()
+            if os.environ.get("CDM_PLAYER_ONLY") == "1":
+                return
 
             preparation = context.new_page()
             preparation.goto(
