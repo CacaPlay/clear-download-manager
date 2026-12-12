@@ -1,4 +1,5 @@
 """Exercise the real Downloads/Settings UI in Chromium with stubbed native IPC."""
+from contextlib import ExitStack
 import functools
 import http.server
 import os
@@ -10,10 +11,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-with http.server.ThreadingHTTPServer(
+class FixtureServer(http.server.ThreadingHTTPServer):
+    daemon_threads = False
+
+with FixtureServer(
     ('127.0.0.1', 0), functools.partial(Handler, directory=os.environ.get('CDM_WEB_ROOT', 'dist'))
-) as server:
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+) as server, ExitStack() as cleanup:
+    server_thread = threading.Thread(target=server.serve_forever, name='player-fixture')
+    server_thread.start()
+    # Stop serving, then join the loop; FixtureServer also joins requests.
+    cleanup.callback(server_thread.join)
+    cleanup.callback(server.shutdown)
     base = f'http://127.0.0.1:{server.server_port}'
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get('CDM_PW_BINARY'), args=[] if os.name == 'nt' else ['--disable-gpu', '--disable-software-rasterizer', '--single-process'])

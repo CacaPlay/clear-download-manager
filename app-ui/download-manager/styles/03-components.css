@@ -1737,14 +1737,15 @@
    the logo or add a second surface behind it. */
 .dm-host .dm-brand-logo.dm-brand-mark,
 .dm-host .dm-brand-logo {
-  width:2.7rem!important;
-  height:2.7rem!important;
+  width:var(--dm-brand-mark-size, 2.7rem)!important;
+  height:var(--dm-brand-mark-size, 2.7rem)!important;
   padding:0!important;
   border:0!important;
   border-radius:0!important;
   background:transparent!important;
   box-shadow:none!important;
 }
+.dm-host .dm-zen-nav .dm-brand-logo { --dm-brand-mark-size: 2.97rem; }
 
 /* Unified-link preview and news presentation. These rules stay in the
    component owner and consume the existing Download Manager tokens. */
