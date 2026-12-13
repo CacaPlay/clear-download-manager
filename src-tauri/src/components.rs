@@ -22,6 +22,8 @@ mod tests;
 
 pub(crate) mod catalog_key;
 pub(crate) mod distribution;
+#[cfg(target_os = "linux")]
+mod linux_test;
 
 const COMPONENT_SCHEMA_VERSION: u32 = 1;
 const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
@@ -281,6 +283,10 @@ pub(crate) struct RuntimePins {
 
 impl RuntimePins {
     pub(crate) fn embedded() -> Result<Self, ComponentError> {
+        #[cfg(target_os = "linux")]
+        if crate::is_test_edition() {
+            return linux_test::runtime_pins();
+        }
         let mut pins =
             Self::from_runtime_manifest(include_str!("../resources/bin/runtime-manifest.json"))?;
         if let (Some(hash), Some(size)) = (
@@ -737,7 +743,7 @@ impl ComponentManager {
             .lock()
             .ok()
             .and_then(|items| items.get(&id).copied());
-        let test_package_bytes = self.local_test_torrent_package_bytes(id);
+        let test_package_bytes = self.local_test_package_bytes(id);
         let available_version = if test_package_bytes.is_some() {
             None
         } else {
@@ -835,7 +841,14 @@ impl ComponentManager {
         status
     }
 
-    fn local_test_torrent_package_bytes(&self, id: ComponentId) -> Option<u64> {
+    fn local_test_package_bytes(&self, id: ComponentId) -> Option<u64> {
+        #[cfg(target_os = "linux")]
+        if crate::is_test_edition() {
+            return linux_test::bundle(id)
+                .ok()
+                .flatten()
+                .map(|bundle| bundle.package_bytes);
+        }
         if id != ComponentId::TorrentEngine || self.pins.pin(RuntimeArtifact::Libtorrent).is_none()
         {
             return None;
@@ -848,7 +861,7 @@ impl ComponentManager {
 
     pub(crate) fn component_prompt_info(&self, capability: Capability) -> ComponentPromptInfo {
         let component_id = capability.component();
-        let test_bytes = self.local_test_torrent_package_bytes(component_id);
+        let test_bytes = self.local_test_package_bytes(component_id);
         let package_bytes = test_bytes.or_else(|| {
             self.catalog_cache
                 .lock()
@@ -876,6 +889,10 @@ impl ComponentManager {
     }
 
     pub(crate) fn refresh_component_catalog(&self) -> Result<Vec<ComponentStatus>, ComponentError> {
+        #[cfg(target_os = "linux")]
+        if crate::is_test_edition() {
+            return Ok(self.list_components());
+        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -922,6 +939,12 @@ impl ComponentManager {
     where
         F: FnMut(ComponentInstallProgress),
     {
+        #[cfg(target_os = "linux")]
+        if crate::is_test_edition() {
+            return Err(ComponentError::InvalidPackage(
+                "CDM Linux Test uses only its pinned local component packages".into(),
+            ));
+        }
         if id == ComponentId::TorrentEngine && self.pins.pin(RuntimeArtifact::Libtorrent).is_some()
         {
             return Err(ComponentError::InvalidPackage(
@@ -1636,6 +1659,20 @@ impl ComponentManager {
             }
         }
         let package_sha256 = hash_file(package_path)?;
+        #[cfg(target_os = "linux")]
+        if crate::is_test_edition() {
+            let expected = linux_test::bundle(manifest.id)?.ok_or_else(|| {
+                ComponentError::InvalidPackage("No pinned Linux Test package".into())
+            })?;
+            if package_sha256 != expected.package_sha256
+                || metadata.len() != expected.package_bytes
+                || manifest != expected.manifest
+            {
+                return Err(ComponentError::InvalidPackage(
+                    "Package differs from the pinned Linux Test bundle".into(),
+                ));
+            }
+        }
         Ok(ValidatedPackage {
             path: package_path.to_path_buf(),
             manifest,
@@ -1749,6 +1786,16 @@ impl ComponentManager {
         reject_reparse_path(&manifest_path)?;
         let manifest: ComponentPackageManifest = serde_json::from_slice(&fs::read(manifest_path)?)
             .map_err(|error| ComponentError::InvalidManifest(error.to_string()))?;
+        #[cfg(target_os = "linux")]
+        if crate::is_test_edition() {
+            let approved = linux_test::bundle(id)?.filter(|expected| {
+                expected.manifest == manifest
+                    && Some(expected.package_sha256.as_str()) == pointer.package_sha256.as_deref()
+            });
+            if approved.is_none() || catalog_pin.is_some() {
+                return Err(ComponentError::Corrupted(id));
+            }
+        }
         let pins = catalog_pin.unwrap_or_else(|| (*self.pins).clone());
         if id == ComponentId::TorrentEngine
             && self.pins.pin(RuntimeArtifact::Libtorrent).is_some()
@@ -2077,6 +2124,11 @@ fn extract_validated_files(
             return Err(ComponentError::HashMismatch {
                 filename: file.name.clone(),
             });
+        }
+        #[cfg(target_os = "linux")]
+        if crate::is_test_edition() {
+            use std::os::unix::fs::PermissionsExt;
+            output.set_permissions(fs::Permissions::from_mode(0o700))?;
         }
     }
     Ok(())

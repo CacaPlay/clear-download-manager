@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Clear Download Manager Test",
+  "mainBinaryName": "clear-download-manager-test",
+  "identifier": "lat.cacaplay.cacatools.downloadmanager.test",
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "Clear Download Manager Test",
+      "width": 1123,
+      "height": 714,
+      "minWidth": 1123,
+      "minHeight": 714,
+      "decorations": true,
+      "resizable": true,
+      "center": true,
+      "visible": false
+    }]
+  },
+  "bundle": {
+    "targets": ["deb"],
+    "createUpdaterArtifacts": false,
+    "resources": ["resources/licenses/*"],
+    "linux": {
+      "deb": {
+        "section": "net",
+        "desktopTemplate": "linux/test.desktop.hbs",
+        "depends": ["xdg-utils"]
+      }
+    }
+  },
+  "plugins": {
+    "updater": null
+  }
+}

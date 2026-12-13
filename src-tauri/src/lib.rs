@@ -1025,11 +1025,21 @@ struct PlaylistAlternativeInput {
 }
 
 pub fn run_native_messaging_host() {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = extension_bridge::prepare_linux_extension_bridge() {
+        eprintln!("Could not open the Linux CDM profile: {error}");
+        return;
+    }
     app::bootstrap::run_native_messaging_host();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = extension_bridge::prepare_linux_extension_bridge() {
+        eprintln!("Could not open the Linux CDM profile: {error}");
+        return;
+    }
     app::bootstrap::run();
 }
 

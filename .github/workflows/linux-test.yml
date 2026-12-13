@@ -1,0 +1,91 @@
+name: Debian Test
+
+on:
+  push:
+    branches: [test/cdm-linux]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: debian-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debian:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container:
+      image: debian:13-slim
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Install Debian build and desktop dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential file \
+            pkg-config cmake ninja-build python3 libssl-dev libboost-json-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
+            xvfb xauth xdotool xdg-utils desktop-file-utils dbus-x11 fonts-dejavu-core
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Rust
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+      - name: Fast source gates
+        run: |
+          npm ci
+          npm run check:manifest
+          npm run build:web
+          npm run test:media-download-regressions
+          node --test scripts/validation/linux-test-packaging.test.mjs
+          python3 -B scripts/validation/linux-test-components.test.py
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib
+      - name: Package and validate a Linux-only libtorrent build
+        run: |
+          cmake -S tools/torrent-engine -B output/linux-engine -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCDM_ENGINE_VERSION=2.1.3 -DBoost_USE_STATIC_LIBS=ON
+          cmake --build output/linux-engine --parallel 3
+          strip --strip-unneeded output/linux-engine/cdm-torrent-engine
+          python3 -B tools/torrent-engine/tests/smoke.py output/linux-engine/cdm-torrent-engine
+          printf '{"libtorrent":"2.1.3"}\n' > output/linux-engine/versions.json
+          python3 -B scripts/package-linux-test-components.py output/linux-engine \
+            output/linux-engine/versions.json output/linux-test --kind torrent-engine
+      - name: Build an isolated Debian diagnostics package
+        env:
+          CDM_LINUX_TEST_PINS_FILE: output/linux-test/linux-test-component-pins.json
+        run: |
+          scripts/build-linux-test.sh --debug
+          shopt -s nullglob
+          packages=(src-tauri/target/debug/bundle/deb/*.deb)
+          test "${#packages[@]}" = 1
+          test "$(dpkg-deb -f "${packages[0]}" Package)" = clear-download-manager-test
+          test "$(dpkg-deb -f "${packages[0]}" Architecture)" = amd64
+          dpkg -i "${packages[0]}"
+          mapfile -t desktops < <(dpkg-query -L clear-download-manager-test | grep '/applications/.*[.]desktop$')
+          test "${#desktops[@]}" = 1
+          desktop-file-validate "${desktops[0]}"
+      - name: Start the installed app on the Debian desktop as a normal user
+        run: |
+          useradd -M cdm-test
+          install -m 0755 scripts/validation/linux-installed-smoke.sh /tmp/cdm-linux-smoke
+          runuser -u cdm-test -- dbus-run-session -- xvfb-run -a /tmp/cdm-linux-smoke
+      - name: Verify transfer and recheck with the native Linux engine
+        run: |
+          python3 -B tools/torrent-engine/tests/loopback.py output/linux-engine/cdm-torrent-engine
+          python3 -B tools/torrent-engine/tests/loopback.py output/linux-engine/cdm-torrent-engine --existing-files-only

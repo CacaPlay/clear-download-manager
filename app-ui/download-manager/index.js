@@ -15,8 +15,9 @@ export { clearDownloadManagerSearchState, getDownloadManagerPreferences, setOpti
 export { isTransientUiOpen } from './state.js';
 export { forceDownloadManagerAllView, virtualizedListPolicy } from './state.js';
 
-export function openLocalTorrentIntake(path) {
-  if (torrentSourceKind(path) !== 'file') return false;
+export function openLocalTorrentIntake(path, { allowMagnet = false } = {}) {
+  const kind = torrentSourceKind(path);
+  if (kind !== 'file' && !(allowMagnet && kind === 'magnet')) return false;
   if (runtimeState.modal) return null;
   syncPreferences({ section: 'torrents' });
   setTorrentSource(runtimeState, path);

@@ -560,6 +560,62 @@ fn ensure_extension_host_registration() -> Result<bool, String> {
     Ok(false)
 }
 
+#[cfg(target_os = "linux")]
+fn linux_bridge_path(
+    xdg_data: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let root = xdg_data
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            home.map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join(".local/share"))
+        })?;
+    let profile = if crate::is_test_edition() {
+        "lat.cacaplay.cacatools.downloadmanager.test"
+    } else if cfg!(feature = "qa-component-manager") {
+        "lat.cacaplay.cleardownloadmanager.qa"
+    } else {
+        "lat.cacaplay.cacatools.downloadmanager"
+    };
+    Some(root.join(profile).join("ExtensionBridge"))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_linux_extension_bridge() -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let path =
+        linux_bridge_path(env::var_os("XDG_DATA_HOME"), env::var_os("HOME")).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Missing absolute XDG_DATA_HOME and HOME",
+            )
+        })?;
+    fs::create_dir_all(path.parent().expect("bridge profile parent"))?;
+    match fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "CDM bridge must be a private directory",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn bridge_root() -> PathBuf {
+    linux_bridge_path(env::var_os("XDG_DATA_HOME"), env::var_os("HOME"))
+        .expect("Linux bridge profile checked during startup")
+}
+
+#[cfg(not(target_os = "linux"))]
 fn bridge_root() -> PathBuf {
     let root = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -684,23 +740,56 @@ fn local_torrent_launch_path(args: &[std::ffi::OsString]) -> Option<&str> {
     .then_some(path)
 }
 
-pub fn queue_shell_torrent_activation() -> Result<bool, String> {
-    if !cfg!(windows) {
-        return Ok(false);
+#[cfg(target_os = "linux")]
+fn linux_desktop_torrent_source(args: &[std::ffi::OsString]) -> Option<String> {
+    let [flag, source] = args else { return None };
+    if flag != "--open-torrent" {
+        return None;
     }
+    let source = source.to_str()?;
+    if source
+        .get(..8)
+        .is_some_and(|value| value.eq_ignore_ascii_case("magnet:?"))
+    {
+        return Some(source.to_owned());
+    }
+    let path = if source.starts_with("file:") {
+        let url = url::Url::parse(source).ok()?;
+        if url.host_str().is_some() || url.query().is_some() || url.fragment().is_some() {
+            return None;
+        }
+        url.to_file_path().ok()?.into_os_string()
+    } else {
+        source.into()
+    };
+    local_torrent_launch_path(&[path]).map(str::to_owned)
+}
+
+pub fn queue_shell_torrent_activation() -> Result<bool, String> {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
-    let Some(path) = local_torrent_launch_path(&args) else {
+    let (source, origin) = if cfg!(windows) {
+        (
+            local_torrent_launch_path(&args).map(str::to_owned),
+            "windows-file-open",
+        )
+    } else {
+        #[cfg(target_os = "linux")]
+        {
+            (linux_desktop_torrent_source(&args), "linux-desktop-open")
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return Ok(false);
+        }
+    };
+    let Some(source) = source else {
         return Ok(false);
     };
-    let (path, kind, _) = crate::torrents::normalize_torrent_source(path)?;
-    if kind != "file" {
+    let (source, kind, _) = crate::torrents::normalize_torrent_source(&source)?;
+    if kind != "file" && origin != "linux-desktop-open" {
         return Ok(false);
     }
-    write_request(
-        "open_local_torrent",
-        json!({ "path": path }),
-        "windows-file-open",
-    )?;
+    write_request("open_local_torrent", json!({ "path": source }), origin)?;
     Ok(true)
 }
 
@@ -1213,6 +1302,29 @@ mod tests {
         ] {
             assert_eq!(local_torrent_launch_path(&invalid), None);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_shell_decodes_a_local_uri_and_accepts_one_magnet() {
+        let decode =
+            |input: &str| linux_desktop_torrent_source(&["--open-torrent".into(), input.into()]);
+        assert_eq!(
+            decode("file:///tmp/Acute%20name%20%C3%B1.TORRENT").as_deref(),
+            Some("/tmp/Acute name ñ.TORRENT")
+        );
+        assert!(decode("file://example.com/tmp/file.torrent").is_none());
+        assert!(decode("file:///tmp/file.torrent?x=y").is_none());
+        assert!(decode("https://example.com/file.torrent").is_none());
+        assert!(decode("/tmp/example.txt").is_none());
+        assert_eq!(
+            decode("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567").as_deref(),
+            Some("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+        );
+        assert!(linux_bridge_path(Some("relative".into()), None).is_none());
+        assert!(linux_bridge_path(Some("/isolated/data".into()), None)
+            .unwrap()
+            .starts_with("/isolated/data"));
     }
 
     #[test]

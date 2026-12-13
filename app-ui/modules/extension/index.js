@@ -239,8 +239,9 @@ async function processExtensionBridgeRequests() {
     }
     const payload = request.payload || {};
     if (request.action === 'open_local_torrent') {
-      const opened = request.origin === 'windows-file-open'
-        ? extensionContext.openLocalTorrentIntake?.(payload.path)
+      const fromLinuxDesktop = request.origin === 'linux-desktop-open';
+      const opened = request.origin === 'windows-file-open' || fromLinuxDesktop
+        ? extensionContext.openLocalTorrentIntake?.(payload.path, { allowMagnet: fromLinuxDesktop })
         : false;
       appState.extensionBridgePendingRequest = opened === null ? request : null;
       if (opened) {

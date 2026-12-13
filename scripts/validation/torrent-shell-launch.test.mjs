@@ -49,3 +49,33 @@ test('NSIS advertises distinct candidates and does not replace the default', () 
   assert.match(registration, /--open-torrent "%1"/);
   assert.doesNotMatch(registration, /UserChoice|Classes\\\.torrent"\s+""/);
 });
+
+test('Linux shell file and magnet open confirmation without starting a download', async () => {
+  const windowBefore = globalThis.window;
+  globalThis.window = {setTimeout: callback => setTimeout(callback, 0)};
+  try {
+    for (const source of ['/tmp/Linux image ñ.torrent', 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567']) {
+      const app = { activeSection: 'Settings', backgroundLaunch: true };
+      const commands = [];
+      configureExtension({
+        getAppState: () => app,
+        openLocalTorrentIntake,
+        invoke: async cmd => {
+          commands.push(cmd);
+          return cmd === 'drain_extension_bridge_requests'
+            ? [{action:'open_local_torrent', origin:'linux-desktop-open', payload:{path:source}}]
+            : undefined;
+        }
+      });
+      runtimeState.modal = '';
+      await processExtensionBridgeRequests();
+      assert.equal(runtimeState.modal, 'torrent');
+      assert.equal(runtimeState.torrentSource, source);
+      assert.equal(runtimeState.preferences.section, 'torrents');
+      assert.deepEqual(commands, ['drain_extension_bridge_requests','wake_main_window','wake_main_window']);
+    }
+  } finally {
+    runtimeState.modal = '';
+    globalThis.window = windowBefore;
+  }
+});
