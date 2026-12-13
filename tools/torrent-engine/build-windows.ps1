@@ -57,6 +57,8 @@ function Copy-CdmBoostNotices {
     if ('boost-json' -cnotin $ports) { throw "Missing boost-json in the installed $Triplet inventory." }
     $share = Join-Path $Installed "$Triplet/share"
     foreach ($port in ($ports | Sort-Object -Unique)) {
+        # The pinned vcpkg port is an uninstall/CMake helper, not runtime code.
+        if ($port -ceq 'boost-uninstall') { continue }
         Copy-Item -LiteralPath (Join-Path $share "$port/copyright") -Destination (Join-Path $Notices "$port.txt")
     }
 }
@@ -88,37 +90,6 @@ Invoke-Checked 'cmake' @(
     '-DVCPKG_TARGET_TRIPLET=x64-windows-static', "-DVCPKG_INSTALLED_DIR=$installed",
     "-DCDM_ENGINE_VERSION=$Version"
 )
-Invoke-Checked 'cmake' @('--build', $build, '--config', 'Release', '--parallel', '4', '--target', 'cdm-torrent-engine')
-$exe = Join-Path $build 'Release/cdm-torrent-engine.exe'
-
-# Locate dumpbin alongside the exact linker saved by CMake.
-$linker = Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^CMAKE_LINKER:FILEPATH=(.+)$'
-if (-not $linker) { throw 'CMake did not report an MSVC linker path.' }
-$dumpbin = Join-Path (Split-Path $linker.Matches[0].Groups[1].Value) 'dumpbin.exe'
-$binary = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
-try {
-    if ($binary.ReadUInt16() -ne 0x5A4D) { throw 'Engine has no DOS image header.' }
-    $binary.BaseStream.Position = 0x3C
-    $binary.BaseStream.Position = $binary.ReadUInt32()
-    if ($binary.ReadUInt32() -ne 0x4550 -or $binary.ReadUInt16() -ne 0x8664) {
-        throw 'Engine is not an x64 PE.'
-    }
-} finally {
-    $binary.Dispose()
-}
-$dependencies = @(Invoke-Checked $dumpbin @('/DEPENDENTS', $exe) |
-    ForEach-Object { if ($_ -match '^\s+([a-zA-Z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } } |
-    Sort-Object -Unique)
-if ($dependencies.Count -eq 0) { throw 'Could not read PE imports.' }
-foreach ($dll in $dependencies) {
-    if ($dll -match '^(vcruntime|msvcp|msvcr|concrt|libcrypto|libssl|boost|libtorrent|torrent-rasterbar)') {
-        throw "Unexpected runtime dependency in a static build: $dll"
-    }
-    if ($dll -notmatch '^api-ms-win-' -and !(Test-Path -LiteralPath (Join-Path "$env:windir/System32" $dll))) {
-        throw "Runtime DLL is not part of the Windows host: $dll"
-    }
-}
-
 $stamp = [guid]::NewGuid().ToString('N')
 $staging = Join-Path $BuildRoot "staging-$stamp"
 $pending = Join-Path $OutputDir ".pending-$stamp.zip"
@@ -127,6 +98,45 @@ $zipMetadata = [System.IO.Path]::ChangeExtension($zip, '.json')
 try {
     $notices = Join-Path $staging 'licenses'
     New-Item -ItemType Directory -Path $notices | Out-Null
+    $source = Join-Path $build '_deps/libtorrent-src'
+    Copy-Item -LiteralPath (Join-Path $source 'COPYING') -Destination (Join-Path $notices 'libtorrent.txt')
+    Copy-Item -LiteralPath (Join-Path $source 'deps/try_signal/LICENSE') -Destination (Join-Path $notices 'try_signal.txt')
+    $shared = Join-Path $installed 'x64-windows-static/share'
+    Copy-Item -LiteralPath (Join-Path $shared 'openssl/copyright') -Destination (Join-Path $notices 'openssl.txt')
+    Copy-CdmBoostNotices $installed 'x64-windows-static' $notices
+    Write-Host "Third-party notices verified; compiling the torrent engine."
+
+    Invoke-Checked 'cmake' @('--build', $build, '--config', 'Release', '--parallel', '4', '--target', 'cdm-torrent-engine')
+    $exe = Join-Path $build 'Release/cdm-torrent-engine.exe'
+
+    # Locate dumpbin alongside the exact linker saved by CMake.
+    $linker = Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^CMAKE_LINKER:FILEPATH=(.+)$'
+    if (-not $linker) { throw 'CMake did not report an MSVC linker path.' }
+    $dumpbin = Join-Path (Split-Path $linker.Matches[0].Groups[1].Value) 'dumpbin.exe'
+    $binary = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+    try {
+        if ($binary.ReadUInt16() -ne 0x5A4D) { throw 'Engine has no DOS image header.' }
+        $binary.BaseStream.Position = 0x3C
+        $binary.BaseStream.Position = $binary.ReadUInt32()
+        if ($binary.ReadUInt32() -ne 0x4550 -or $binary.ReadUInt16() -ne 0x8664) {
+            throw 'Engine is not an x64 PE.'
+        }
+    } finally {
+        $binary.Dispose()
+    }
+    $dependencies = @(Invoke-Checked $dumpbin @('/DEPENDENTS', $exe) |
+        ForEach-Object { if ($_ -match '^\s+([a-zA-Z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } } |
+        Sort-Object -Unique)
+    if ($dependencies.Count -eq 0) { throw 'Could not read PE imports.' }
+    foreach ($dll in $dependencies) {
+        if ($dll -match '^(vcruntime|msvcp|msvcr|concrt|libcrypto|libssl|boost|libtorrent|torrent-rasterbar)') {
+            throw "Unexpected runtime dependency in a static build: $dll"
+        }
+        if ($dll -notmatch '^api-ms-win-' -and !(Test-Path -LiteralPath (Join-Path "$env:windir/System32" $dll))) {
+            throw "Runtime DLL is not part of the Windows host: $dll"
+        }
+    }
+
     $stagedExe = Join-Path $staging 'cdm-torrent-engine.exe'
     Copy-Item -LiteralPath $exe -Destination $stagedExe
 
@@ -144,12 +154,6 @@ try {
         throw 'Packaged executable did not report libtorrent 2.1.3.'
     }
 
-    $source = Join-Path $build '_deps/libtorrent-src'
-    Copy-Item -LiteralPath (Join-Path $source 'COPYING') -Destination (Join-Path $notices 'libtorrent.txt')
-    Copy-Item -LiteralPath (Join-Path $source 'deps/try_signal/LICENSE') -Destination (Join-Path $notices 'try_signal.txt')
-    $shared = Join-Path $installed 'x64-windows-static/share'
-    Copy-Item -LiteralPath (Join-Path $shared 'openssl/copyright') -Destination (Join-Path $notices 'openssl.txt')
-    Copy-CdmBoostNotices $installed 'x64-windows-static' $notices
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
         $staging, $pending, [System.IO.Compression.CompressionLevel]::Optimal, $false)
     $metadata = [ordered]@{
