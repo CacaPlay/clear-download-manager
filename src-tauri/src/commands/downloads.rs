@@ -130,6 +130,31 @@ pub(crate) async fn accept_browser_download_capture(
 }
 
 #[tauri::command]
+pub(crate) async fn renew_http_download_link(
+    id: i64,
+    replacement: String,
+    app: AppHandle,
+    state: State<'_, LocalState>,
+) -> Result<(), String> {
+    let db_path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::downloads::renew_http_download_link(&db_path, id, &replacement)
+    })
+    .await
+    .map_err(|_| "http_renew_busy".to_string())??;
+    crate::downloads::resume_download_worker_when_idle(
+        state.db_path.clone(),
+        state.active_downloads.clone(),
+        id,
+    );
+    let _ = app.emit(
+        "download-state-changed",
+        serde_json::json!({ "job_id": id, "status": "queued" }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) fn set_job_status(
     id: i64,
     status: String,

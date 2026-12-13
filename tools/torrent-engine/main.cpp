@@ -16,10 +16,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -274,6 +277,36 @@ bool persist(lt::session& session, const lt::torrent_handle& h, const fs::path& 
     return false;
 }
 
+using FilePriorities = std::map<int, lt::download_priority_t>;
+
+FilePriorities priorities(const j::value& map) {
+    FilePriorities result;
+    if (!map.is_object() || map.as_object().size() > max_files)
+        throw std::runtime_error("invalid_file_priorities");
+    for (const auto& entry : map.as_object()) {
+        const std::string key(entry.key());
+        if (key.empty() || key.size() > 5
+            || !std::all_of(key.begin(),key.end(),[](char c){ return c >= '0' && c <= '9'; }))
+            throw std::runtime_error("invalid_file_priorities");
+        const auto index = std::stoi(key);
+        const auto priority = j::value_to<int>(entry.value());
+        if (static_cast<std::size_t>(index) >= max_files || (priority != 1 && priority != 7)
+            || !result.emplace(index, lt::download_priority_t{static_cast<std::uint8_t>(priority)}).second)
+            throw std::runtime_error("invalid_file_priorities");
+    }
+    return result;
+}
+
+struct PriorityUpdate {
+    std::uint64_t revision;
+    FilePriorities desired;
+};
+struct Commands {
+    std::atomic_bool stop{false};
+    std::mutex mutex;
+    std::optional<PriorityUpdate> pending;
+};
+
 void run(const j::object& start) {
     const auto kind = str(start,"source_kind");
     const auto src = str(start,"source");
@@ -294,6 +327,10 @@ void run(const j::object& start) {
                 throw std::runtime_error("invalid_selection");
         }
     }
+    const auto initial = start.if_contains("file_priorities");
+    if (initial && (kind != "file" || selected.empty()))
+        throw std::runtime_error("invalid_file_priorities");
+    const auto initial_priorities = initial ? priorities(*initial) : FilePriorities{};
     lt::add_torrent_params plan;
     if (kind == "file") {
         plan.ti = load_file(absolute(src));
@@ -322,7 +359,7 @@ void run(const j::object& start) {
     plan.storage_mode = lt::storage_mode_sparse;
     plan.flags &= ~(lt::torrent_flags::auto_managed|lt::torrent_flags::paused);
     if (!plan.ti) plan.flags |= lt::torrent_flags::upload_mode | lt::torrent_flags::default_dont_download;
-    auto apply_selection = [&](const lt::torrent_info& ti) {
+    auto apply_selection = [&](const lt::torrent_info& ti, const FilePriorities& desired) {
         static_cast<void>(inspect(ti,dest));
         const auto& store = ti.layout();
         auto prio = std::vector<lt::download_priority_t>(static_cast<std::size_t>(store.num_files()),lt::dont_download);
@@ -333,9 +370,15 @@ void run(const j::object& start) {
             if (static_cast<std::size_t>(i) >= prio.size() || prio[static_cast<std::size_t>(i)] == lt::dont_download)
                 throw std::runtime_error("invalid_selection");
         }
+        for (const auto& entry : desired) {
+            const auto i = static_cast<std::size_t>(entry.first);
+            if (i >= prio.size() || prio[i] == lt::dont_download)
+                throw std::runtime_error("invalid_file_priorities");
+            prio[i] = entry.second;
+        }
         return prio;
     };
-    if (plan.ti) plan.file_priorities = apply_selection(*plan.ti);
+    if (plan.ti) plan.file_priorities = apply_selection(*plan.ti,initial_priorities);
     lt::settings_pack options;
     options.set_str(lt::settings_pack::listen_interfaces,"0.0.0.0:0,[::]:0");
     options.set_bool(lt::settings_pack::enable_lsd,false);
@@ -357,14 +400,28 @@ void run(const j::object& start) {
     if (up) h.set_upload_limit(up);
     if (peers) h.set_max_connections(peers);
     bool metadata_ok = static_cast<bool>(plan.ti);
-    auto signal = std::make_shared<std::atomic_bool>(false);
-    std::thread([signal] {
+    auto incoming = std::make_shared<Commands>();
+    std::thread([incoming, allow_priorities=initial != nullptr] {
         try {
-            auto command = j::parse(line()).as_object();
-            if (str(command,"command") != "stop") { *signal = true; return; }
+            for (;;) {
+                const auto command = j::parse(line()).as_object();
+                const auto verb = str(command,"command");
+                if (verb == "stop") break;
+                if (verb != "set_priorities" || !allow_priorities)
+                    throw std::runtime_error("invalid_command");
+                auto desired = priorities(command.at("file_priorities"));
+                const auto revision = j::value_to<std::uint64_t>(command.at("revision"));
+                if (revision == 0) throw std::runtime_error("invalid_priority_revision");
+                std::lock_guard guard(incoming->mutex);
+                if (incoming->pending) throw std::runtime_error("priority_update_in_flight");
+                incoming->pending = PriorityUpdate{revision,std::move(desired)};
+            }
         } catch (const std::exception&) {}
-        *signal = true;
+        incoming->stop = true;
     }).detach();
+    if (initial) send({{"event","priority_applied"},{"revision",0}});
+    std::optional<std::pair<std::uint64_t,std::vector<lt::download_priority_t>>> applying;
+    std::uint64_t last_priority_revision = 0;
     auto seed_end = clock_type::time_point::max();
     auto report_at = clock_type::time_point::min();
     const auto progress = [&](const lt::torrent_status& s) {
@@ -376,7 +433,7 @@ void run(const j::object& start) {
     for (;;) {
         const auto s = h.status();
         if (s.errc) throw std::runtime_error("torrent_transfer_failed");
-        if (*signal) {
+        if (incoming->stop) {
             h.pause();
             // Downloaded data remains. Resume always rechecks before trusting bytes.
             static_cast<void>(persist(session,h,resume_path));
@@ -386,9 +443,29 @@ void run(const j::object& start) {
         if (!metadata_ok && s.has_metadata) {
             auto ti = h.torrent_file();
             if (!ti || !identities_match(expected,ti->info_hashes())) throw std::runtime_error("metadata_identity_mismatch");
-            h.prioritize_files(apply_selection(*ti));
+            h.prioritize_files(apply_selection(*ti,{}));
             h.unset_flags(lt::torrent_flags::upload_mode | lt::torrent_flags::default_dont_download);
             metadata_ok = true;
+        }
+        if (initial && !s.is_finished) {
+            std::optional<PriorityUpdate> update;
+            {
+                std::lock_guard guard(incoming->mutex);
+                update = std::move(incoming->pending);
+                incoming->pending.reset();
+            }
+            if (update) {
+                if (applying || update->revision <= last_priority_revision)
+                    throw std::runtime_error("invalid_priority_revision");
+                auto desired = apply_selection(*plan.ti,update->desired);
+                h.prioritize_files(desired);
+                applying.emplace(update->revision,std::move(desired));
+            }
+            if (applying && h.get_file_priorities() == applying->second) {
+                last_priority_revision = applying->first;
+                applying.reset();
+                send({{"event","priority_applied"},{"revision",last_priority_revision}});
+            }
         }
         const auto now = clock_type::now();
         if (metadata_ok && s.is_finished && seed_end == clock_type::time_point::max())

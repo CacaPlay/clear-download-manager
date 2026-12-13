@@ -90,6 +90,43 @@ with sync_playwright() as p:
     expect(page.get_by_role('heading',name='Torrents')).to_be_visible()
     expect(page.get_by_text('fake.txt')).to_be_visible()
     expect(page.get_by_text('Not a torrent')).to_have_count(0)
+    splitter = page.get_by_role('separator', name='Resize transfers and details')
+    queue_panel = page.locator('.dm-torrent-jobs')
+    details_panel = page.locator('.dm-torrent-inspector')
+    expect(splitter).to_have_css('cursor', 'row-resize')
+    top_before = queue_panel.bounding_box()['height']
+    bottom_before = details_panel.bounding_box()['height']
+    splitter.hover()
+    page.mouse.down()
+    box = splitter.bounding_box()
+    page.mouse.move(box['x'] + 40, box['y'] + 55, steps=6)
+    page.mouse.up()
+    assert queue_panel.bounding_box()['height'] > top_before + 30
+    assert details_panel.bounding_box()['height'] < bottom_before - 30
+    splitter.press('ArrowUp')
+    assert int(splitter.get_attribute('aria-valuenow')) < top_before + 48
+    splitter.dblclick()
+    assert abs(queue_panel.bounding_box()['height'] - top_before) < 2, (top_before, queue_panel.bounding_box(), splitter.evaluate("el => el.parentElement.style.cssText"))
+
+    name_header = page.locator('th[data-col="name"]')
+    status_header = page.locator('th[data-col="statusLabel"]')
+    col = page.get_by_role('separator', name='Resize column: Name')
+    expect(col).to_have_css('cursor', 'col-resize')
+    name_before = name_header.bounding_box()['width']
+    status_before = status_header.bounding_box()['width']
+    col.hover()
+    page.mouse.down()
+    box = col.bounding_box()
+    page.mouse.move(box['x'] - 45, box['y'] + 8, steps=6)
+    page.mouse.up()
+    assert name_header.bounding_box()['width'] < name_before - 30
+    assert status_header.bounding_box()['width'] > status_before + 30
+    assert abs(page.locator('.dm-torrent-queue td').first.bounding_box()['width'] - name_header.bounding_box()['width']) < 1
+    page.get_by_role('searchbox', name='Search torrents').fill('Fixture A')
+    assert name_header.bounding_box()['width'] < name_before - 30
+    page.get_by_role('searchbox', name='Search torrents').fill('')
+    col.dblclick()
+    assert abs(name_header.bounding_box()['width'] - name_before) < 2
     page.get_by_role('button', name='Open folder').click()
     assert ['reveal_local_file', {'path': 'C:/Downloads/Torrents/Local fixture A'}] in page.evaluate('calls')
     search = page.get_by_role('searchbox', name='Search torrents')
@@ -121,10 +158,14 @@ with sync_playwright() as p:
     connections=page.get_by_role('tab',name='Connections')
     expect(connections).to_be_focused()
     expect(page.get_by_text('Connected seeders',exact=True)).to_be_visible()
-    connections.press('End')
+    connections.press('ArrowRight')
     trackers=page.get_by_role('tab',name='Trackers')
     expect(trackers).to_be_focused()
     expect(page.get_by_text('udp://127.0.0.1:3624')).to_be_visible()
+    trackers.press('End')
+    expect(page.get_by_role('tab',name='Info')).to_be_focused()
+    expect(page.get_by_text('Save location',exact=True)).to_be_visible()
+    page.get_by_role('tab',name='Trackers').click()
 
     page.get_by_role('button',name='Local fixture B',exact=False).click()
     expect(page.get_by_role('heading',name='Local fixture B')).to_be_visible()
@@ -132,7 +173,7 @@ with sync_playwright() as p:
     expect(page.locator('[data-dm-workspace-torrent="3"]')).to_have_attribute('aria-pressed', 'false')
     expect(page.get_by_text('udp://127.0.0.1:3624')).to_be_visible()
     page.evaluate("applyFixture([{id:2,kind:'torrent',title:'Local fixture B',status:'paused'}])")
-    expect(page.locator('[data-dm-workspace-torrent="2"]')).to_contain_text('Paused')
+    expect(page.locator('[data-dm-workspace-torrent="2"]').locator('xpath=ancestor::tr').locator('[data-dm-torrent-state]')).to_contain_text('Paused')
     expect(page.locator('[data-dm-workspace-torrent="2"]')).to_be_focused()
     page.get_by_role('tab',name='Files').click()
     page.get_by_role('checkbox',name='fake.txt').uncheck()
@@ -172,16 +213,31 @@ with sync_playwright() as p:
     page.get_by_role('tab', name='Files').click()
     expect(page.get_by_text('fake.txt')).to_be_visible()
     page.evaluate("""applyFixture([
-      {id:5,kind:'torrent',title:'Linux image',status:'running',progress:42,speedBps:3276800,destination:'C:/Downloads/Torrents/Linux image'},
+      {id:5,kind:'torrent',title:'Linux image',status:'running',progress:42,speedBps:3276800,etaSeconds:252,destination:'C:/Downloads/Torrents/Linux image'},
       {id:4,kind:'torrent',title:'Open media collection',status:'paused',progress:67},
       {id:2,kind:'torrent',title:'Project archive',status:'completed'}
     ])""")
     page.locator('[data-dm-workspace-torrent="5"]').click()
     expect(page.get_by_role('heading', name='Linux image')).to_be_visible()
     expect(page.get_by_text('linux-desktop.iso')).to_be_visible()
-    meter = page.locator('[data-dm-workspace-torrent="5"] progress')
+    columns = page.locator('.dm-torrent-queue thead th').all_text_contents()
+    assert columns[:3] == ['Name', 'Status', 'Size'], columns
+    row = page.locator('[data-dm-workspace-torrent="5"]')
+    expect(row.locator('[data-file-asset="disk"]')).to_be_visible()
+    expect(row.locator('xpath=ancestor::tr').locator('[data-dm-torrent-state]')).to_have_text('Downloading')
+    expect(page.locator('.dm-torrent-file-table [data-file-asset="pdf"]')).to_be_visible()
+
+    transfer_table = page.get_by_role('table', name='Transfers')
+    expect(transfer_table.get_by_role('columnheader', name='Progress')).to_be_visible()
+    expect(transfer_table.get_by_role('columnheader', name='Speed')).to_be_visible()
+    expect(transfer_table.get_by_role('columnheader', name='ETA')).to_be_visible()
+    first_row = transfer_table.get_by_role('row').filter(has_text='Linux image')
+    expect(first_row.locator('.dm-torrent-queue-eta')).to_have_text('4m 12s')
+    expect(first_row.locator('[data-icon="magnet"]')).to_have_count(0)
+    assert page.locator('.dm-torrent-inspector').evaluate("e => e.getBoundingClientRect().top > e.previousElementSibling.getBoundingClientRect().top")
+    meter = first_row.get_by_role('progressbar')
     expect(meter).to_be_visible()
-    assert meter.evaluate('e => e.value') == 42
+    expect(meter).to_have_attribute('aria-valuenow', '42')
     expect(page.locator('[data-dm-torrent-count]')).to_have_text('3')
 
     pause = page.get_by_role('button', name='Pause: Linux image')
@@ -195,7 +251,7 @@ with sync_playwright() as p:
     resume = page.get_by_role('button', name='Resume: Linux image')
     expect(resume).to_be_focused()
     expect(page.get_by_role('heading', name='Linux image')).to_be_visible()
-    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('Paused')
+    expect(page.locator('[data-dm-workspace-torrent="5"]').locator('xpath=ancestor::tr').locator('[data-dm-torrent-state]')).to_contain_text('Paused')
     expect(page.get_by_role('button', name='Resume: Project archive')).to_have_count(0)
 
     page.evaluate('window.statusFailure = true')
@@ -203,14 +259,14 @@ with sync_playwright() as p:
     page.evaluate('finishStatus()')
     expect(resume).to_be_focused()
     expect(resume).to_have_attribute('aria-disabled', 'false')
-    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('Paused')
+    expect(page.locator('[data-dm-workspace-torrent="5"]').locator('xpath=ancestor::tr').locator('[data-dm-torrent-state]')).to_contain_text('Paused')
     assert 'Fixture status error' in page.evaluate('toasts.at(-1)[0]')
 
     page.evaluate('window.statusFailure = false')
     resume.press('Enter')
     page.evaluate('finishStatus()')
     expect(pause).to_be_focused()
-    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('Downloading')
+    expect(page.locator('[data-dm-workspace-torrent="5"]').locator('xpath=ancestor::tr').locator('[data-dm-torrent-state]')).to_contain_text('Downloading')
     other_resume = page.get_by_role('button', name='Resume: Open media collection')
     other_resume.press('Enter')
     page.evaluate('finishStatus()')
@@ -218,7 +274,7 @@ with sync_playwright() as p:
     expect(page.get_by_role('heading', name='Linux image')).to_be_visible()
     assert [call[1] for call in page.evaluate('calls') if call[0] == 'set_job_status'][-1] == {'id': 4, 'status': 'running'}
     page.evaluate("""applyFixture([
-      {id:5,kind:'torrent',title:'Linux image',status:'running',progress:42,speedBps:3276800,destination:'C:/Downloads/Torrents/Linux image'},
+      {id:5,kind:'torrent',title:'Linux image',status:'running',progress:42,speedBps:3276800,etaSeconds:252,destination:'C:/Downloads/Torrents/Linux image'},
       {id:4,kind:'torrent',title:'Open media collection',status:'paused',progress:67},
       {id:2,kind:'torrent',title:'Project archive',status:'completed'}
     ])""")
@@ -245,8 +301,8 @@ with sync_playwright() as p:
                 "e => getComputedStyle(e).backgroundColor !== getComputedStyle(e.closest('.dm-host')).backgroundColor"
             )
         selected_row = page.locator('[data-dm-workspace-torrent="5"]')
-        assert selected_row.evaluate('e => getComputedStyle(e.parentElement).borderInlineStartWidth') == '0px'
-        assert selected_row.evaluate("e => getComputedStyle(e.parentElement).backgroundColor !== getComputedStyle(e.closest('.dm-torrent-jobs')).backgroundColor")
+        assert selected_row.evaluate("e => getComputedStyle(e.closest('tr')).borderInlineStartWidth") == '0px'
+        assert selected_row.evaluate("e => getComputedStyle(e.closest('tr')).backgroundColor !== getComputedStyle(e.closest('.dm-torrent-jobs')).backgroundColor")
         button = selected_row
         page.keyboard.press('Tab')
         button.focus()
@@ -259,8 +315,8 @@ with sync_playwright() as p:
     assert content.evaluate('e => e.scrollWidth <= e.clientWidth + 1')
     expect(page.get_by_text('linux-desktop.iso')).to_be_visible()
     page.evaluate("applyFixture([{id:5,kind:'torrent',title:'Linux image',status:'running',stage:'Compartiendo'}])")
-    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('Seeding')
-    expect(page.locator('[data-dm-workspace-torrent="5"]')).to_contain_text('100%')
+    expect(page.locator('[data-dm-workspace-torrent="5"]').locator('xpath=ancestor::tr').locator('[data-dm-torrent-state]')).to_contain_text('Seeding')
+    expect(first_row).to_contain_text('100%')
     pause.focus()
     page.evaluate("applyFixture([{id:5,kind:'torrent',title:'Linux image',status:'completed'}])")
     expect(page.locator('[data-dm-workspace-torrent="5"]')).to_be_focused()
@@ -281,6 +337,55 @@ with sync_playwright() as p:
     expect(page.locator('[data-dm-stat="running"] strong')).to_have_text('1')
     expect(page.get_by_text('Linux image')).to_have_count(0)
     print('PASS: isolated queue and counts, folder, supported drops, pause/resume/retry, simulated error and keyboard focus')
+    # Drive identical snapshots through both real surfaces so CSS overrides and
+    # live behavior cannot drift despite sharing the same markup.
+    file_progress = page.locator('.dm-download-item[data-dm-select-job="10"] .dm-item-progress')
+    torrent_progress = page.locator('.dm-torrent-queue tr:has([data-dm-workspace-torrent="11"]) .dm-torrent-progress')
+    scenarios = [
+        ('running', {'progress': 40}),
+        ('paused', {'progress': 40}),
+        ('queued', {'progress': 40}),
+        ('failed', {'progress': 40}),
+        ('cancelled', {'progress': 40}),
+        ('completed', {}),
+        ('running', {'progress': 40, 'progressEstimated': True}),
+        ('running', {'indeterminate': True}),
+    ]
+    def progress_state(locator):
+        return locator.evaluate("""p => {
+          const bar = p.querySelector('[role="progressbar"]');
+          const fill = bar.querySelector('i');
+          const style = getComputedStyle(fill);
+          return { now: bar.getAttribute('aria-valuenow'), text: p.textContent.trim(),
+                   estimated: bar.classList.contains('is-estimated'), color: style.backgroundColor,
+                   track: getComputedStyle(bar).backgroundColor, ratio: fill.style.getPropertyValue('--dm-progress-ratio'),
+                   animation: style.animationName, transition: style.transitionDuration };
+        }""")
+    for theme in ('dark', 'light'):
+        page.evaluate('theme => applyAppearance(theme, "#24b8e8")', theme)
+        for mode in ('on', 'reduced', 'off'):
+            page.evaluate("mode => document.documentElement.dataset.motionMode = mode", mode)
+            for status, props in scenarios:
+                def fixtures(kind, job_id):
+                    return dict(id=job_id, kind=kind, title=kind, status=status, **props)
+                page.locator('[data-dm-section="downloads"]').click()
+                page.evaluate('jobs => applyFixture(jobs)', [fixtures('file', 10), fixtures('torrent', 11)])
+                regular = progress_state(file_progress)
+                page.locator('[data-dm-section="torrents"]').click()
+                torrent = progress_state(torrent_progress)
+                # On the first render, completed color and duration, current ratio,
+                # labels and reduced/indeterminate motion match exactly.
+                assert torrent == regular, (theme, mode, status, props, regular, torrent)
+                if props.get('indeterminate'):
+                    assert torrent['now'] is None and torrent['text'] == '—'
+                    assert (torrent['animation'] != 'none') == (mode == 'on')
+                if mode != 'on':
+                    assert torrent['transition'] == '0s'
+            page.evaluate("""applyFixture([{id:11,kind:'torrent',title:'torrent',status:'running',progress:48}])""")
+            page.evaluate("""window.torrentFill = document.querySelector('.dm-torrent-progress i')""")
+            page.evaluate("""applyFixture([{id:11,kind:'torrent',title:'torrent',status:'running',progress:59}])""")
+            assert torrent_progress.evaluate("p => p.querySelector('i') === window.torrentFill && p.querySelector('i').style.getPropertyValue('--dm-progress-duration') !== ''")
+    print('PASS: normal and torrent progress share palette, estimates, reduced motion and live fill identity')
     # The harness above bypasses main.js. The distributed entry point must
     # exercise the real render/locale handoff and the global error screen.
     for theme in ('dark', 'light'):

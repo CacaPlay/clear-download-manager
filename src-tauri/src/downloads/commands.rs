@@ -8,8 +8,8 @@ use super::{
     job_final_storage_paths, job_is_active, job_partial_storage_paths, load_job_storage_record,
     original_or_generated_filename, read_download_behavior_settings,
     read_download_concurrency_settings, remote_download_probe, remove_managed_storage_path,
-    run_download_worker, sanitize_filename, schedule_job_deletion_after_idle, stop_job_internal,
-    stop_job_internal_without_wait, validate_managed_candidate, wait_for_job_idle,
+    run_download_worker, sanitize_filename, schedule_job_deletion_after_idle,
+    stop_job_for_deletion, stop_job_internal, validate_managed_candidate, wait_for_job_idle,
     CancelJobReceipt, DeleteJobReceipt, DeletePlaylistReceipt, JobStoragePreview,
     DOWNLOAD_DIRECTORY_PICKER_LOCK, DOWNLOAD_LOCATION_CANCELLED,
 };
@@ -1026,18 +1026,7 @@ pub(crate) fn delete_download_job(
     // status, so this tombstone prevents a late worker from resurrecting the
     // deleted task.
     if was_active && record.status != "completed" {
-        stop_job_internal_without_wait(id, false, &state)?;
-        let connection = state
-            .connection
-            .lock()
-            .map_err(|_| "No se pudo bloquear la base local".to_string())?;
-        connection
-            .execute(
-                "UPDATE jobs SET status='deleting',detail='Eliminando descarga…',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='cancelled'",
-                params![id],
-            )
-            .map_err(|error| error.to_string())?;
-        drop(connection);
+        stop_job_for_deletion(id, &state)?;
         schedule_job_deletion_after_idle(
             id,
             delete_storage,
@@ -1527,6 +1516,8 @@ pub(crate) fn clear_recent_files(
         action: "recent_files_cleared".into(),
     })
 }
+const CLEAR_COMPLETED_HISTORY: &str = "DELETE FROM jobs WHERE status='completed'";
+
 pub(crate) fn clear_finished_jobs(
     state: State<'_, LocalState>,
 ) -> Result<QueueActionReceipt, String> {
@@ -1535,10 +1526,7 @@ pub(crate) fn clear_finished_jobs(
         .lock()
         .map_err(|_| "No se pudo bloquear la base local".to_string())?;
     let affected = connection
-        .execute(
-            "DELETE FROM jobs WHERE status IN ('completed','cancelled','failed')",
-            [],
-        )
+        .execute(CLEAR_COMPLETED_HISTORY, [])
         .map_err(|error| error.to_string())?;
     Ok(QueueActionReceipt {
         affected,

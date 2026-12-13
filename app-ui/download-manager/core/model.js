@@ -254,7 +254,10 @@ export function kindFromExtension(extension = '') {
 }
 
 export function effectiveJobKind(job = {}) {
-  return kindFromExtension(jobFileExtension(job)) || String(job.kind || 'file').toLowerCase();
+  const declaredKind = String(job.kind || 'file').toLowerCase();
+  // A torrent can contain an ordinary file. Its extension is presentation
+  // metadata, not a reason to move the job into the normal download queue.
+  return declaredKind === 'torrent' ? declaredKind : kindFromExtension(jobFileExtension(job)) || declaredKind;
 }
 
 export function isCompletedLocalVideo(job = {}) {

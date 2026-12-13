@@ -180,6 +180,7 @@ pub(crate) fn run_media_worker(
     run_media_worker_with_options(db_path, runtime, active, external_processes, id, session);
 }
 
+const MEDIA_RECOVERY_DIR: &str = ".cdm-recovery";
 const MEDIA_WORK_PATH_BUDGET_CHARS: usize = 240;
 const MEDIA_WORK_SUFFIX_BUDGET_CHARS: usize = 48;
 
@@ -332,10 +333,27 @@ pub(crate) fn is_final_media_candidate(path: &Path) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
     !name.ends_with(".part")
+        && !name.contains(".part-frag")
+        && !name.ends_with(".aria2")
         && !name.ends_with(".ytdl")
         && !name.ends_with(".tmp")
         && !name.ends_with(".temp")
         && !name.ends_with(".json")
+}
+
+// For multi-stream transfers yt-dlp keeps completed components as
+// name.f<format-id>.<ext>. They must stay beside the matching .part files.
+fn is_media_component(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.rsplit_once('.'))
+        .and_then(|(_, tag)| tag.strip_prefix('f'))
+        .is_some_and(|id| {
+            id.bytes().any(|c| c.is_ascii_digit())
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
 }
 
 pub(crate) fn collect_completed_media(directory: &Path, output: &mut Vec<PathBuf>) {
@@ -344,12 +362,51 @@ pub(crate) fn collect_completed_media(directory: &Path, output: &mut Vec<PathBuf
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() && entry.file_name() != MEDIA_RECOVERY_DIR {
             collect_completed_media(&path, output);
-        } else if is_final_media_candidate(&path) {
+        } else if kind.is_file() && is_final_media_candidate(&path) && !is_media_component(&path) {
             output.push(path);
         }
     }
+}
+
+fn quarantine_previous_media_outputs(work_dir: &Path) -> Result<(), String> {
+    let mut outputs = Vec::new();
+    collect_completed_media(work_dir, &mut outputs);
+    if outputs.is_empty() {
+        return Ok(());
+    }
+    // An unverified output would otherwise be picked up by --no-overwrites.
+    // Move it out of discovery without erasing potentially recoverable data.
+    let recovery = work_dir.join(MEDIA_RECOVERY_DIR);
+    fs::create_dir_all(&recovery).map_err(|error| {
+        format!("No se pudo preparar la carpeta de recuperación multimedia: {error}")
+    })?;
+    let kind = fs::symlink_metadata(&recovery)
+        .map_err(|error| error.to_string())?
+        .file_type();
+    if !kind.is_dir() {
+        return Err("La carpeta de recuperación multimedia no es un directorio local".into());
+    }
+    for source in outputs {
+        let filename = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("media");
+        let destination = unique_destination(&recovery, filename);
+        // unique_destination has a bounded fallback. Never overwrite an
+        // earlier recovery artifact if that fallback is already occupied.
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err("El destino del archivo de recuperación ya existe".into());
+        }
+        fs::rename(&source, destination).map_err(|error| {
+            format!("No se pudo conservar el archivo multimedia previo: {error}")
+        })?;
+    }
+    Ok(())
 }
 
 pub(crate) fn resolve_reported_media_path(
@@ -564,11 +621,7 @@ pub(crate) fn run_media_worker_inner(
         .map_err(|error| error.to_string())?
         .flatten();
     if previous_error.is_some() {
-        let mut completed = Vec::new();
-        collect_completed_media(&work_dir, &mut completed);
-        for path in completed {
-            let _ = fs::remove_file(path);
-        }
+        quarantine_previous_media_outputs(&work_dir)?;
     }
     connection
         .execute(
@@ -1239,10 +1292,9 @@ pub(crate) fn run_media_worker_inner(
             format!("No se pudo mover el archivo validado a su destino final: {error}")
         })?;
     if let Err(error) = ensure_media_job_running(&connection, id) {
-        let _ = fs::remove_file(&final_path);
+        let _ = fs::rename(&final_path, &compatible_path);
         return Err(error);
     }
-    let _ = fs::remove_dir_all(&work_dir);
     let output_path = final_path.to_string_lossy().to_string();
     let final_size = fs::metadata(&final_path)
         .map_err(|error| format!("No se pudo leer el tamaño del archivo final: {error}"))?
@@ -1257,7 +1309,7 @@ pub(crate) fn run_media_worker_inner(
         params![id],
     ).map_err(|error| error.to_string())?;
     if completed == 0 {
-        let _ = fs::remove_file(&final_path);
+        let _ = fs::rename(&final_path, &compatible_path);
         return Err("media_job_stopped".into());
     }
     shadow_mark_completed(id, final_size);
@@ -1278,6 +1330,7 @@ pub(crate) fn run_media_worker_inner(
          ON CONFLICT(path) DO UPDATE SET name=excluded.name, category=excluded.category, kind=excluded.kind, opened_at=CURRENT_TIMESTAMP",
         params![file_name, output_path, recent_kind_from_path(&final_path)],
     ).map_err(|error| error.to_string())?;
+    let _ = fs::remove_dir_all(&work_dir);
     Ok(())
 }
 
@@ -1315,5 +1368,50 @@ mod resume_handoff_tests {
                 ("paused".into(), "paused".into())
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod artifact_recovery_tests {
+    use super::{collect_completed_media, quarantine_previous_media_outputs};
+    use std::fs;
+    #[test]
+    fn media_retry_keeps_partial_fragments_and_finished_components() {
+        let root =
+            std::env::temp_dir().join(format!("cdm-media-artifact-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root).unwrap();
+        let resumable = [
+            "clip.f137.mp4",
+            "clip.f140.m4a.part",
+            "clip.f140.m4a.part-Frag8",
+            "clip.f140.m4a.ytdl",
+            "clip.f140.m4a.aria2",
+            "clip.fhls-1200.mp4",
+        ];
+        for name in resumable {
+            fs::write(root.join(name), b"resumable").unwrap();
+        }
+        fs::write(root.join("clip.mp4"), b"suspect output").unwrap();
+        quarantine_previous_media_outputs(&root).unwrap();
+        for name in resumable {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"resumable");
+        }
+        assert!(!root.join("clip.mp4").exists());
+        let mut visible = vec![];
+        collect_completed_media(&root, &mut visible);
+        assert!(visible.is_empty(), "{visible:?}");
+        assert_eq!(
+            fs::read(root.join(".cdm-recovery/clip.mp4")).unwrap(),
+            b"suspect output"
+        );
+        fs::write(root.join("clip.mp4"), b"second").unwrap();
+        quarantine_previous_media_outputs(&root).unwrap();
+        assert_eq!(
+            fs::read(root.join(".cdm-recovery/clip.mp4")).unwrap(),
+            b"suspect output"
+        );
+        assert_eq!(fs::read_dir(root.join(".cdm-recovery")).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
     }
 }

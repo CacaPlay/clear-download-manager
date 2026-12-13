@@ -1,3 +1,4 @@
+import { canRenewHttpLink, httpRenewalLabels } from '../http-renewal.js';
 import { categoriesFromJobs, connectionCapacity, effectiveJobKind, escapeHtml, formatBytes, formatEta, formatSpeed, isCompletedLocalVideo, isPlayableJob, jobFileExtension, thumbnailUrl, youtubeThumbnailFromSource } from '../core/model.js';
 import { dmFileAsset, dmIcon } from './icons.js';
 
@@ -128,7 +129,7 @@ export function progressValueLabel(job) {
   return indeterminate ? '—' : `${estimated ? '~' : ''}${Math.round(progress)}%`;
 }
 
-export function progressMarkup(job, showValue = true) {
+export function progressMarkup(job, showValue = true, locale = 'es') {
   const processingProgress = job.status === 'running'
     && job.processingProgress !== null
     && job.processingProgress !== undefined
@@ -140,7 +141,12 @@ export function progressMarkup(job, showValue = true) {
   const progress = processingProgress ?? Math.max(0, Math.min(100, Number(job.progress) || 0));
   const ariaValue = indeterminate ? '' : ` aria-valuenow="${Math.round(progress)}"`;
   const value = progressValueLabel(job);
-  const ariaLabel = indeterminate
+  const en = String(locale).toLowerCase().startsWith('en');
+  const percent = Math.round(progress);
+  const ariaLabel = en
+    ? (indeterminate ? 'Indeterminate progress' : processingProgress !== null
+      ? `Checking file ${percent}%` : `${estimated ? 'Estimated progress' : 'Progress'} ${percent}%`)
+    : indeterminate
     ? 'Progreso indeterminado'
     : processingProgress !== null
       ? `Validación del archivo ${Math.round(progress)} %`
@@ -239,6 +245,7 @@ function rowMenuActions(job, locale) {
     if (job.status === 'running') actions.push(`<button data-dm-job-action="pause" data-job-id="${job.id}">${dmIcon('pause')}<span>Pausar</span></button>`);
     else if (resumableStatuses.has(job.status)) actions.push(`<button data-dm-job-action="resume" data-job-id="${job.id}">${dmIcon('play')}<span>Iniciar o reanudar</span></button>`);
     if (cancellableStatuses.has(job.status)) actions.push(`<button data-dm-schedule-job="${job.id}">${dmIcon('calendar')}<span>Programar</span></button>`);
+    if (canRenewHttpLink(job)) actions.push(`<button type="button" data-dm-open-http-renew="${job.id}">${dmIcon('link')}<span>${httpRenewalLabels(locale).title}</span></button>`);
     if (job.status === 'failed') actions.push(`<button data-dm-recover-job="${job.id}">${dmIcon('retry')}<span>Diagnosticar</span></button>`);
     if (job.destination) actions.push(`<button data-dm-job-action="reveal" data-job-id="${job.id}">${dmIcon('folder')}<span>Mostrar archivo</span></button>`);
     else actions.push(`<button data-dm-open-download-directory>${dmIcon('folder')}<span>Abrir carpeta de descargas</span></button>`);
@@ -532,5 +539,5 @@ export function settingsPopover(preferences, open = false, context = {}) {
 }
 
 export function dialogShell(id, title, body, footer = '') {
-  return `<div class="dm-modal-backdrop floating-position-root" data-dm-modal="${id}"><section class="dm-modal motion-inner" role="dialog" aria-modal="true" aria-labelledby="dm-modal-title-${id}"><header><h2 id="dm-modal-title-${id}">${escapeHtml(title)}</h2><button data-dm-modal-close>${dmIcon('x')}</button></header><div class="dm-modal-body">${body}</div>${footer ? `<footer>${footer}</footer>` : ''}</section></div>`;
+  return `<div class="dm-modal-backdrop floating-position-root" data-dm-modal="${id}"><section class="dm-modal motion-inner" role="dialog" aria-modal="true" aria-labelledby="dm-modal-title-${id}"><header><h2 id="dm-modal-title-${id}">${escapeHtml(title)}</h2><button type="button" data-dm-modal-close aria-label="Cerrar">${dmIcon('x')}</button></header><div class="dm-modal-body">${body}</div>${footer ? `<footer>${footer}</footer>` : ''}</section></div>`;
 }

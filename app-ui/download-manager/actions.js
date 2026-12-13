@@ -314,7 +314,10 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
       const error = root.querySelector('[data-dm-torrent-files-error]');
       if (error) { error.hidden = true; error.textContent = ''; }
       const review = root.querySelector('[data-dm-review-torrent-files]');
-      if (review) review.disabled = !canReviewTorrentSource(event.target.value);
+      const canReview = canReviewTorrentSource(event.target.value);
+      if (review) review.disabled = !canReview;
+      const toolbar = root.querySelector('[data-dm-torrent-file-toolbar]');
+      if (toolbar) toolbar.hidden = !canReview;
       const button = root.querySelector('[data-dm-queue-torrent]');
       if (button) button.disabled = false;
     });
@@ -349,7 +352,9 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
       });
     }
     root.querySelector('[data-dm-queue-torrent]')?.addEventListener('click', async () => {
-      const source = torrentInput?.value.trim() ?? runtimeState.torrentSource.trim();
+      // The input may show a friendlier Windows path; keep the original source
+      // for both fingerprint matching and the native command until it is edited.
+      const source = runtimeState.torrentSource.trim();
       if (!torrentSourceKind(source)) { context.onToast?.(source ? torrentCopy.onlyTorrent : torrentCopy.empty, 'error'); return; }
       let selection;
       try {

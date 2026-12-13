@@ -345,9 +345,8 @@ pub(crate) fn ensure_windows_compatible_mp4(
             return Err("FFmpeg no pudo normalizar la duracion del archivo multimedia".into());
         }
         ensure_media_job_running(connection, id)?;
-        fs::remove_file(path).map_err(|error| {
-            format!("No se pudo sustituir el contenedor multimedia defectuoso: {error}")
-        })?;
+        // Keep the downloaded source until the replacement is validated and committed.
+        // A stopped job can then remux again without transferring the source again.
         return Ok(normalized);
     }
 

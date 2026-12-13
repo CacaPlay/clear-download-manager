@@ -16,7 +16,7 @@ export function sectionTitle(section) {
     history: ['Historial', 'Trabajos completados, cancelados o con error.'],
     media: ['Multimedia', 'Vídeos, audio y playlists resueltos con yt-dlp.'],
     categories: ['Categorías', 'Organiza y filtra archivos por tipo.'],
-    scheduler: ['Programación', 'Inicia, pausa o cancela trabajos automáticamente.'],
+    scheduler: ['Programación', 'Inicia o pausa trabajos automáticamente.'],
     settings: ['Ajustes', 'Diseño, modo visual y colores del gestor.'],
     news: sectionLocale === 'en' ? ["What's new", 'Updates, information and support for Clear Download Manager.'] : ['Novedades', 'Actualizaciones, información y soporte de Clear Download Manager.']
   })[section] || ['Descargas', 'Gestor local de archivos y multimedia.'];

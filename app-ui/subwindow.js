@@ -754,7 +754,7 @@ function httpCompactStateMarkup() {
     const [title, help] = errorContent;
     const placeholder = tr('Pega aquí el enlace directo', 'Paste the direct link here');
     return `<section class="http-compact-state is-error" aria-labelledby="http-error-title">
-      <div class="http-error-intro" role="alert"><div class="http-state-icon" aria-hidden="true">${icon('link', 24)}</div><div class="http-state-copy"><h2 id="http-error-title" tabindex="-1" aria-describedby="http-error-help">${title}</h2><p id="http-error-help">${help}</p></div></div>
+      <div class="http-error-intro" role="alert"><div class="http-state-icon" aria-hidden="true">${icon('link', 20)}</div><div class="http-state-copy"><h2 id="http-error-title">${title}</h2><p id="http-error-help">${help}</p></div></div>
       <form class="http-recovery-form" data-role="source-form">
         <label for="http-recovery-url" class="http-field-label">${tr('Enlace directo', 'Direct file link')}</label>
         <input id="http-recovery-url" type="url" class="url-input" data-role="url" placeholder="${placeholder}" aria-describedby="http-error-help" required autocomplete="off" spellcheck="false">
@@ -923,7 +923,7 @@ function render() {
   if (httpCompact && state.error && state.focusHttpError) {
     state.focusHttpError = false;
     state.focusHttpResult = false;
-    root.querySelector('#http-error-title')?.focus({ preventScroll: true });
+    root.querySelector('#http-recovery-url')?.focus({ preventScroll: true });
   } else if (httpCompact && !state.busy && state.direct && state.focusHttpResult) {
     state.focusHttpResult = false;
     root.querySelector('[data-role="filename"]')?.focus({ preventScroll: true });

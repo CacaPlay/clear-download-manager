@@ -1,4 +1,5 @@
 // Read-only: never starts aria2, fetches peers, or announces to trackers.
+use super::file_priority::{self, FilePriority};
 use super::files::{
     inspect_snapshot, is_v2_metadata, read_metadata, tracker_source_entries, validated_metadata,
     verify_v2_snapshot, StoredTorrentSelection, TorrentFileEntry,
@@ -6,6 +7,7 @@ use super::files::{
 use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::{collections::HashSet, fmt::Write, fs, path::Path};
 use url::Url;
 
@@ -21,6 +23,7 @@ pub(crate) struct TorrentManifestDetails {
     trackers: Vec<TrackerEndpoint>,
     metadata_source: &'static str,
     selection_fingerprint: Option<String>,
+    priority_fingerprint: Option<String>,
     verification_available: bool,
 }
 
@@ -29,6 +32,8 @@ struct ManifestFile {
     #[serde(flatten)]
     file: TorrentFileEntry,
     selected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<FilePriority>,
 }
 
 #[derive(Debug, PartialEq, Eq, Hash, Serialize)]
@@ -133,6 +138,7 @@ impl TorrentManifestDetails {
             trackers: Vec::new(),
             metadata_source: source,
             selection_fingerprint: None,
+            priority_fingerprint: None,
             verification_available: false,
         }
     }
@@ -144,6 +150,7 @@ impl TorrentManifestDetails {
             .map(|file| ManifestFile {
                 selected: indexes.is_none_or(|indexes| indexes.binary_search(&file.index).is_ok()),
                 file,
+                priority: None,
             })
             .collect();
     }
@@ -220,6 +227,7 @@ pub(crate) struct ManifestInput {
     status: String,
     selection: Option<StoredTorrentSelection>,
     engine: Option<std::path::PathBuf>,
+    priorities: Option<BTreeMap<u32, FilePriority>>,
 }
 
 #[cfg(test)]
@@ -253,6 +261,11 @@ pub(crate) fn manifest_input_for_engine(
         Ok(None)
     }
     .map_err(|_| "torrent_preview_unavailable")?;
+    let priorities = if engine.is_some() && selection.is_some() {
+        Some(file_priority::read(connection, id)?)
+    } else {
+        None
+    };
     Ok(ManifestInput {
         source,
         kind,
@@ -260,6 +273,7 @@ pub(crate) fn manifest_input_for_engine(
         status,
         selection,
         engine,
+        priorities,
     })
 }
 
@@ -303,6 +317,22 @@ impl ManifestInput {
                         details.trackers = visible_trackers(trackers.into_iter());
                         details.tracker_status = "available";
                     }
+                }
+            }
+            if let Some(priorities) = self.priorities.as_ref() {
+                for file in details.files.iter_mut().filter(|file| file.selected) {
+                    file.priority = Some(
+                        priorities
+                            .get(&file.file.index)
+                            .copied()
+                            .unwrap_or_default(),
+                    );
+                }
+                if matches!(
+                    self.status.as_str(),
+                    "queued" | "running" | "paused" | "failed"
+                ) {
+                    details.priority_fingerprint = Some(selection.fingerprint());
                 }
             }
             details.verification_available = self.status == "completed"

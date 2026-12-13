@@ -1,3 +1,4 @@
+import { bindHttpLinkRenewal, canRenewHttpLink } from './http-renewal.js';
 import { resetTorrentReview, setTorrentSource, torrentFileCopy, torrentSourceKind } from './view/torrent-files.js';
 import { bindTorrentWorkspace } from './view/torrent-workspace.js';
 import { bindTorrentDetails } from './view/torrent-details.js';
@@ -348,9 +349,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     }
     if (usesCommandKey && event.shiftKey && key === 'b' && !isEditing) {
       event.preventDefault();
-      if (window.innerWidth <= 820) runtimeState.mobileSidebarOpen = !runtimeState.mobileSidebarOpen;
-      else syncPreferences({ sidebarCollapsed: !runtimeState.preferences.sidebarCollapsed });
-      rerenderNow();
+      toggleSidebar();
       return;
     }
     if (event.key === 'F5' && !isEditing) {
@@ -696,6 +695,17 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
         .finally(() => { runtimeState.deletePreviewBusy = false; rerender(context); });
       return;
     }
+    const renewButton = target.closest('[data-dm-open-http-renew]');
+    if (renewButton) {
+      const id = Number(renewButton.dataset.dmOpenHttpRenew);
+      if (!canRenewHttpLink(currentJobs.find((entry) => entry.id === id))) return;
+      runtimeState.rowMenuJobId = null;
+      runtimeState.rowMenuPosition = null;
+      runtimeState.modalJobId = id;
+      runtimeState.modal = 'http-renew';
+      rerenderNow();
+      return;
+    }
     const recoverButton = target.closest('[data-dm-recover-job]');
     if (recoverButton) { runtimeState.modal = 'recovery'; runtimeState.modalJobId = Number(recoverButton.dataset.dmRecoverJob); runtimeState.recoveryResult = null; rerender(context); return; }
     const alternativeButton = target.closest('[data-dm-analyze-result]');
@@ -871,14 +881,16 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     paintUnifiedSearch(context, unifiedInput);
     unifiedInput.focus({ preventScroll: true });
   });
-  root.querySelectorAll('[data-dm-focus-unified]').forEach((button) => button.addEventListener('click', () => {
+  // Download live updates can mount a new empty-state action.
+  root.addEventListener('click', (event) => {
+    if (!event.target.closest?.('[data-dm-focus-unified]')) return;
     runtimeState.unifiedFocused = true;
     context.onNewDownload?.();
     window.requestAnimationFrame(() => {
       document.querySelector('#download-url')?.focus();
       document.querySelector('[data-dm-unified-input]')?.focus();
     });
-  }));
+  });
   root.querySelectorAll('[data-dm-inspector-tab]').forEach((button) => button.addEventListener('click', () => { syncPreferences({ inspectorTab: button.dataset.dmInspectorTab }); rerenderNow(); }));
   root.querySelectorAll('[data-dm-copy-value]').forEach((button) => button.addEventListener('click', async (event) => {
     event.stopPropagation();
@@ -904,12 +916,21 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
       context.onToast?.(String(error), 'error');
     }
   });
+  function toggleSidebar() {
+    const isDrawer = window.innerWidth < 760;
+    if (isDrawer) runtimeState.mobileSidebarOpen = !runtimeState.mobileSidebarOpen;
+    else syncPreferences({ sidebarCollapsed: !runtimeState.preferences.sidebarCollapsed });
+    const focusTarget = isDrawer
+      ? (runtimeState.mobileSidebarOpen ? '[data-dm-nav-close]' : '[data-dm-nav-launcher]')
+      : '[data-dm-nav-toggle]';
+    rerenderNow();
+    window.requestAnimationFrame(() => {
+      document.querySelector(`.dm-host ${focusTarget}`)?.focus({ preventScroll: true });
+    });
+  }
   root.querySelectorAll('[data-dm-toggle]').forEach((button) => button.addEventListener('click', () => {
     const target = button.dataset.dmToggle;
-    if (target === 'sidebar') {
-      if (window.innerWidth <= 820) runtimeState.mobileSidebarOpen = !runtimeState.mobileSidebarOpen;
-      else syncPreferences({ sidebarCollapsed: !runtimeState.preferences.sidebarCollapsed });
-    }
+    if (target === 'sidebar') return toggleSidebar();
     if (target === 'inspector') {
       if (window.innerWidth <= 820) runtimeState.mobileInspectorOpen = !runtimeState.mobileInspectorOpen;
       else syncPreferences({ inspectorCollapsed: !runtimeState.preferences.inspectorCollapsed });
@@ -1311,6 +1332,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     runtimeState.rowMenuAnchor = null;
     rerenderNow();
   }, { passive: true });
+  bindHttpLinkRenewal(root, context, runtimeState, rerenderNow);
   bindDownloadManagerActions(root, context, jobs, rerenderNow, copyClipboard);
   // Moving a node preserves direct action listeners while removing it from
   // clipped workspace ancestors.

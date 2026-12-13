@@ -145,13 +145,16 @@ pub(crate) fn mark_http_finalizing(
     db_path: &Path,
     id: i64,
     lease: &HttpLease,
+    verified_bytes: u64,
 ) -> Result<(), String> {
     let connection = Connection::open(db_path).map_err(|error| error.to_string())?;
     configure_connection(&connection).map_err(|error| error.to_string())?;
+    let verified_bytes =
+        i64::try_from(verified_bytes).map_err(|_| "El archivo supera el tamaño admitido")?;
     let changed = connection
         .execute(
-            "UPDATE download_jobs SET finalization_state='finalizing',speed_bps=0,eta_seconds=NULL,updated_at=CURRENT_TIMESTAMP WHERE job_id=?1 AND ownership_generation=?2 AND ownership_token=?3",
-            params![id, lease.generation, lease.token],
+            "UPDATE download_jobs SET finalization_state='finalizing',downloaded_bytes=?4,total_bytes=?4,remote_size=?4,speed_bps=0,eta_seconds=NULL,updated_at=CURRENT_TIMESTAMP WHERE job_id=?1 AND ownership_generation=?2 AND ownership_token=?3 AND EXISTS (SELECT 1 FROM jobs WHERE id=?1 AND status='running')",
+            params![id, lease.generation, lease.token, verified_bytes],
         )
         .map_err(|error| error.to_string())?;
     if changed != 1 || !http_lease_is_current(&connection, id, lease)? {
@@ -198,7 +201,16 @@ pub(crate) fn strong_etag(response: &reqwest::blocking::Response) -> Option<Stri
         .get(ETAG)
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
-        .filter(|value| value.starts_with('"') && !value.starts_with("W/"))
+        .filter(|value| {
+            value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .is_some_and(|opaque| {
+                    opaque
+                        .bytes()
+                        .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
+                })
+        })
         .map(str::to_string)
 }
 
@@ -487,6 +499,8 @@ pub(crate) fn http_failure_detail(message: &str) -> &'static str {
         || lower.contains("504")
     {
         "Servidor No Disponible · vuelve a intentarlo en unos momentos"
+    } else if lower.contains("http_resume_") || lower.contains("http 416") {
+        "No se pudo confirmar el mismo archivo · parcial conservado"
     } else if lower.contains("html") || lower.contains("página web") {
         "Enlace no descargable · el servidor devolvió una página web en vez del archivo"
     } else {
@@ -520,7 +534,10 @@ pub(crate) fn fail_job(db_path: &Path, id: i64, message: &str) {
     }
 }
 
-fn verify_http_final_artifact(destination: &Path, expected_size: u64) -> Result<u64, String> {
+pub(crate) fn verify_http_final_artifact(
+    destination: &Path,
+    expected_size: u64,
+) -> Result<u64, String> {
     let metadata = fs::metadata(destination)
         .map_err(|error| format!("No existe el archivo final verificable: {error}"))?;
     if !metadata.is_file() {
@@ -548,24 +565,33 @@ fn verify_http_final_artifact(destination: &Path, expected_size: u64) -> Result<
     Ok(final_size)
 }
 
-fn load_http_finalization_record(
-    db_path: &Path,
-    id: i64,
-) -> Option<(String, PathBuf, PathBuf, Option<i64>, i64)> {
+struct HttpFinalizationRecord {
+    status: String,
+    destination: PathBuf,
+    temp_path: PathBuf,
+    total: Option<i64>,
+    downloaded: i64,
+    phase: String,
+    fingerprint: String,
+}
+
+fn load_http_finalization_record(db_path: &Path, id: i64) -> Option<HttpFinalizationRecord> {
     Connection::open(db_path).ok().and_then(|connection| {
         let _ = configure_connection(&connection);
         connection
             .query_row(
-                "SELECT jobs.status,download_jobs.destination,download_jobs.temp_path,download_jobs.total_bytes,download_jobs.downloaded_bytes FROM jobs JOIN download_jobs ON download_jobs.job_id=jobs.id WHERE jobs.id=?1",
+                "SELECT jobs.status,download_jobs.destination,download_jobs.temp_path,download_jobs.total_bytes,download_jobs.downloaded_bytes,download_jobs.finalization_state,download_jobs.representation_fingerprint FROM jobs JOIN download_jobs ON download_jobs.job_id=jobs.id WHERE jobs.id=?1",
                 params![id],
                 |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        PathBuf::from(row.get::<_, String>(1)?),
-                        PathBuf::from(row.get::<_, String>(2)?),
-                        row.get::<_, Option<i64>>(3)?,
-                        row.get::<_, i64>(4)?,
-                    ))
+                    Ok(HttpFinalizationRecord {
+                        status: row.get(0)?,
+                        destination: PathBuf::from(row.get::<_, String>(1)?),
+                        temp_path: PathBuf::from(row.get::<_, String>(2)?),
+                        total: row.get(3)?,
+                        downloaded: row.get(4)?,
+                        phase: row.get(5)?,
+                        fingerprint: row.get(6)?,
+                    })
                 },
             )
             .ok()
@@ -732,12 +758,25 @@ pub(crate) fn finalize_http_job_owned(
 }
 
 pub(crate) fn complete_verified_http_job(db_path: &Path, id: i64) -> bool {
-    let Some((status, destination, temp_path, total, downloaded)) =
-        load_http_finalization_record(db_path, id)
+    let Some(HttpFinalizationRecord {
+        status,
+        destination,
+        temp_path,
+        total,
+        downloaded,
+        phase,
+        fingerprint,
+    }) = load_http_finalization_record(db_path, id)
     else {
         return false;
     };
     if matches!(status.as_str(), "paused" | "cancelled" | "deleting") || temp_path.exists() {
+        return false;
+    }
+    if fingerprint.starts_with("http-durable-v2:")
+        && status != "completed"
+        && (phase != "finalizing" || total != Some(downloaded) || downloaded <= 0)
+    {
         return false;
     }
     let expected_size = total.filter(|value| *value > 0).unwrap_or(0) as u64;
@@ -1142,6 +1181,41 @@ mod tests {
         fs::write(&path, b"").expect("write empty artifact");
         assert!(verify_http_final_artifact(&path, 0).is_err());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn durable_finalization_only_recovers_an_open_rename_journal() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("cdm-http-journal-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let db = root.join("state.sqlite");
+        let complete = root.join("asset.zip");
+        let partial = root.join("asset.zip.part");
+        fs::write(&complete, b"verified-seven").unwrap();
+        let conn = Connection::open(&db).unwrap();
+        migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO jobs(id,title,status) VALUES(1,'fixture','queued')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO download_jobs(job_id,url,destination,temp_path,total_bytes,downloaded_bytes,representation_fingerprint) VALUES(1,'https://example.test/asset.zip',?1,?2,14,14,'http-durable-v2:fixture')",
+            params![complete.to_str().unwrap(), partial.to_str().unwrap()],
+        ).unwrap();
+        assert!(!complete_verified_http_job(&db, 1));
+        conn.execute(
+            "UPDATE download_jobs SET finalization_state='finalizing' WHERE job_id=1",
+            [],
+        )
+        .unwrap();
+        assert!(complete_verified_http_job(&db, 1));
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

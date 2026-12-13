@@ -72,6 +72,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'direct-file recovery browser smoke failed.' }
           python scripts/validation/torrent-workspace-smoke.py
           if ($LASTEXITCODE -ne 0) { throw 'torrent workspace browser smoke failed.' }
+          python scripts/validation/download-recovery-policy.py
+          if ($LASTEXITCODE -ne 0) { throw 'download recovery policy failed.' }
+          python scripts/validation/http-link-renewal-browser.py
+          if ($LASTEXITCODE -ne 0) { throw 'HTTP link renewal browser smoke failed.' }
+          python scripts/validation/download-live-dom-stability.py
+          if ($LASTEXITCODE -ne 0) { throw 'Download Manager live DOM regression.' }
       - name: Prepare pinned SAFE LEAN MSYS2 toolchain
         shell: pwsh
         run: ./scripts/prepare-safe-lean-toolchain.ps1

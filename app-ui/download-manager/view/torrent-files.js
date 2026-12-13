@@ -3,11 +3,10 @@ import { escapeHtml, formatBytes } from '../core/model.js';
 const TEXT = {
   en: {
     title: 'New torrent download', input: 'Magnet link or .torrent file', paste: 'Paste magnet link', choose: 'Choose torrent file',
-    intro: 'Add a magnet link or a local .torrent file.', placeholder: 'Paste a magnet link or choose a .torrent file…',
+    placeholder: 'Paste a magnet link or choose a .torrent file…',
     review: 'Review files', reviewing: 'Reading file list…', list: 'Files in this torrent', all: 'Select all', clear: 'Clear selection',
     selected: (n, total) => `${n} of ${total} files selected`,
     pieces: 'Shared pieces may create partial data for neighboring unchecked files.',
-    manualNote: 'File selection is available for supported local .torrent files before adding them.',
     unsupported: 'This local torrent uses a format or file layout not supported by the current engine.',
     invalid: 'The file list could not be read. Choose another .torrent file.',
     changed: 'The .torrent file changed. Review its files again before adding it.',
@@ -17,11 +16,10 @@ const TEXT = {
   },
   es: {
     title: 'Nueva descarga torrent', input: 'Enlace magnet o archivo .torrent', paste: 'Pegar enlace magnet', choose: 'Elegir archivo torrent',
-    intro: 'Añade un enlace magnet o un archivo .torrent local.', placeholder: 'Pega un enlace magnet o elige un archivo .torrent…',
+    placeholder: 'Pega un enlace magnet o elige un archivo .torrent…',
     review: 'Revisar archivos', reviewing: 'Leyendo la lista de archivos…', list: 'Archivos en este torrent', all: 'Seleccionar todo', clear: 'Quitar selección',
     selected: (n, total) => `${n} de ${total} archivos seleccionados`,
     pieces: 'Las piezas compartidas pueden crear archivos parciales de los elementos vecinos sin marcar.',
-    manualNote: 'Puedes elegir archivos de un .torrent local compatible antes de añadirlo.',
     unsupported: 'El formato o la estructura de este torrent no es compatible con el motor actual.',
     invalid: 'No se pudo leer la lista. Elige otro archivo .torrent.',
     changed: 'Cambió el archivo .torrent. Vuelve a revisar sus archivos antes de añadirlo.',
@@ -44,6 +42,13 @@ export function torrentSourceKind(source) {
 
 export function canReviewTorrentSource(source) {
   return torrentSourceKind(source) === 'file';
+}
+
+export function displayTorrentSource(source) {
+  const value = String(source || '');
+  if (!canReviewTorrentSource(value)) return value;
+  if (value.toUpperCase().startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`;
+  return value.startsWith('\\\\?\\') && /^[a-z]:/i.test(value.slice(4)) ? value.slice(4) : value;
 }
 
 export function resetTorrentReview(state) {
@@ -86,7 +91,9 @@ export function torrentFileListMarkup(state) {
       <button type="button" data-dm-torrent-select-all>${t.all}</button><button type="button" data-dm-torrent-select-none>${t.clear}</button>
     </div>
     <div class="dm-torrent-file-scroll">${entries}</div>
-    <span data-dm-torrent-selected-count role="status">${t.selected(selected.size,preview.files.length)}</span>
-    <p>${t.pieces}</p>
+    <div class="dm-torrent-file-summary">
+      <span data-dm-torrent-selected-count role="status">${t.selected(selected.size,preview.files.length)}</span>
+      <p>${t.pieces}</p>
+    </div>
   </section>`;
 }

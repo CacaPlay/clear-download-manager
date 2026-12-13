@@ -338,11 +338,3 @@
   .dm-command-center { --dm-sidebar-column:17rem; }
   .dm-zen-sidebar { --dm-sidebar-column:15rem; }
 }
-
-/* Torrent entry follows the compact HTTP preparation form rather than a stack of cards. */
-.dm-host .dm-modal:has(.dm-torrent-dialog) { width:min(42rem,100%); }
-.dm-host .dm-torrent-dialog { display:grid; gap:0; }
-.dm-host .dm-torrent-source>div { gap:.55rem; padding-inline:.65rem; }
-.dm-host .dm-torrent-source>div>.dm-icon { flex:0 0 auto; color:var(--dm-accent-detail); }
-.dm-host .dm-torrent-icon-action { width:2.15rem; height:2.15rem; flex:0 0 2.15rem; display:grid; place-items:center; padding:0; border:1px solid var(--dm-border); border-radius:.5rem; color:var(--dm-muted); background:var(--dm-surface-2); cursor:pointer; }
-.dm-host .dm-torrent-icon-action:hover,.dm-host .dm-torrent-icon-action:focus-visible { border-color:var(--dm-accent); color:var(--dm-accent-detail); outline:0; }

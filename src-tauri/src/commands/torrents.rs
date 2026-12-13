@@ -107,6 +107,24 @@ pub(crate) fn set_torrent_file_selection(
 }
 
 #[tauri::command]
+pub(crate) fn set_torrent_file_priority(
+    id: i64,
+    fingerprint: String,
+    index: u32,
+    priority: crate::torrents::FilePriority,
+    state: State<'_, LocalState>,
+) -> Result<(), String> {
+    if !crate::torrents::supports_file_priorities(state.aria2_path().as_deref()) {
+        return Err("torrent_file_priority_unavailable".into());
+    }
+    let mut connection = state
+        .connection
+        .lock()
+        .map_err(|_| "torrent_storage_unavailable")?;
+    crate::torrents::save_file_priority(&mut connection, id, &fingerprint, index, priority)
+}
+
+#[tauri::command]
 pub(crate) async fn verify_torrent_payload(
     id: i64,
     state: State<'_, LocalState>,

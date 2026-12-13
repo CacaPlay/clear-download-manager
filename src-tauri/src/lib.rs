@@ -1513,7 +1513,6 @@ fn run_app() {
                 let rows = statement.query_map([], |row| row.get(0))?;
                 rows.flatten().collect::<Vec<i64>>()
             };
-            let scheduler_downloads_dir = downloads_dir.clone();
             let dispatcher = DownloadDispatcher::start(
                 DispatcherContext {
                     db_path: db_path.clone(),
@@ -1569,7 +1568,6 @@ fn run_app() {
                     external_processes: external_processes.clone(),
                     media_runtime,
                     aria2_path,
-                    managed_root: scheduler_downloads_dir,
                 },
             );
             // Keep the initial window lifecycle native. This avoids a WebView
@@ -1687,9 +1685,11 @@ fn run_app() {
             commands::torrents::torrent_transfer_details,
             commands::torrents::torrent_manifest_details,
             commands::torrents::set_torrent_file_selection,
+            commands::torrents::set_torrent_file_priority,
             commands::torrents::verify_torrent_payload,
             commands::torrents::set_torrent_transfer_limits,
             commands::downloads::set_job_status,
+            commands::downloads::renew_http_download_link,
             commands::downloads::set_download_priority,
             commands::downloads::job_storage_preview,
             commands::downloads::rename_completed_download,

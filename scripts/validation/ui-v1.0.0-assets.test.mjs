@@ -17,9 +17,10 @@ function mustMatch(source, pattern, message) {
 }
 
 test('navbar renders the user-supplied icon family through an accessible nav-icon helper', async () => {
-  const [icons, sidebar] = await Promise.all([
+  const [icons, sidebar, componentCss] = await Promise.all([
     readFile(iconsPath, 'utf8'),
-    readFile(sidebarPath, 'utf8')
+    readFile(sidebarPath, 'utf8'),
+    readFile(path.join(root, 'app-ui/download-manager/styles/03-components.css'), 'utf8')
   ]);
   mustMatch(icons, /export function dmNavIcon\(/, 'icons.js must expose dmNavIcon');
   mustMatch(icons, /class="dm-nav-icon"[^>]*data-nav-icon=/, 'the icon wrapper needs its semantic icon key');
@@ -27,7 +28,7 @@ test('navbar renders the user-supplied icon family through an accessible nav-ico
   mustMatch(icons, /aria-hidden="true"/, 'decorative navbar artwork must be hidden from assistive technology');
   mustMatch(icons, /data-nav-accent="true"/, 'two-tone nav icons must mark when their accent layer exists');
   mustMatch(sidebar, /dmNavIcon\(/, 'the sidebar must render the supplied icon family');
-  mustMatch(sidebar, /id === activeSection \? ' style="appearance:none!important;background:transparent!important;background-color:transparent!important;background-image:none!important"'/, 'the selected button must not retain the browser default button face');
+  mustMatch(componentCss, /\.dm-zen-nav nav button\.is-active\s*\{[^}]*appearance:\s*none\s*!important/, 'the selected button must not retain the browser default button face');
   mustMatch(sidebar, /dmNavIcon\(id\) \|\| dmIcon\(icon\)/, 'mapped primary sections must use their own navbar artwork');
   for (const name of ['components', 'news', 'settings', 'sun', 'moon']) {
     mustMatch(sidebar, new RegExp(`dmNavIcon\\(['"]${name}['"]\\)`), `sidebar must render ${name}`);

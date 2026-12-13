@@ -1,4 +1,5 @@
-import { canReviewTorrentSource, currentTorrentPreview, torrentFileCopy, torrentFileListMarkup } from './torrent-files.js';
+import { httpRenewalLabels } from '../http-renewal.js';
+import { canReviewTorrentSource, currentTorrentPreview, displayTorrentSource, torrentFileCopy, torrentFileListMarkup } from './torrent-files.js';
 import { MAX_BATCH_TEXT } from '../batch-links.js';
 import { escapeHtml } from '../core/model.js';
 import { dmFileAsset, dmIcon, dmPlaylistLogo } from './icons.js';
@@ -55,16 +56,16 @@ export function batchLinksDialog(state) {
 }
 
 export function torrentDialog(state) {
-  const source = escapeHtml(state.torrentSource || '');
+  const source = escapeHtml(displayTorrentSource(state.torrentSource));
   const t = torrentFileCopy(state.locale);
   const busy = Boolean(state.torrentBusy || state.torrentFilesBusy);
   const disabled = busy ? ' disabled' : '';
   const activePreview = currentTorrentPreview(state.torrentSource, state.torrentFilesPreview);
+  const canReview = canReviewTorrentSource(state.torrentSource);
   const sourcePending = activePreview && !state.torrentSelectedFiles.size;
   const body = `<section class="dm-torrent-dialog">
-      <div class="dm-torrent-intro"><span>${dmIcon('magnet', 24)}</span><p>${t.intro}</p></div>
-      <div class="dm-torrent-source"><label for="dm-torrent-source">${t.input}</label><div>${dmIcon('link')}<input id="dm-torrent-source" value="${source}" placeholder="${t.placeholder}" autocomplete="off" spellcheck="false"${disabled}><button type="button" class="dm-torrent-icon-action" data-dm-choose-torrent title="${t.choose}" aria-label="${t.choose}"${disabled}>${dmIcon('folder')}</button><button type="button" class="dm-torrent-icon-action" data-dm-paste-torrent title="${t.paste}" aria-label="${t.paste}"${disabled}>${dmIcon('clipboard')}</button></div></div>
-      <div class="dm-torrent-file-toolbar"><button type="button" data-dm-review-torrent-files ${!canReviewTorrentSource(state.torrentSource) || busy ? 'disabled' : ''}>${state.torrentFilesBusy ? t.reviewing : t.review}</button><small>${t.manualNote}</small></div>
+      <div class="dm-torrent-source"><label for="dm-torrent-source">${t.input}</label><div class="dm-torrent-source-controls"><div class="dm-torrent-source-field">${dmIcon('link', 17)}<input id="dm-torrent-source" value="${source}" placeholder="${t.placeholder}" autocomplete="off" spellcheck="false"${disabled}></div><button type="button" class="dm-torrent-icon-action" data-dm-choose-torrent title="${t.choose}" aria-label="${t.choose}"${disabled}>${dmIcon('folder', 19)}</button><button type="button" class="dm-torrent-icon-action" data-dm-paste-torrent title="${t.paste}" aria-label="${t.paste}"${disabled}>${dmIcon('clipboard', 19)}</button></div></div>
+      <div class="dm-torrent-file-toolbar" data-dm-torrent-file-toolbar${canReview && !activePreview ? '' : ' hidden'}><button type="button" data-dm-review-torrent-files${!canReview ? ' disabled' : disabled}>${state.torrentFilesBusy ? t.reviewing : t.review}</button></div>
       <p data-dm-torrent-files-error role="alert"${state.torrentFilesError ? '' : ' hidden'}>${escapeHtml(state.torrentFilesError || '')}</p>
       ${torrentFileListMarkup(state)}
     </section>`;
@@ -73,7 +74,7 @@ export function torrentDialog(state) {
 }
 
 export function cancelDialog(job) {
-  const body = `<div class="dm-cancel-copy">${dmIcon('shield', 38)}<strong>Cancelar “${escapeHtml(job?.title || 'esta descarga')}”</strong><p>Se detendrán de forma segura los procesos y reintentos pendientes. Elige qué hacer con los datos parciales.</p></div><div class="dm-cancel-options"><button data-dm-confirm-cancel="keep" data-job-id="${job?.id}"><span>${dmIcon('pause')}</span><strong>Cancelar y conservar</strong><small>Mantiene fragmentos y temporales para recuperación manual.</small></button><button class="is-danger" data-dm-confirm-cancel="delete" data-job-id="${job?.id}"><span>${dmIcon('trash')}</span><strong>Cancelar y limpiar</strong><small>Elimina únicamente los temporales administrados cuando el proceso termine.</small></button></div>`;
+  const body = `<div class="dm-cancel-copy">${dmIcon('shield', 38)}<strong>Cancelar “${escapeHtml(job?.title || 'esta descarga')}”</strong><p>Se detendrán de forma segura los procesos y reintentos pendientes. Elige qué hacer con los datos parciales.</p></div><div class="dm-cancel-options"><button data-dm-confirm-cancel="keep" data-job-id="${job?.id}"><span>${dmIcon('pause')}</span><strong>Pausar y conservar</strong><small>Puedes reanudar la descarga desde la lista.</small></button><button class="is-danger" data-dm-confirm-cancel="delete" data-job-id="${job?.id}"><span>${dmIcon('trash')}</span><strong>Cancelar y limpiar</strong><small>Elimina únicamente los temporales administrados cuando el proceso termine.</small></button></div>`;
   return dialogShell('cancel', 'Cancelar descarga', body, `<button data-dm-modal-close>Volver</button>`);
 }
 
@@ -182,8 +183,19 @@ export function feedbackDialog() {
 
 export function scheduleDialog(job) {
   const available = Boolean(job?.id);
-  const body = `<div class="dm-schedule-form"><p>${available ? `Programa una acción local para <strong>${escapeHtml(job.title)}</strong>.` : '<strong>Selecciona primero una descarga.</strong> La programación se vincula a un trabajo concreto para evitar tareas sin efecto.'}</p><label>Acción<select id="dm-schedule-action" ${available ? '' : 'disabled'}><option value="resume">Iniciar o reanudar</option><option value="pause">Pausar</option><option value="cancel">Cancelar</option></select></label><label>Fecha y hora<input id="dm-schedule-at" type="datetime-local" ${available ? '' : 'disabled'}></label><label class="dm-switch-row"><span>Repetir diariamente</span><input id="dm-schedule-repeat" type="checkbox" ${available ? '' : 'disabled'}></label></div>`;
+  const body = `<div class="dm-schedule-form"><p>${available ? `Programa una acción local para <strong>${escapeHtml(job.title)}</strong>.` : '<strong>Selecciona primero una descarga.</strong> La programación se vincula a un trabajo concreto para evitar tareas sin efecto.'}</p><label>Acción<select id="dm-schedule-action" ${available ? '' : 'disabled'}><option value="resume">Iniciar o reanudar</option><option value="pause">Pausar</option></select></label><label>Fecha y hora<input id="dm-schedule-at" type="datetime-local" ${available ? '' : 'disabled'}></label><label class="dm-switch-row"><span>Repetir diariamente</span><input id="dm-schedule-repeat" type="checkbox" ${available ? '' : 'disabled'}></label></div>`;
   return dialogShell('schedule', 'Programar tarea', body, `<button data-dm-modal-close>Cancelar</button><button class="dm-primary-button" data-dm-save-schedule data-job-id="${job?.id || ''}" ${available ? '' : 'disabled'}>Guardar tarea</button>`);
+}
+
+export function renewHttpDialog(job, locale) {
+  const copy = httpRenewalLabels(locale);
+  const body = `<form class="dm-rename-form" id="dm-http-renew" data-dm-http-renew-form="${job?.id || ''}">
+    <p>${copy.body}</p>
+    <label for="dm-http-replacement">${copy.url}</label>
+    <input id="dm-http-replacement" name="replacement" type="url" autocomplete="off" spellcheck="false" maxlength="8192" required>
+    <small role="status" data-dm-http-renew-status></small>
+  </form>`;
+  return dialogShell('http-renew', copy.title, body, `<button type="button" data-dm-modal-close>Cancelar</button><button type="submit" class="dm-primary-button" form="dm-http-renew" data-dm-http-renew-submit>${copy.submit}</button>`);
 }
 
 export function recoveryDialog(state, job) {

@@ -1,8 +1,8 @@
 use super::engine_protocol::{decode_line, read_line, EngineEvent, RunRequest};
 use super::{
-    background_command, complete_torrent_job, configure_connection, files, manifest, swarm,
-    update_torrent_progress, Aria2ProgressUpdate, ProgressPersistenceGate, TransferRateSampler,
-    EXIT_REQUESTED,
+    background_command, complete_torrent_job, configure_connection, file_priority, files, manifest,
+    swarm, update_torrent_progress, Aria2ProgressUpdate, ProgressPersistenceGate,
+    TransferRateSampler, EXIT_REQUESTED,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs;
@@ -148,6 +148,17 @@ pub(super) fn run(db_path: &Path, executable: &Path, id: i64) -> Result<(), Stri
     let seed_seconds = swarm::seed_remaining_seconds(&connection, id)
         .map_err(|error| error.to_string())?
         .max(0) as u64;
+    let selected_ordinals = selected.as_ref().map(|value| value.manifest_data().1);
+    let mut priorities = selected_ordinals
+        .map(|indexes| {
+            file_priority::read(&connection, id)
+                .map(|configured| file_priority::wire(configured, indexes))
+        })
+        .transpose()?;
+    let mut next_revision = 1_u64;
+    let mut pending_ack = priorities
+        .as_ref()
+        .map(|_| (0_u64, Instant::now() + PIPE_GRACE));
     let request = RunRequest {
         protocol: 1,
         source: &source,
@@ -155,6 +166,7 @@ pub(super) fn run(db_path: &Path, executable: &Path, id: i64) -> Result<(), Stri
         destination: &destination,
         resume_path: resume_path.to_str().ok_or("torrent_storage_unavailable")?,
         file_indices: indices,
+        file_priorities: priorities.as_ref(),
         download_limit: limits.effective_download_limit(policy.bytes_per_second()),
         upload_limit: limits.upload_limit(),
         max_peers: limits.max_peers(),
@@ -176,7 +188,7 @@ pub(super) fn run(db_path: &Path, executable: &Path, id: i64) -> Result<(), Stri
     );
     let mut stdin = child.0.stdin.take().ok_or(ENGINE_PROTOCOL_ERROR)?;
     let stdout = child.0.stdout.take().ok_or(ENGINE_PROTOCOL_ERROR)?;
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<Vec<u8>>(1);
     let mut stop = Some(stop_tx);
     thread::spawn(move || {
         if stdin
@@ -184,8 +196,16 @@ pub(super) fn run(db_path: &Path, executable: &Path, id: i64) -> Result<(), Stri
             .and_then(|()| stdin.flush())
             .is_ok()
         {
-            // Dropping the caller's channel = closing the sidecar input.
-            let _ = stop_rx.recv();
+            // Dropping the caller's channel closes the sidecar input.
+            for command in stop_rx {
+                if stdin
+                    .write_all(&command)
+                    .and_then(|()| stdin.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
         }
     });
 
@@ -227,6 +247,30 @@ pub(super) fn run(db_path: &Path, executable: &Path, id: i64) -> Result<(), Stri
             status = Some(current.unwrap_or_default());
             stop.take();
             deadline.get_or_insert_with(|| Instant::now() + PIPE_GRACE);
+        }
+        if status.is_none() && terminal.is_none() {
+            if pending_ack.is_some_and(|(_, limit)| Instant::now() >= limit) {
+                return Err(ENGINE_PROTOCOL_ERROR.into());
+            }
+            if pending_ack.is_none() {
+                if let (Some(tx), Some(indexes)) = (stop.as_ref(), selected_ordinals) {
+                    let updated =
+                        file_priority::wire(file_priority::read(&connection, id)?, indexes);
+                    if priorities.as_ref() != Some(&updated) {
+                        let mut command = serde_json::to_vec(&serde_json::json!({
+                            "command": "set_priorities", "revision": next_revision,
+                            "file_priorities": updated,
+                        }))
+                        .map_err(|_| ENGINE_PROTOCOL_ERROR)?;
+                        command.push(b'\n');
+                        tx.try_send(command).map_err(|_| ENGINE_PROTOCOL_ERROR)?;
+                        priorities = Some(updated);
+                        pending_ack = Some((next_revision, Instant::now() + PIPE_GRACE));
+                        next_revision =
+                            next_revision.checked_add(1).ok_or(ENGINE_PROTOCOL_ERROR)?;
+                    }
+                }
+            }
         }
         if deadline.is_none() && last_event.elapsed() > HEARTBEAT_GRACE {
             return Err(ENGINE_PROTOCOL_ERROR.into());
@@ -294,6 +338,12 @@ pub(super) fn run(db_path: &Path, executable: &Path, id: i64) -> Result<(), Stri
                             sharing = true;
                         }
                     }
+                    EngineEvent::PriorityApplied { revision } => {
+                        if pending_ack.map(|(wanted, _)| wanted) != Some(revision) {
+                            return Err(ENGINE_PROTOCOL_ERROR.into());
+                        }
+                        pending_ack = None;
+                    }
                     end => {
                         terminal = Some(end);
                         stop.take();
@@ -316,7 +366,9 @@ pub(super) fn run(db_path: &Path, executable: &Path, id: i64) -> Result<(), Stri
                         return Ok(());
                     }
                     return match (exit.success(), terminal, expected_completion) {
-                        (true, Some(EngineEvent::Done), Some(bytes)) => {
+                        (true, Some(EngineEvent::Done), Some(bytes))
+                            if pending_ack.is_none_or(|(revision, _)| revision != 0) =>
+                        {
                             complete_torrent_job(&connection, id, destination_dir, bytes)?;
                             Ok(())
                         }
@@ -446,6 +498,52 @@ fi
             assert_eq!(run(&db, &exe, 1).unwrap_err(), ENGINE_PROTOCOL_ERROR);
             assert_eq!(fetch_status(&connection).0, "running");
         }
+    }
+
+    #[test]
+    fn live_priority_reaches_worker_without_pausing_other_selected_files() {
+        let (dir, db, exe, mut connection) = setup("exit 1");
+        fs::write(&exe, r#"#!/bin/sh
+set -eu
+IFS= read -r request
+if test "$1" = inspect; then
+  printf '%s\n' '{"event":"metadata","format":"hybrid","files":[{"index":0,"path":"first.bin","bytes":15},{"index":2,"path":"other.bin","bytes":25}]}'
+  exit 0
+fi
+test "$1" = run
+case "$request" in *'"file_indices":[0,2]'*'"file_priorities":{}'*) ;; *) exit 2 ;; esac
+printf '%s\n' '{"event":"priority_applied","revision":0}' '{"event":"progress","downloaded_bytes":10,"total_bytes":40,"download_bps":20,"upload_bps":0,"peers":1,"seeding":false}'
+IFS= read -r update
+case "$update" in *'"command":"set_priorities"'*'"file_priorities":{"2":7}'*'"revision":1'*) ;; *) exit 2 ;; esac
+printf '%s\n' '{"event":"priority_applied","revision":1}' '{"event":"progress","downloaded_bytes":40,"total_bytes":40,"download_bps":0,"upload_bps":0,"seeding":false}' '{"event":"done"}'
+"#).unwrap();
+        let source = dir.path().join("fixture.torrent");
+        fs::write(&source, b"fixture").unwrap();
+        let source = source.to_str().unwrap();
+        connection.execute("UPDATE torrent_jobs SET engine_id='libtorrent',source_kind='file',source=?1,total_bytes=40 WHERE job_id=1", [source]).unwrap();
+        let selection =
+            files::StoredTorrentSelection::prepare_libtorrent(source, &exe, None).unwrap();
+        let fingerprint = selection.fingerprint();
+        selection.persist(&connection, 1).unwrap();
+
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| run(&db, &exe, 1));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline && fetch_status(&connection).1 != 10 {
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(fetch_status(&connection).1, 10);
+            file_priority::save(
+                &mut connection,
+                1,
+                &fingerprint,
+                3,
+                file_priority::FilePriority::High,
+            )
+            .unwrap();
+            worker.join().unwrap().unwrap();
+        });
+        assert_eq!(fetch_status(&connection), ("completed".into(), 40, 0.));
     }
 
     #[test]

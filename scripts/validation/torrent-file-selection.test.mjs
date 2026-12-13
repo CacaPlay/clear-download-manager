@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fileSelectionPayload, torrentFileListMarkup } from '../../app-ui/download-manager/view/torrent-files.js';
+import { displayTorrentSource, fileSelectionPayload, torrentFileListMarkup } from '../../app-ui/download-manager/view/torrent-files.js';
+import { torrentDialog } from '../../app-ui/download-manager/view/dialogs.js';
 
 const source = 'C:\\fixture\\sample.torrent';
 const preview = {source, fingerprint:'a'.repeat(64), files:[{index:1,path:'lesson/<notes>.txt',bytes:128},{index:2,path:'lesson/example.bin',bytes:456}]};
@@ -31,4 +32,19 @@ test('torrent intake distinguishes supported local paths and magnets from web UR
   assert.equal(torrentSourceKind('https://example.org/example.torrent'), null);
   assert.equal(torrentSourceKind('example.torrent'), null);
   assert.equal(torrentSourceKind('C:/Downloads/file.zip'), null);
+});
+
+test('torrent input displays friendly Windows paths without changing the native review source', () => {
+  const extendedSource = String.raw`\\?\D:\fixture\sample.torrent`;
+  const extendedUnc = String.raw`\\?\UNC\host\share\sample.torrent`;
+  assert.equal(displayTorrentSource(extendedSource), String.raw`D:\fixture\sample.torrent`);
+  assert.equal(displayTorrentSource(extendedUnc), String.raw`\\host\share\sample.torrent`);
+  assert.equal(displayTorrentSource(source), source);
+  const nativePreview = { ...preview, source: extendedSource };
+  const state = { torrentSource: extendedSource, torrentFilesPreview: nativePreview, torrentSelectedFiles: new Set([2]), locale: 'en' };
+  const markup = torrentDialog(state);
+  assert.ok(markup.includes(`value="${displayTorrentSource(extendedSource)}"`));
+  assert.ok(!markup.includes(extendedSource));
+  assert.match(markup, /data-dm-torrent-file-toolbar hidden/);
+  assert.deepEqual(fileSelectionPayload(state.torrentSource, nativePreview, state.torrentSelectedFiles), { fingerprint: preview.fingerprint, indexes: [2] });
 });

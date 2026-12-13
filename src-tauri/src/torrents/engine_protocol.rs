@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 
 const MAX_EVENT_BYTES: usize = 64 * 1024;
@@ -12,6 +13,8 @@ pub(super) struct RunRequest<'a> {
     pub(super) destination: &'a str,
     pub(super) resume_path: &'a str,
     pub(super) file_indices: Option<Vec<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) file_priorities: Option<&'a BTreeMap<u32, u8>>,
     pub(super) download_limit: Option<u64>,
     pub(super) upload_limit: Option<u32>,
     pub(super) max_peers: Option<u32>,
@@ -30,6 +33,9 @@ pub(super) enum EngineEvent {
         seeders: Option<u32>,
         uploaded_bytes: Option<u64>,
         seeding: bool,
+    },
+    PriorityApplied {
+        revision: u64,
     },
     Done,
     Stopped,

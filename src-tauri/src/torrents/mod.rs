@@ -2,10 +2,12 @@
 
 mod engine;
 mod engine_protocol;
+mod file_priority;
 mod files;
 mod manifest;
 mod swarm;
 
+pub(crate) use file_priority::{save as save_file_priority, FilePriority};
 pub(crate) use files::{
     change_paused_selection_for_engine, inspect_torrent_files_with_engine, RequestedTorrentFiles,
     TorrentFilesPreview,
@@ -23,6 +25,10 @@ pub(crate) use swarm::{
     save_transfer_limits, transfer_details, TorrentTransferDetails, TorrentTransferLimits,
     SEEDING_DETAIL,
 };
+
+pub(crate) fn supports_file_priorities(engine: Option<&Path>) -> bool {
+    engine.is_some_and(engine::is_libtorrent)
+}
 
 pub(crate) fn valid_btih_hash(value: &str) -> bool {
     (value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))

@@ -413,24 +413,9 @@ img{-webkit-user-drag:none;user-drag:none}
 .dm-modal > footer { padding: .9rem 1.2rem; }
 .dm-modal > footer button { min-height: 3rem; padding-inline: 1rem; border-radius: .65rem; }
 .dm-modal-backdrop[data-dm-modal="update"] > .dm-modal { width: min(52rem, 100%); }
-.dm-modal-backdrop[data-dm-modal="torrent"] > .dm-modal { width: min(64rem, 100%); }
 .dm-modal-backdrop[data-dm-modal="update"] .dm-modal-body { padding: 1.25rem 1.4rem; }
 .dm-host[data-dm-theme="light"] .dm-modal > header,
 .dm-host[data-dm-theme="light"] .dm-modal > footer { border-color: color-mix(in srgb, var(--dm-border) 65%, var(--dm-accent) 12%); }
-.dm-torrent-dialog { display: grid; gap: 1rem; }
-.dm-torrent-intro { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr); align-items: center; gap: .9rem; }
-.dm-torrent-intro > span { width: 3.5rem; height: 3.5rem; display: grid; place-items: center; border: 1px solid color-mix(in srgb, var(--dm-accent) 22%, var(--dm-border)); border-radius: .85rem; color: var(--dm-accent); background: color-mix(in srgb, var(--dm-accent) 10%, var(--dm-surface-2)); }
-.dm-torrent-intro > p { margin: 0; color: var(--dm-muted); line-height: 1.5; }
-.dm-torrent-source { display: grid; gap: .65rem; padding: 1rem; border: 1px solid var(--dm-border-soft); border-radius: .85rem; background: color-mix(in srgb, var(--dm-surface) 76%, var(--dm-accent) 3%); }
-.dm-torrent-source > span { color: var(--dm-muted); font-size: .69rem; font-weight: 800; letter-spacing: .08em; }
-.dm-torrent-source > div { min-height: 3.45rem; display: flex; align-items: center; gap: .65rem; padding: .35rem; border: 1px solid color-mix(in srgb, var(--dm-border) 78%, var(--dm-accent) 22%); border-radius: .7rem; background: var(--dm-surface); }
-.dm-torrent-source > div > svg { margin-left: .55rem; color: var(--dm-text); }
-.dm-torrent-source input { flex: 1; min-width: 0; min-height: 2.5rem; border: 0; outline: 0; color: var(--dm-text); background: transparent; user-select: text; -webkit-user-select: text; }
-.dm-torrent-source input::placeholder { color: var(--dm-faint); }
-.dm-torrent-source > div:focus-within { border-color: var(--dm-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dm-accent) 16%, transparent); }
-.dm-torrent-icon-action { width: 2.8rem; height: 2.8rem; display: grid; place-items: center; border: 1px solid var(--dm-border-soft)!important; border-radius: .6rem; color: var(--dm-text); background: var(--dm-surface-2)!important; }
-.dm-torrent-icon-action:hover { border-color: color-mix(in srgb, var(--dm-accent) 46%, var(--dm-border))!important; color: var(--dm-accent); }
-
 /* Binary preferences retain checkbox behavior while presenting as switches. */
 .dm-host .dm-switch-row > input[type="checkbox"][role="switch"] {
   appearance: none;

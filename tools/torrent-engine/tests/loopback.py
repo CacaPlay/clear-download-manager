@@ -89,7 +89,7 @@ def fixture(v1, v2, port):
     return benc(meta)
 
 
-def run(exe, request, stop_early=False):
+def run(exe, request, stop_early=False, test_priority=False):
     with subprocess.Popen([exe, "run"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True, encoding="utf-8") as process:
         queue = Queue()
@@ -105,6 +105,8 @@ def run(exe, request, stop_early=False):
         process.stdin.flush()
         deadline = monotonic() + 45
         bytes_done = 0
+        priority_sent = False
+        revisions = []
         try:
             while monotonic() < deadline:
                 try:
@@ -116,8 +118,14 @@ def run(exe, request, stop_early=False):
                 if event["event"] == "progress":
                     assert not event["seeding"], event
                     bytes_done = event["downloaded_bytes"]
+                    if test_priority and not priority_sent and 0 < bytes_done < len(PAYLOAD):
+                        process.stdin.write(json.dumps({"command":"set_priorities","revision":1,"file_priorities":{"0":7}}) + "\n")
+                        process.stdin.flush()
+                        priority_sent = True
                     if stop_early and 0 < bytes_done < len(PAYLOAD) and not process.stdin.closed:
                         process.stdin.close()
+                elif event["event"] == "priority_applied":
+                    revisions.append(event["revision"])
                 elif event["event"] in ("done", "stopped"):
                     if not process.stdin.closed:
                         process.stdin.close()
@@ -126,6 +134,8 @@ def run(exe, request, stop_early=False):
                         assert event["event"] == "stopped" and 0 < bytes_done < len(PAYLOAD), event
                     else:
                         assert event["event"] == "done" and bytes_done == len(PAYLOAD), event
+                    if test_priority:
+                        assert priority_sent and revisions == [0,1], revisions
                     return
             raise TimeoutError(f"loopback transfer did not finish; bytes={bytes_done}")
         finally:
@@ -151,7 +161,9 @@ def main(exe):
                        "resume_path":str(root / f"{label}.resume"),"download_limit":64000,"seed_seconds":0}
                 if label == "v2":
                     run(exe,req,stop_early=True)
-                run(exe,req)
+                if label == "hybrid":
+                    req.update(file_indices=[0],file_priorities={})
+                run(exe,req,test_priority=label == "hybrid")
                 assert (dest/NAME).read_bytes() == PAYLOAD
                 print(f"PASS: isolated {label} transfer",flush=True)
         finally:

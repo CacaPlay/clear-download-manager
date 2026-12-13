@@ -123,6 +123,13 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             selected_indexes TEXT NOT NULL CHECK(length(selected_indexes) BETWEEN 3 AND 5001),
             FOREIGN KEY(job_id) REFERENCES torrent_jobs(job_id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS torrent_file_priorities (
+            job_id INTEGER NOT NULL,
+            file_index INTEGER NOT NULL CHECK(file_index > 0),
+            priority INTEGER NOT NULL CHECK(priority IN (1, 7)),
+            PRIMARY KEY(job_id, file_index),
+            FOREIGN KEY(job_id) REFERENCES torrent_file_selections(job_id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS torrent_transfer_limits (
             job_id INTEGER PRIMARY KEY,
             max_peers INTEGER CHECK(max_peers BETWEEN 1 AND 256),
@@ -261,18 +268,25 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             "Interrumpida · reanudación automática desactivada",
         )
     };
-    connection.execute(
+    let recovery = connection.unchecked_transaction()?;
+    recovery.execute(
+        "UPDATE torrent_jobs SET speed_bps=0,eta_seconds=NULL
+         WHERE job_id IN (SELECT id FROM jobs WHERE status='running')",
+        [],
+    )?;
+    recovery.execute(
         "UPDATE jobs SET status=?1,detail=?2 WHERE status='running'",
         rusqlite::params![recovered_status, recovered_detail],
     )?;
-    connection.execute(
+    recovery.execute(
         "UPDATE playlist_items SET status=?1 WHERE status='running'",
         rusqlite::params![recovered_status],
     )?;
-    connection.execute(
+    recovery.execute(
         "UPDATE playlist_batches SET status=?1,updated_at=CURRENT_TIMESTAMP WHERE status='running'",
         rusqlite::params![recovered_status],
     )?;
+    recovery.commit()?;
     apply_additive_migrations(connection, &[
         "ALTER TABLE playlist_items ADD COLUMN source_url TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE playlist_items ADD COLUMN title TEXT NOT NULL DEFAULT ''",

@@ -579,12 +579,11 @@ pub(crate) fn schedule_job_deletion_after_idle(
     });
 }
 
-pub(crate) fn stop_job_internal_without_wait(
+pub(crate) fn stop_job_for_deletion(
     id: i64,
-    delete_partial: bool,
     state: &LocalState,
 ) -> Result<CancelJobReceipt, String> {
-    stop_job_internal_with_wait(id, delete_partial, state, false)
+    stop_job(id, false, state, true)
 }
 
 pub(crate) fn stop_job_internal(
@@ -592,14 +591,17 @@ pub(crate) fn stop_job_internal(
     delete_partial: bool,
     state: &LocalState,
 ) -> Result<CancelJobReceipt, String> {
-    stop_job_internal_with_wait(id, delete_partial, state, true)
+    stop_job(id, delete_partial, state, false)
 }
 
-fn stop_job_internal_with_wait(
+const STOP_DOWNLOAD_JOB: &str =
+    "UPDATE jobs SET status=CASE WHEN ?4=1 THEN 'deleting' WHEN ?1=1 THEN 'cancelled' ELSE 'paused' END,cancel_cleanup=?1,progress=CASE WHEN ?1=1 THEN 0 ELSE progress END,detail=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?3 AND status NOT IN ('completed','cancelled','deleting')";
+
+fn stop_job(
     id: i64,
     delete_partial: bool,
     state: &LocalState,
-    wait_for_external: bool,
+    deleting: bool,
 ) -> Result<CancelJobReceipt, String> {
     let connection = state
         .connection
@@ -609,17 +611,22 @@ fn stop_job_internal_with_wait(
     if record.status == "completed" {
         return Err("Una descarga completada no puede detenerse de emergencia".into());
     }
-    let detail = if delete_partial {
+    let detail = if deleting {
+        "Eliminando descarga…"
+    } else if delete_partial {
         "Detenida de emergencia · eliminando temporales"
     } else {
         "Detenida de emergencia · temporales conservados"
     };
-    connection
+    let affected = connection
         .execute(
-            "UPDATE jobs SET status='cancelled',cancel_cleanup=?1,progress=CASE WHEN ?1=1 THEN 0 ELSE progress END,detail=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?3",
-            params![if delete_partial { 1 } else { 0 }, detail, id],
+            STOP_DOWNLOAD_JOB,
+            params![delete_partial, detail, id, deleting],
         )
         .map_err(|error| error.to_string())?;
+    if affected == 0 {
+        return Err("La descarga ya no puede detenerse".into());
+    }
     connection
         .execute(
             "UPDATE download_jobs SET speed_bps=0,eta_seconds=0,updated_at=CURRENT_TIMESTAMP WHERE job_id=?1",
@@ -640,8 +647,15 @@ fn stop_job_internal_with_wait(
         .map_err(|error| error.to_string())?;
     connection
         .execute(
-            "UPDATE playlist_items SET status='cancelled' WHERE job_id=?1 AND status<>'completed'",
-            params![id],
+            "UPDATE playlist_items SET status=?2 WHERE job_id=?1 AND status<>'completed'",
+            params![
+                id,
+                if delete_partial || deleting {
+                    "cancelled"
+                } else {
+                    "paused"
+                }
+            ],
         )
         .map_err(|error| error.to_string())?;
     connection
@@ -658,7 +672,7 @@ fn stop_job_internal_with_wait(
         }
     }
     terminate_external_processes(&state.external_processes, id);
-    if wait_for_external {
+    if !deleting {
         let _ = wait_for_external_processes_idle(
             &state.external_processes,
             id,

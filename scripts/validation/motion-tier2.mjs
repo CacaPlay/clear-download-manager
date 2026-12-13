@@ -11,6 +11,7 @@ const sidebar = read('app-ui/download-manager/view/zen-sidebar.js');
 const shared = read('app-ui/download-manager/view/shared.js');
 const unified = read('app-ui/download-manager/view/unified.js');
 const live = read('app-ui/download-manager/live.js');
+const progressLive = read('app-ui/download-manager/progress-live.js');
 const dmOverrides = read('app-ui/download-manager/styles/05-overrides.css');
 const dmComponents = read('app-ui/download-manager/styles/03-components.css');
 const downloadsStyles = read('app-ui/modules/downloads/styles.css');
@@ -34,7 +35,7 @@ check('page transitions use the original named surface path and report render fa
 check('theme usa la captura nativa del control y confirma limpieza', coordinator.includes('themeOrigin') && coordinator.includes('document.startViewTransition') && coordinator.includes('cdm:theme-transition-finished') && !coordinator.includes('motion-theme-fallback-overlay'));
 check('theme no toca la autoridad del icono nativo', !coordinator.includes('setIcon') && !coordinator.includes('applyNativeApplicationIcon'));
 check('progress tiene ratio compositor-friendly', shared.includes('--dm-progress-ratio') && tier2.includes('transform: scaleX(var(--dm-progress-ratio, 1));'));
-check('live patch sincroniza ratio sin reemplazar la fila', live.includes("getPropertyValue('--dm-progress-ratio')") && live.includes('patchProgressContent'));
+check('live patch sincroniza ratio sin reemplazar la fila', progressLive.includes("getPropertyValue('--dm-progress-ratio')") && live.includes('patchProgressContent'));
 check('processing queda en una única barra localizada', unified.includes('dm-progress-processing is-indeterminate') && unified.includes("processing ? ' is-processing'") && !unified.includes('dm-processing-indicator') && !tier2.includes('is-analyzing'));
 check('Tier 1 no anima la fila completa al completar/error', !/\.dm-download-item\[data-status-transition="(?:completed|error)"\]\s*,[\s\S]{0,180}?\banimation\s*:/.test(tier1));
 check('Tier 2 no declara transition: all', !/transition\s*:\s*all\b/i.test(tier2));

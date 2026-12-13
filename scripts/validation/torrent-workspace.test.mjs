@@ -64,3 +64,16 @@ test('ordinary Download, Queue, Running, Completed and History lists never inclu
   assert.doesNotMatch(markup, /Transfer fixture|Finished torrent|Queued torrent/);
   assert.match(markup, /data-dm-stat="running"[^>]*><small>[^<]*<\/small><strong>1<\/strong>/);
 });
+
+test('only selected engine-backed files get a live localized priority control', () => {
+  const details = { filesStatus: 'available', priorityFingerprint: 'a'.repeat(64), files:[
+    { index:1, path:'item "quoted".bin', bytes:10, selected:true, priority:'low' },
+    { index:3, path:'not selected.bin', bytes:12, selected:false }
+  ] };
+  const html = torrentPanelMarkup('files', details, 'es');
+  assert.match(html, /data-dm-torrent-file-priority="1"/);
+  assert.doesNotMatch(html, /data-dm-torrent-file-priority="3"/);
+  assert.match(html, /aria-label="Prioridad: item &quot;quoted&quot;\.bin"/);
+  assert.match(html, /<option value="low" selected>Baja/);
+  assert.doesNotMatch(torrentPanelMarkup('files', { ...details, priorityFingerprint: null }, 'en'), /<select/);
+});
