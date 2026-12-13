@@ -1770,8 +1770,8 @@ function updateTimeline() {
     setState(
       playlist ? 'Elemento omitido de la playlist' : 'El archivo no pudo reproducirse',
       playlist
-        ? 'Este archivo local existe, pero WebView2 no admite su codec o contenedor. Clear Download Manager continuará con el siguiente elemento reproducible.'
-        : 'El archivo existe, pero WebView2 no admite este codec o contenedor.',
+        ? 'El archivo existe, pero el reproductor integrado no admite este códec o contenedor. Clear Download Manager continuará con el siguiente elemento reproducible.'
+        : 'El archivo existe, pero el reproductor integrado no admite este códec o contenedor.',
       'error',
       !playlist && Boolean(currentSnapshot?.local_path)
     );

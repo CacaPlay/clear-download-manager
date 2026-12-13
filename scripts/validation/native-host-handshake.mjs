@@ -18,7 +18,7 @@ const frames = messages.map((message) => {
 for (const executable of executables) {
   assert.ok(fs.existsSync(executable), `No existe el host nativo: ${executable}`);
   const basename = path.basename(executable).toLowerCase();
-  const expectedHost = basename === 'clear-download-manager-test-native-host.exe'
+  const expectedHost = /^clear-download-manager-test-native-host(?:\.exe)?$/.test(basename)
     ? 'lat.cacaplay.cleardownloadmanager.test'
     : basename === 'clear-download-manager-legacy-native-host.exe'
     ? 'lat.cacaplay.cacatools.downloadmanager'
@@ -27,7 +27,7 @@ for (const executable of executables) {
   try {
   const result = spawnSync(executable, [], {
     input: Buffer.concat(frames),
-    env: { ...process.env, LOCALAPPDATA: temporaryLocalAppData },
+    env: { ...process.env, LOCALAPPDATA: temporaryLocalAppData, XDG_DATA_HOME: temporaryLocalAppData },
     encoding: 'buffer',
     timeout: 8000
   });
@@ -51,6 +51,10 @@ for (const executable of executables) {
   assert.equal(responses[0].protocolVersion, 1);
   assert.equal(responses[1].ok, true);
   assert.equal(responses[1].protocolVersion, 1);
+  if (process.platform === 'linux' && expectedHost.endsWith('.test')) {
+    const bridge = path.join(temporaryLocalAppData, 'lat.cacaplay.cacatools.downloadmanager.test', 'ExtensionBridge');
+    assert.equal(fs.statSync(bridge).mode & 0o777, 0o700);
+  }
   assert.ok(responses[1].actions.includes('get_status'));
   assert.ok(responses[1].actions.includes('browser_download_capture'));
   assert.ok(responses[1].actions.includes('browser_torrent_review'));

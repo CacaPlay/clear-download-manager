@@ -36,6 +36,7 @@ const MAX_STATE_BYTES: usize = 768 * 1024;
 const CAPTURE_RESPONSE_TIMEOUT_MS: u64 = 7_000;
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(any(test, not(all(target_os = "linux", feature = "test-host-name"))))]
 fn app_executable_override(
     cdm: Option<std::ffi::OsString>,
     legacy: Option<std::ffi::OsString>,
@@ -43,6 +44,16 @@ fn app_executable_override(
     cdm.or(legacy).map(PathBuf::from)
 }
 
+#[cfg(all(target_os = "linux", feature = "test-host-name"))]
+mod linux_profile;
+
+#[cfg(all(target_os = "linux", feature = "test-host-name"))]
+fn bridge_root() -> PathBuf {
+    linux_profile::from_env(linux_profile::TEST_PROFILE)
+        .expect("Linux bridge profile checked during startup")
+}
+
+#[cfg(not(all(target_os = "linux", feature = "test-host-name")))]
 fn bridge_root() -> PathBuf {
     let root = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -80,12 +91,14 @@ fn state_path() -> PathBuf {
     bridge_root().join("extension-state.json")
 }
 
+#[cfg(not(all(target_os = "linux", feature = "test-host-name")))]
 fn store_launch_config_path() -> Option<PathBuf> {
     env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(|parent| parent.join("store-launch.json")))
 }
 
+#[cfg(not(all(target_os = "linux", feature = "test-host-name")))]
 fn valid_store_app_user_model_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
@@ -94,6 +107,7 @@ fn valid_store_app_user_model_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'!' | b'-'))
 }
 
+#[cfg(not(all(target_os = "linux", feature = "test-host-name")))]
 fn store_app_user_model_id() -> Option<String> {
     let path = store_launch_config_path()?;
     let body = fs::read_to_string(path).ok()?;
@@ -161,6 +175,30 @@ fn app_running() -> bool {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "test-host-name"))]
+fn launch_app(background: bool) -> Result<bool, String> {
+    use std::process::Stdio;
+    if app_running() {
+        return Ok(false);
+    }
+    let executable = "/usr/bin/clear-download-manager-test";
+    if !std::path::Path::new(executable).is_file() {
+        return Err("Clear Download Manager Test no está instalado".into());
+    }
+    let mut command = Command::new(executable);
+    if background {
+        command.arg("--background-startup");
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("No se pudo abrir Clear Download Manager Test: {error}"))?;
+    Ok(true)
+}
+
+#[cfg(not(all(target_os = "linux", feature = "test-host-name")))]
 fn launch_app(background: bool) -> Result<bool, String> {
     if app_running() {
         return Ok(false);
@@ -576,6 +614,13 @@ fn write_message(writer: &mut impl Write, value: &Value) -> io::Result<()> {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", feature = "test-host-name"))]
+    if let Err(error) = linux_profile::from_env(linux_profile::TEST_PROFILE)
+        .and_then(|path| linux_profile::ensure_private(&path))
+    {
+        eprintln!("Could not open the Linux CDM Test profile: {error}");
+        std::process::exit(1);
+    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = stdin.lock();

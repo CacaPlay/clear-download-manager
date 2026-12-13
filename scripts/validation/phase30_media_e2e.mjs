@@ -5,13 +5,23 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
 const root = process.cwd();
+const linux = process.platform === 'linux';
+const linuxBinary = process.env.CDM_MEDIA_E2E_APP_BINARY;
+const linuxRuntime = process.env.CDM_MEDIA_E2E_RUNTIME_DIR;
+if (linux && (!linuxBinary || !linuxRuntime || !process.env.DISPLAY)) {
+  throw new Error('Linux media acceptance needs an installed Test executable, native runtime directory and a graphical DISPLAY.');
+}
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cdm-media-e2e-'));
 const fixtureRoot = path.join(tempRoot, 'fixtures');
-const dataDir = path.join(tempRoot, 'data');
+const dataRoot = path.join(tempRoot, 'data');
+const dataDir = linux
+  ? path.join(dataRoot, 'lat.cacaplay.cacatools.downloadmanager.test')
+  : dataRoot;
 const downloadsDir = path.join(tempRoot, 'downloads');
 const reportPath = path.join(tempRoot, 'media-e2e.json');
-const ffmpeg = path.join(root, 'src-tauri', 'resources', 'bin', 'ffmpeg.exe');
-const ffprobe = path.join(root, 'src-tauri', 'resources', 'bin', 'ffprobe.exe');
+const runtimeDir = linux ? linuxRuntime : path.join(root, 'src-tauri', 'resources', 'bin');
+const ffmpeg = path.join(runtimeDir, linux ? 'ffmpeg' : 'ffmpeg.exe');
+const ffprobe = path.join(runtimeDir, linux ? 'ffprobe' : 'ffprobe.exe');
 fs.mkdirSync(fixtureRoot, { recursive: true });
 fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(downloadsDir, { recursive: true });
@@ -104,15 +114,22 @@ const environment = {
   CDM_MEDIA_E2E_URLS: urls.join('|'),
   CDM_MEDIA_E2E_DURATIONS: '6|6|6',
   CDM_MEDIA_E2E_REPORT: reportPath,
-  CDM_MEDIA_E2E_RUNTIME_DIR: path.join(root, 'src-tauri', 'resources', 'bin'),
+  CDM_MEDIA_E2E_RUNTIME_DIR: runtimeDir,
   CDM_PROGRESS_ACCEPTANCE: '1',
   CDM_PROGRESS_ACCEPTANCE_URL: urls[0],
   CDM_DATA_DIR: dataDir,
   CDM_DOWNLOADS_DIR: downloadsDir,
+  ...(linux ? {
+    HOME: tempRoot,
+    XDG_DATA_HOME: dataRoot,
+    XDG_CONFIG_HOME: path.join(tempRoot, 'config'),
+    XDG_CACHE_HOME: path.join(tempRoot, 'cache')
+  } : {}),
   RUST_BACKTRACE: '1'
 };
 const shell = process.env.ComSpec || 'cmd.exe';
-const child = spawn(shell, ['/d', '/s', '/c', 'npm.cmd exec tauri dev -- --no-watch'], {
+const child = spawn(linux ? path.resolve(linuxBinary) : shell,
+  linux ? [] : ['/d', '/s', '/c', 'npm.cmd exec tauri dev -- --no-watch'], {
   cwd: root,
   env: environment,
   windowsHide: false,
@@ -158,7 +175,7 @@ while (Date.now() < deadline) {
   if (acceptanceReport?.status === 'FAIL') {
     acceptanceFailureAt ??= Date.now();
   }
-  const snapshotProcess = spawnSync('python', [
+  const snapshotProcess = spawnSync(linux ? 'python3' : 'python', [
     '-c', snapshotCode,
     path.join(dataDir, 'clear-download-manager.sqlite3'),
     acceptanceReport?.batchId ? String(acceptanceReport.batchId) : ''

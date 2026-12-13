@@ -561,57 +561,28 @@ fn ensure_extension_host_registration() -> Result<bool, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_bridge_path(
-    xdg_data: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-) -> Option<PathBuf> {
-    let root = xdg_data
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            home.map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|path| path.join(".local/share"))
-        })?;
-    let profile = if crate::is_test_edition() {
-        "lat.cacaplay.cacatools.downloadmanager.test"
+#[path = "../../extension/native-host/src/linux_profile.rs"]
+mod linux_profile;
+
+#[cfg(target_os = "linux")]
+fn linux_profile_id() -> &'static str {
+    if crate::is_test_edition() {
+        linux_profile::TEST_PROFILE
     } else if cfg!(feature = "qa-component-manager") {
         "lat.cacaplay.cleardownloadmanager.qa"
     } else {
         "lat.cacaplay.cacatools.downloadmanager"
-    };
-    Some(root.join(profile).join("ExtensionBridge"))
+    }
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn prepare_linux_extension_bridge() -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    let path =
-        linux_bridge_path(env::var_os("XDG_DATA_HOME"), env::var_os("HOME")).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "Missing absolute XDG_DATA_HOME and HOME",
-            )
-        })?;
-    fs::create_dir_all(path.parent().expect("bridge profile parent"))?;
-    match fs::DirBuilder::new().mode(0o700).create(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    let metadata = fs::symlink_metadata(&path)?;
-    if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "CDM bridge must be a private directory",
-        ));
-    }
-    Ok(())
+    linux_profile::ensure_private(&linux_profile::from_env(linux_profile_id())?)
 }
 
 #[cfg(target_os = "linux")]
 fn bridge_root() -> PathBuf {
-    linux_bridge_path(env::var_os("XDG_DATA_HOME"), env::var_os("HOME"))
+    linux_profile::from_env(linux_profile_id())
         .expect("Linux bridge profile checked during startup")
 }
 
@@ -1321,10 +1292,12 @@ mod tests {
             decode("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567").as_deref(),
             Some("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
         );
-        assert!(linux_bridge_path(Some("relative".into()), None).is_none());
-        assert!(linux_bridge_path(Some("/isolated/data".into()), None)
-            .unwrap()
-            .starts_with("/isolated/data"));
+        assert!(linux_profile::path(Some("relative".into()), None, linux_profile_id()).is_none());
+        assert!(
+            linux_profile::path(Some("/isolated/data".into()), None, linux_profile_id())
+                .unwrap()
+                .starts_with("/isolated/data")
+        );
     }
 
     #[test]

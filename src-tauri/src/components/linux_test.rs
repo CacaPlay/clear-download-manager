@@ -112,4 +112,65 @@ mod tests {
         pack["package_bytes"] = 10.into();
         assert!(parse_pins(&serde_json::json!([pack, pack]).to_string()).is_err());
     }
+
+    #[test]
+    #[ignore = "requires CDM Test build pins and real Linux component packages"]
+    fn linux_test_installs_exact_native_packages_and_runs_the_verified_tools() {
+        use crate::components::{Capability, ComponentManager, ComponentState};
+        use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+
+        assert!(crate::is_test_edition());
+        let package_dir = PathBuf::from(std::env::var_os("CDM_TEST_PACKAGE_DIR").unwrap());
+        let test_profile = tempfile::tempdir().unwrap();
+        let install_dir = test_profile.path().join("components");
+        let manager =
+            ComponentManager::new(install_dir.clone(), RuntimePins::embedded().unwrap()).unwrap();
+        for (id, name) in [
+            (
+                ComponentId::TorrentEngine,
+                "torrent-engine-2.0.0-linux-x86_64.cdmcomponent",
+            ),
+            (
+                ComponentId::MediaTools,
+                "media-tools-1.0.1-linux-x86_64.cdmcomponent",
+            ),
+        ] {
+            let path = package_dir.join(name);
+            let mut modified = fs::read(&path).unwrap();
+            modified.push(0);
+            let changed = test_profile.path().join("changed.cdmcomponent");
+            fs::write(&changed, modified).unwrap();
+            assert!(manager
+                .install_component_from_package_for(id, &changed)
+                .is_err());
+            let status = manager
+                .install_component_from_package_for(id, &path)
+                .unwrap();
+            assert_eq!(status.state, ComponentState::Installed);
+        }
+        drop(manager);
+
+        let reopened =
+            ComponentManager::new(install_dir, RuntimePins::embedded().unwrap()).unwrap();
+        for (cap, version_flag, expected) in [
+            (Capability::Bittorrent, "--version", "libtorrent 2.1.3"),
+            (Capability::MediaExtraction, "--version", "2026.08.19"),
+            (Capability::MediaMerge, "-version", "ffmpeg version"),
+            (Capability::MediaProbe, "-version", "ffprobe version"),
+            (Capability::JsRuntime, "--version", "deno"),
+        ] {
+            let binary = reopened.resolve_capability(cap).unwrap();
+            assert_eq!(
+                fs::metadata(&binary).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            let output = Command::new(&binary).arg(version_flag).output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains(expected));
+        }
+    }
 }

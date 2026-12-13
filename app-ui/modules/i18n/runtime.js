@@ -227,7 +227,7 @@ const EXTRA_ES_TO_EN = Object.freeze({
   'Playlist todavía no reproducible': 'Playlist not playable yet', 'No hay elementos guardados en esta playlist.': 'There are no saved items in this playlist.',
   'Cargando todos los elementos y comprobando cuáles tienen archivo local reproducible.': 'Loading all items and checking which have a playable local file.',
   'Reproducción de audio local.': 'Local audio playback.', 'Reproducción nativa no disponible': 'Native playback unavailable', 'Vista previa no disponible': 'Preview unavailable',
-  'El archivo existe, pero WebView2 no admite este codec o contenedor.': 'The file exists, but WebView2 does not support this codec or container.',
+  'El archivo existe, pero el reproductor integrado no admite este códec o contenedor.': 'The file exists, but the built-in player does not support this codec or container.',
   'El archivo no pudo reproducirse': 'The file could not be played', 'La plataforma no devolvió una URL oficial de reproducción.': 'The platform did not return an official playback URL.',
   'No se pudo abrir el reproductor': 'The player could not be opened', 'No se pudo abrir la playlist': 'The playlist could not be opened',
   'El reproductor oficial tampoco está disponible.': 'The official player is not available either.', 'La fuente bloqueó esta vista previa': 'The source blocked this preview',

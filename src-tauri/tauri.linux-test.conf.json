@@ -25,7 +25,12 @@
       "deb": {
         "section": "net",
         "desktopTemplate": "linux/test.desktop.hbs",
-        "depends": ["xdg-utils"]
+        "depends": [
+          "xdg-utils",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad",
+          "gstreamer1.0-libav"
+        ]
       }
     }
   },
