@@ -1,19 +1,18 @@
 use super::*;
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
+    net::TcpListener,
     path::{Path, PathBuf},
+    thread,
 };
 #[cfg(windows)]
 use std::{
-    io::Read,
-    net::TcpListener,
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    thread,
     time::{Duration, Instant},
 };
 use tempfile::tempdir;

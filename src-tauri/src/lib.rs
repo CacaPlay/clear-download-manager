@@ -23,8 +23,8 @@ pub(crate) use app::network::{
 pub(crate) use app::process::{
     background_command, command_output_with_timeout, command_output_with_timeout_cancelable,
     command_output_with_timeout_cancelable_owned, external_processes_active,
-    register_external_process, terminate_external_processes, wait_for_external_processes_idle,
-    ExternalProcessKind, ExternalProcessRegistry,
+    register_external_process, terminate_external_processes, ExternalProcessKind,
+    ExternalProcessRegistry,
 };
 pub(crate) use app::runtime::{
     resolve_tool, runtime_binary_version, MediaRuntimePaths, MediaRuntimeSnapshot, ToolId,
@@ -3957,7 +3957,7 @@ mod tests {
         }
         assert!(external_processes_active(&registry, 73));
         terminate_external_processes(&registry, 73);
-        assert!(wait_for_external_processes_idle(
+        assert!(crate::app::process::wait_for_external_processes_idle(
             &registry,
             73,
             Duration::from_secs(15)
