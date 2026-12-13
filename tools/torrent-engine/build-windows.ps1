@@ -128,7 +128,10 @@ try {
     Copy-Item -LiteralPath (Join-Path $source 'deps/try_signal/LICENSE') -Destination (Join-Path $notices 'try_signal.txt')
     $shared = Join-Path $installed 'x64-windows-static/share'
     Copy-Item -LiteralPath (Join-Path $shared 'openssl/copyright') -Destination (Join-Path $notices 'openssl.txt')
-    Get-ChildItem -LiteralPath $shared -Directory -Filter 'boost-*' | ForEach-Object {
+    # boost-<version> is the shared CMake config directory, not a vcpkg port.
+    # All actual boost-* ports must still supply a copyright file.
+    Get-ChildItem -LiteralPath $shared -Directory -Filter 'boost-*' |
+        Where-Object { $_.Name -notmatch '^boost-\d+\.\d+\.\d+$' } | ForEach-Object {
         Copy-Item -LiteralPath (Join-Path $_.FullName 'copyright') -Destination (Join-Path $notices "$($_.Name).txt")
     }
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
