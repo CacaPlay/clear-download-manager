@@ -18,6 +18,28 @@ function Invoke-Checked {
     }
 }
 
+function Get-CdmMsvcGenerator {
+    param([string]$VsWhere)
+    $generators = (Invoke-Checked 'cmake' @('-E', 'capabilities') | ConvertFrom-Json).generators.name
+    foreach ($candidate in @(
+        @{ Name = 'Visual Studio 18 2026'; Range = '[18.0,19.0)' },
+        @{ Name = 'Visual Studio 17 2022'; Range = '[17.0,18.0)' }
+    )) {
+        if ($candidate.Name -notin $generators) { continue }
+        $installation = Invoke-Checked $VsWhere @(
+            '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+            '-version', $candidate.Range, '-latest', '-property', 'installationPath'
+        )
+        if ($installation) { return $candidate.Name }
+    }
+    throw 'No supported Visual Studio C++ installation found. Use VS 2022 or VS 2026 with a matching CMake.'
+}
+
+$vsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+if (!(Test-Path -LiteralPath $vsWhere -PathType Leaf)) { throw 'Visual Studio Installer did not provide vswhere.exe.' }
+$generator = Get-CdmMsvcGenerator $vsWhere
+Write-Host "Torrent engine generator: $generator (MSVC x64)"
+
 $BuildRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildRoot)
 $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 New-Item -ItemType Directory -Path $BuildRoot, $OutputDir -Force | Out-Null
@@ -40,7 +62,7 @@ if (!(Test-Path -LiteralPath (Join-Path $vcpkg 'vcpkg.exe'))) {
 $build = Join-Path $BuildRoot 'x64-release'
 $installed = Join-Path $BuildRoot 'vcpkg_installed'
 Invoke-Checked 'cmake' @(
-    '-S', $PSScriptRoot, '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
+    '-S', $PSScriptRoot, '-B', $build, '-G', $generator, '-A', 'x64',
     "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake",
     '-DVCPKG_TARGET_TRIPLET=x64-windows-static', "-DVCPKG_INSTALLED_DIR=$installed",
     "-DCDM_ENGINE_VERSION=$Version"
