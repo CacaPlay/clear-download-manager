@@ -14,6 +14,8 @@ from smoke import benc
 
 BLOCK = 16384
 PIECE = 65536
+CHECKPOINT = 2 * PIECE
+TRANSFER_TIMEOUT = 45
 PAYLOAD = hashlib.shake_256(b"CDM loopback build fixture").digest(512 * 1024)
 NAME = "test-data.bin"
 
@@ -65,9 +67,22 @@ class Seed(BaseHTTPRequestHandler):
             return
         if requested := getattr(self.server, "requested_gets", None):
             requested.put((first, last))
+        # Do not depend on speed limiting or the one-second sidecar progress
+        # cadence to leave a mid-transfer window for pause/priority commands.
+        release = getattr(self.server, "release_remainder", None)
         try:
-            for i in range(first, last + 1, BLOCK):
-                self.wfile.write(PAYLOAD[i:min(i + BLOCK, last + 1)])
+            i = first
+            while i <= last:
+                if release is not None and i >= CHECKPOINT:
+                    if not release.wait(timeout=TRANSFER_TIMEOUT):
+                        self.close_connection = True
+                        return
+                    release = None
+                end = min(i + BLOCK, last + 1)
+                if release is not None:
+                    end = min(end, CHECKPOINT)
+                self.wfile.write(PAYLOAD[i:end])
+                i = end
                 self.wfile.flush()
                 sleep(.12)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
@@ -91,7 +106,7 @@ def fixture(v1, v2, port):
     return benc(meta)
 
 
-def run(exe, request, stop_early=False, test_priority=False):
+def run(exe, request, stop_early=False, test_priority=False, release_remainder=None):
     with subprocess.Popen([exe, "run"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True, encoding="utf-8") as process:
         queue = Queue()
@@ -105,7 +120,7 @@ def run(exe, request, stop_early=False, test_priority=False):
         thread.start()
         process.stdin.write(json.dumps(request) + "\n")
         process.stdin.flush()
-        deadline = monotonic() + 45
+        deadline = monotonic() + TRANSFER_TIMEOUT
         bytes_done = 0
         priority_sent = False
         revisions = []
@@ -128,12 +143,15 @@ def run(exe, request, stop_early=False, test_priority=False):
                         process.stdin.close()
                 elif event["event"] == "priority_applied":
                     revisions.append(event["revision"])
+                    if test_priority and revisions == [0, 1]:
+                        release_remainder.set()
                 elif event["event"] in ("done", "stopped"):
                     if not process.stdin.closed:
                         process.stdin.close()
                     assert process.wait(timeout=8) == 0
                     if stop_early:
-                        assert event["event"] == "stopped" and 0 < bytes_done < len(PAYLOAD), event
+                        assert event["event"] == "stopped" and 0 < bytes_done <= CHECKPOINT, (event, bytes_done)
+                        assert Path(request["resume_path"]).stat().st_size > 0
                     else:
                         assert event["event"] == "done" and bytes_done == len(PAYLOAD), event
                     if test_priority:
@@ -188,11 +206,22 @@ def main(exe, adoption_only=False):
                 dest.mkdir()
                 req = {"protocol":1,"source":str(path),"source_kind":"file","destination":str(dest),
                        "resume_path":str(root / f"{label}.resume"),"download_limit":64000,"seed_seconds":0}
-                if label == "v2":
-                    run(exe,req,stop_early=True)
-                if label == "hybrid":
-                    req.update(file_indices=[0],file_priorities={})
-                run(exe,req,test_priority=label == "hybrid")
+                if label in ("v2", "hybrid"):
+                    release = threading.Event()
+                    server.release_remainder = release
+                    try:
+                        if label == "v2":
+                            # Close stdin on real partial progress, just as CDM
+                            # does. Only restart after the sidecar has exited.
+                            run(exe, req, stop_early=True)
+                        else:
+                            req.update(file_indices=[0], file_priorities={})
+                            run(exe, req, test_priority=True, release_remainder=release)
+                    finally:
+                        release.set()
+                        del server.release_remainder
+                if label != "hybrid":
+                    run(exe, req)
                 assert (dest/NAME).read_bytes() == PAYLOAD
                 print(f"PASS: isolated {label} transfer",flush=True)
         finally:
