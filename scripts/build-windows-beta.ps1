@@ -2,6 +2,7 @@ param(
   [ValidateSet("nsis", "msi", "both")]
   [string]$Bundle = "nsis",
   [switch]$TestInstaller,
+  [switch]$StableLibtorrent,
   [switch]$SkipMediaRuntime,
   [switch]$SkipTests,
   [switch]$SkipRustGate
@@ -9,6 +10,9 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
+if ($TestInstaller -and $StableLibtorrent) {
+  throw "Stable libtorrent cannot be enabled for an isolated Test installer."
+}
 $Root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "powershell-hash-compat.ps1")
 $Package = Get-Content (Join-Path $Root "package.json") -Raw | ConvertFrom-Json
@@ -207,6 +211,9 @@ if ($TestInstaller) {
   }
   $TauriBuildArgs += @("--config", $TestConfig)
 }
+if ($StableLibtorrent) {
+  $TauriBuildArgs += @("--features", "stable-libtorrent-component")
+}
 $PreviousTestEdition = $env:CDM_TEST_EDITION
 try {
   $env:CDM_TEST_EDITION = if ($TestInstaller) { "1" } else { "0" }
@@ -250,6 +257,7 @@ $Report = [ordered]@{
   version = $Version
   buildId = $BuildId
   bundle = $Bundle
+  componentCatalogVersion = if ($StableLibtorrent) { 2 } else { 1 }
   sourceDirectory = $Root
   rust = Get-NativeVersion "rustc"
   cargo = Get-NativeVersion "cargo"

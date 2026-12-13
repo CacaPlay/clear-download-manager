@@ -1,7 +1,8 @@
 param(
   [ValidateSet("nsis", "msi", "both")]
   [string]$Bundle = "nsis",
-  [switch]$InstallMissing
+  [switch]$InstallMissing,
+  [switch]$StableLibtorrent
 )
 
 Set-StrictMode -Version 2.0
@@ -29,7 +30,7 @@ try {
   }
   if ($LASTEXITCODE -ne 0 -or -not $?) { throw "The Windows build environment is not ready." }
 
-  & (Join-Path $PSScriptRoot "first-native-build.ps1") -Bundle $Bundle
+  & (Join-Path $PSScriptRoot "first-native-build.ps1") -Bundle $Bundle -StableLibtorrent:$StableLibtorrent
   if ($LASTEXITCODE -ne 0 -or -not $?) { throw "The native build did not complete." }
 
   $Candidate = Join-Path $Root "output\first-native-build"
@@ -37,6 +38,10 @@ try {
   $CandidateReportPath = Join-Path $Candidate "build-report.json"
   if (-not (Test-Path $CandidateReportPath)) { throw "The verified build report was not created." }
   $CandidateReport = Get-Content $CandidateReportPath -Raw | ConvertFrom-Json
+  $ExpectedCatalogVersion = if ($StableLibtorrent) { 2 } else { 1 }
+  if ($CandidateReport.componentCatalogVersion -ne $ExpectedCatalogVersion) {
+    throw "The installer was built for the wrong component catalog."
+  }
   $CurrentSourceManifestHash = (Get-FileHash (Join-Path $Root "MANIFEST.sha256") -Algorithm SHA256).Hash.ToLowerInvariant()
   if ([string]$CandidateReport.sourceManifestSha256 -ne $CurrentSourceManifestHash) {
     throw "The installer was not built from the current verified source manifest."
