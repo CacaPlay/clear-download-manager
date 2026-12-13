@@ -78,16 +78,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'HTTP link renewal browser smoke failed.' }
           python scripts/validation/download-live-dom-stability.py
           if ($LASTEXITCODE -ne 0) { throw 'Download Manager live DOM regression.' }
+      - name: Validate pinned yt-dlp digest without relying on API availability
+        shell: pwsh
+        run: ./scripts/validation/yt-dlp-windows-pin.ps1
       - name: Prepare pinned SAFE LEAN MSYS2 toolchain
         shell: pwsh
         run: ./scripts/prepare-safe-lean-toolchain.ps1
-      - name: Rust gates
+      - name: Prepare and verify Windows runtimes and source evidence
         shell: pwsh
         run: |
           npm run prepare:windows-binaries
           if ($LASTEXITCODE -ne 0) { throw 'prepare:windows-binaries failed.' }
           npm run verify:binaries
           if ($LASTEXITCODE -ne 0) { throw 'verify:binaries failed.' }
+          npm run check:gpl-source
+          if ($LASTEXITCODE -ne 0) { throw 'Exact runtime source evidence failed before native compilation.' }
+      - name: Rust gates
+        shell: pwsh
+        run: |
           $env:CDM_MEDIA_E2E_PAUSE_RESUME = '1'
           $env:CDM_MEDIA_E2E_FORMAT = 'MP3 320 kbps'
           npm run check:media-e2e

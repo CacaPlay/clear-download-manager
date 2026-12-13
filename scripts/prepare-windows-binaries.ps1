@@ -136,6 +136,18 @@ $YtDlpDownload = Join-Path $CacheDir "yt-dlp-$YtDlpVersion.exe"
 $YtDlpChecksums = Join-Path $Work "SHA2-256SUMS"
 $YtDlpLicensesDownload = Join-Path $CacheDir "yt-dlp-$YtDlpVersion-THIRD_PARTY_LICENSES.txt"
 
+function Confirm-ApprovedYtDlpDigest($Record, [string]$Version, [string]$Url, [string]$ReleaseDigest, [string]$ApiDigest) {
+  if (@($Record).Count -ne 1 -or $Record.version -cne $Version -or
+      $Record.binarySourceUrl -cne $Url -or $ReleaseDigest -cnotmatch '^[a-f0-9]{64}$' -or
+      $Record.binaryAssetSha256 -cne $ReleaseDigest -or $Record.binarySha256 -cne $ReleaseDigest) {
+    throw "The upstream yt-dlp.exe checksum does not match the approved Windows runtime inventory."
+  }
+  if ($ApiDigest -and $ApiDigest -cne $ReleaseDigest) {
+    throw "The SHA2-256SUMS digest for yt-dlp.exe does not match the official GitHub asset digest."
+  }
+  return $ReleaseDigest
+}
+
 Write-Host "Resolving yt-dlp $YtDlpVersion from the official release..."
 Invoke-DownloadFile -Uri $YtDlpChecksumsUrl -OutFile $YtDlpChecksums
 $YtDlpExpectedLine = Get-Content $YtDlpChecksums |
@@ -144,11 +156,11 @@ $YtDlpExpectedLine = Get-Content $YtDlpChecksums |
 if (-not $YtDlpExpectedLine) {
   throw "The official SHA-256 for yt-dlp.exe was not found."
 }
-$YtDlpExpected = ($YtDlpExpectedLine -split "\s+")[0].ToLowerInvariant()
+$YtDlpReleaseSha256 = ($YtDlpExpectedLine -split "\s+")[0].ToLowerInvariant()
 $YtDlpApiSha256 = Get-GitHubAssetSha256 -ReleaseApi $YtDlpReleaseApi -AssetName "yt-dlp.exe" -Headers $YtDlpHeaders
-if ($YtDlpApiSha256 -and $YtDlpApiSha256 -ne $YtDlpExpected) {
-  throw "The SHA2-256SUMS digest for yt-dlp.exe does not match the official GitHub asset digest."
-}
+$RuntimeInventory = Get-Content -LiteralPath (Join-Path $Root 'third-party-source/corresponding-source.json') -Raw | ConvertFrom-Json
+$YtDlpRecord = $RuntimeInventory.runtimes | Where-Object id -eq 'yt-dlp'
+$YtDlpExpected = Confirm-ApprovedYtDlpDigest $YtDlpRecord $YtDlpVersion $YtDlpUrl $YtDlpReleaseSha256 $YtDlpApiSha256
 
 # yt-dlp's release page links THIRD_PARTY_LICENSES.txt to the repository file
 # at the immutable release commit; it is not a downloadable release asset and
@@ -348,7 +360,7 @@ $Manifest = [ordered]@{
     source = $YtDlpUrl
     releaseApi = $YtDlpReleaseApi
     checksumsSource = $YtDlpChecksumsUrl
-    officialAssetSha256 = $YtDlpApiSha256
+    officialAssetSha256 = $YtDlpExpected
     sha256 = $YtDlpActual
     thirdPartyLicensesSource = $YtDlpLicensesUrl
     thirdPartyLicensesSourceCommit = $YtDlpCommit
