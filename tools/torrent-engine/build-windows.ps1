@@ -40,6 +40,27 @@ if (!(Test-Path -LiteralPath $vsWhere -PathType Leaf)) { throw 'Visual Studio In
 $generator = Get-CdmMsvcGenerator $vsWhere
 Write-Host "Torrent engine generator: $generator (MSVC x64)"
 
+function Copy-CdmBoostNotices {
+    param([string]$Installed, [string]$Triplet, [string]$Notices)
+    # The share directory also contains CMake support folders without a port.
+    $status = Get-Content -Raw -LiteralPath (Join-Path $Installed 'vcpkg/status')
+    $architecture = [regex]::Escape($Triplet)
+    $ports = @(
+        foreach ($paragraph in ($status -split '\r?\n(?:\s*\r?\n)+')) {
+            if ($paragraph -cmatch "(?m)^Architecture: $architecture\r?$" -and
+                $paragraph -cmatch '(?m)^Status: install ok installed\r?$' -and
+                $paragraph -cmatch '(?m)^Package: (boost-[a-z0-9-]+)\r?$') {
+                $Matches[1]
+            }
+        }
+    )
+    if ('boost-json' -cnotin $ports) { throw "Missing boost-json in the installed $Triplet inventory." }
+    $share = Join-Path $Installed "$Triplet/share"
+    foreach ($port in ($ports | Sort-Object -Unique)) {
+        Copy-Item -LiteralPath (Join-Path $share "$port/copyright") -Destination (Join-Path $Notices "$port.txt")
+    }
+}
+
 $BuildRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildRoot)
 $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 New-Item -ItemType Directory -Path $BuildRoot, $OutputDir -Force | Out-Null
@@ -128,12 +149,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $source 'deps/try_signal/LICENSE') -Destination (Join-Path $notices 'try_signal.txt')
     $shared = Join-Path $installed 'x64-windows-static/share'
     Copy-Item -LiteralPath (Join-Path $shared 'openssl/copyright') -Destination (Join-Path $notices 'openssl.txt')
-    # boost-<version> is the shared CMake config directory, not a vcpkg port.
-    # All actual boost-* ports must still supply a copyright file.
-    Get-ChildItem -LiteralPath $shared -Directory -Filter 'boost-*' |
-        Where-Object { $_.Name -notmatch '^boost-\d+\.\d+\.\d+$' } | ForEach-Object {
-        Copy-Item -LiteralPath (Join-Path $_.FullName 'copyright') -Destination (Join-Path $notices "$($_.Name).txt")
-    }
+    Copy-CdmBoostNotices $installed 'x64-windows-static' $notices
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
         $staging, $pending, [System.IO.Compression.CompressionLevel]::Optimal, $false)
     $metadata = [ordered]@{
