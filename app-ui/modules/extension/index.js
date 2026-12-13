@@ -1,3 +1,5 @@
+import { runtimeState, syncPreferences } from '../../download-manager/state.js';
+import { canReviewTorrentSource, setTorrentSource } from '../../download-manager/view/torrent-files.js';
 import { invokeWithOptionalComponent, requestComponentManagerInstall } from '../components/optional-install.js';
 
 let extensionContext = {};
@@ -171,6 +173,57 @@ async function applyExtensionJobAction(payload = {}) {
   throw new Error('Esta acción no está disponible para la descarga seleccionada.');
 }
 
+async function reviewBrowserTorrent(request) {
+  const { payload = {}, id: requestId, createdAt } = request;
+  const respond = (opened) => invoke('respond_browser_torrent_review', { requestId, createdAt, opened });
+  const busy = () => Boolean(runtimeState.modal || appState.analysisBusy || appState.clipboardPrompt);
+  if (payload.incognito || busy()) {
+    await respond(false);
+    return;
+  }
+  const source = BrowserCaptureService.normalizeSource(payload.finalUrl || payload.url);
+  if (!source) {
+    await respond(false);
+    return;
+  }
+  let opened = false;
+  try {
+    const filename = String(payload.filename || '').split(/[\\/]/).pop().trim().slice(0, 160);
+    const prepared = await invoke('prepare_browser_torrent_review', { source, createdAt, filename });
+    if (busy() || !canReviewTorrentSource(prepared?.source) || !prepared.preview?.files?.length) return;
+    await forceExtensionForeground();
+    if (busy() || Math.floor(Date.now() / 1000) - createdAt >= 10) return;
+    appState.activeSection = 'Descargas';
+    appState.backgroundLaunch = false;
+    syncPreferences({ section: 'torrents' });
+    setTorrentSource(runtimeState, prepared.source);
+    runtimeState.browserTorrentLabel = prepared.filename || filename;
+    runtimeState.torrentFilesPreview = { ...prepared.preview, source: prepared.source };
+    runtimeState.torrentSelectedFiles = new Set(prepared.preview.files.map(({ index }) => index));
+    runtimeState.modal = 'torrent';
+    render();
+    // Top-level navigation may render on the next frame. Acknowledge only the
+    // mounted file list, not a state change or a queued render.
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (runtimeState.modal !== 'torrent' || runtimeState.torrentSource !== prepared.source) break;
+      if (document.querySelector('[data-dm-modal="torrent"] [data-dm-torrent-file-list]')) {
+        opened = true;
+        break;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 30));
+    }
+    if (!opened && runtimeState.modal === 'torrent' && runtimeState.torrentSource === prepared.source) {
+      runtimeState.modal = '';
+      setTorrentSource(runtimeState, '');
+      render();
+    }
+  } catch {
+    // Invalid or inaccessible metadata should leave the browser transfer alone.
+  } finally {
+    await respond(opened);
+  }
+}
+
 async function processExtensionBridgeRequests() {
   if (previewMode || appState.extensionBridgeBusy) return;
   appState.extensionBridgeBusy = true;
@@ -179,7 +232,23 @@ async function processExtensionBridgeRequests() {
     const requests = pending ? [pending] : await BrowserCaptureService.drain();
     const request = Array.isArray(requests) ? requests[0] : null;
     if (!request) return;
+    if (request.action === 'browser_torrent_review') {
+      appState.extensionBridgePendingRequest = null;
+      await reviewBrowserTorrent(request);
+      return;
+    }
     const payload = request.payload || {};
+    if (request.action === 'open_local_torrent') {
+      const opened = request.origin === 'windows-file-open'
+        ? extensionContext.openLocalTorrentIntake?.(payload.path)
+        : false;
+      appState.extensionBridgePendingRequest = opened === null ? request : null;
+      if (opened) {
+        appState.activeSection = 'Descargas';
+        await forceExtensionForeground();
+      }
+      return;
+    }
     const playerRequest = request.action === 'open_player'
       || (request.action === 'open_job' && String(payload.mode || '').toLowerCase() === 'play');
     const jobActionRequest = request.action === 'job_action' || request.action === 'set_job_options';

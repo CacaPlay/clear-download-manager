@@ -27,8 +27,8 @@ export function bindTorrentResize(workspace, state) {
 
   function setSplit(ratio) {
     state.torrentTransferRatio = ratio == null ? undefined : clamp(ratio, .24, .57);
-    if (ratio == null) workspace.style.removeProperty('--dm-torrent-split-ratio');
-    else workspace.style.setProperty('--dm-torrent-split-ratio', state.torrentTransferRatio);
+    if (ratio == null) workspace.style.removeProperty('--dm-torrent-manual-height');
+    else workspace.style.setProperty('--dm-torrent-manual-height', `calc((100% - .875rem) * ${state.torrentTransferRatio})`);
     syncAria();
   }
 

@@ -56,7 +56,7 @@ export function batchLinksDialog(state) {
 }
 
 export function torrentDialog(state) {
-  const source = escapeHtml(displayTorrentSource(state.torrentSource));
+  const source = escapeHtml(state.browserTorrentLabel || displayTorrentSource(state.torrentSource));
   const t = torrentFileCopy(state.locale);
   const busy = Boolean(state.torrentBusy || state.torrentFilesBusy);
   const disabled = busy ? ' disabled' : '';
@@ -69,7 +69,7 @@ export function torrentDialog(state) {
       <p data-dm-torrent-files-error role="alert"${state.torrentFilesError ? '' : ' hidden'}>${escapeHtml(state.torrentFilesError || '')}</p>
       ${torrentFileListMarkup(state)}
     </section>`;
-  const footer = `<button type="button" data-dm-modal-close>${t.cancel}</button><button type="button" class="dm-primary-button" data-dm-queue-torrent ${busy || sourcePending || state.torrentSelectionStale ? 'disabled' : ''}>${state.torrentBusy ? t.pending : t.add}</button>`;
+  const footer = `<button type="button" data-dm-modal-close>${t.cancel}</button><button type="button" class="dm-primary-button" data-dm-queue-torrent ${busy || sourcePending || state.torrentSelectionStale ? 'disabled' : ''}>${state.torrentBusy ? (state.torrentAdoption ? t.reuseCopying : t.pending) : (state.torrentAdoption ? t.reuseAdd : t.add)}</button>`;
   return dialogShell('torrent', t.title, body, footer);
 }
 

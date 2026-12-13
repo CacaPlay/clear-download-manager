@@ -1,9 +1,10 @@
+import { setTorrentSource, torrentSourceKind } from './view/torrent-files.js';
 import { torrentDetailsDialog } from './view/torrent-details.js';
 import { jobsForSection, normalizeJobs, normalizePreferences, regularDownloadJobs, resolveTheme, sectionForLayout, selectedJob } from './core/model.js';
 import { APPEARANCE_REVISION, DEFAULT_PROGRESS_ACTIVE_COLOR, DEFAULT_PROGRESS_COMPLETED_COLOR } from './core/constants.js';
 import { renderZenSidebar } from './view/zen-sidebar.js?v=0.95.5-ui-redesign-20260929-r1';
 import { batchLinksDialog, bulkDeleteDialog, cancelDialog, clipboardPreviewDialog, deleteDialog, extensionDialog, feedbackDialog, newsDetailsDialog, newsImageDialog, recoveryDialog, renameDialog, renewHttpDialog, scheduleDialog, torrentDialog, updateDialog, videoSearchDialog } from './view/dialogs.js';
-import { applyOptimisticJobStatuses, createVirtualizationDescriptor, runtimeState } from './state.js';
+import { applyOptimisticJobStatuses, createVirtualizationDescriptor, runtimeState, syncPreferences } from './state.js';
 import { patchDownloadManagerLiveCore, scheduleVirtualListUpdate } from './live.js';
 import { bindDownloadManagerEvents } from './events.js?v=0.95.5-ui-redesign-20260929-r1';
 import { accentPresentation, iconVariantForColor, readableLightAccent } from '../modules/appearance/index.js?v=0.95.5-ui-redesign-20260929-r1';
@@ -13,6 +14,16 @@ import { setSectionLocale } from './view/sections.js';
 export { clearDownloadManagerSearchState, getDownloadManagerPreferences, setOptimisticJobPriority, setOptimisticJobStatus } from './state.js';
 export { isTransientUiOpen } from './state.js';
 export { forceDownloadManagerAllView, virtualizedListPolicy } from './state.js';
+
+export function openLocalTorrentIntake(path) {
+  if (torrentSourceKind(path) !== 'file') return false;
+  if (runtimeState.modal) return null;
+  syncPreferences({ section: 'torrents' });
+  setTorrentSource(runtimeState, path);
+  runtimeState.torrentBusy = false;
+  runtimeState.modal = 'torrent';
+  return true;
+}
 
 function dmHexRgb(value) { const source = /^#[0-9a-f]{6}$/i.test(String(value || '')) ? String(value) : '#24b8e8'; const clean = source.slice(1); return [0, 2, 4].map((index) => Number.parseInt(clean.slice(index, index + 2), 16)); }
 function dmLuminance(value) { return dmHexRgb(value).map((channel) => { const normalized = channel / 255; return normalized <= .04045 ? normalized / 12.92 : ((normalized + .055) / 1.055) ** 2.4; }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0); }

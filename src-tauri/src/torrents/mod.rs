@@ -1,5 +1,6 @@
 #![allow(clippy::invisible_characters)]
 
+mod adoption;
 mod engine;
 mod engine_protocol;
 mod file_priority;
@@ -10,7 +11,7 @@ mod swarm;
 pub(crate) use file_priority::{save as save_file_priority, FilePriority};
 pub(crate) use files::{
     change_paused_selection_for_engine, inspect_torrent_files_with_engine, RequestedTorrentFiles,
-    TorrentFilesPreview,
+    TorrentFilesPreview, MAX_METADATA_BYTES,
 };
 pub(crate) use manifest::{manifest_input_for_engine, TorrentManifestDetails};
 
@@ -855,6 +856,7 @@ pub(crate) fn choose_torrent_file(
 struct TorrentFolderReservation {
     path: PathBuf,
     committed: bool,
+    staged_copy: bool,
 }
 impl TorrentFolderReservation {
     fn allocate(root: &Path, label: &str) -> Result<Self, String> {
@@ -865,6 +867,7 @@ impl TorrentFolderReservation {
                     return Ok(Self {
                         path,
                         committed: false,
+                        staged_copy: false,
                     })
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -877,23 +880,39 @@ impl TorrentFolderReservation {
 impl Drop for TorrentFolderReservation {
     fn drop(&mut self) {
         if !self.committed {
-            // A rollback may remove only the still-empty directory we created.
-            let _ = fs::remove_dir(&self.path);
+            if self.staged_copy {
+                // Only our new, private copy is removed. The source is never a reservation.
+                let _ = crate::downloads::remove_directory_tree_without_following_links(&self.path);
+            } else {
+                let _ = fs::remove_dir(&self.path);
+            }
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TorrentAdoption {
+    directory: PathBuf,
+    seed_for_thirty_minutes: bool,
 }
 
 pub(crate) fn queue_torrent_download(
     source: String,
     selection: Option<RequestedTorrentFiles>,
     destination_root: Option<PathBuf>,
-    state: State<'_, LocalState>,
+    adoption: Option<TorrentAdoption>,
+    cancel_adoption: impl Fn() -> bool,
+    state: &LocalState,
 ) -> Result<DownloadQueueReceipt, String> {
     let aria2_path = state
         .aria2_path()
         .ok_or_else(crate::components::torrent_engine_required_error)?;
     let (source, source_kind, label) = normalize_torrent_source(&source)?;
     let libtorrent = engine::is_libtorrent(&aria2_path);
+    if adoption.is_some() && (!libtorrent || source_kind != "file" || selection.is_none()) {
+        return Err("torrent_adopt_requires_review".into());
+    }
     if libtorrent
         && source_kind == "magnet"
         && Url::parse(&source).is_ok_and(|url| {
@@ -934,12 +953,27 @@ pub(crate) fn queue_torrent_download(
     };
     let downloads_root = match destination_root {
         Some(path) => path,
-        None => current_downloads_dir(&state)?,
+        None => current_downloads_dir(state)?,
     };
     let downloads_dir = downloads_root.join("Torrents");
     fs::create_dir_all(&downloads_dir).map_err(|error| error.to_string())?;
     let mut reserved = TorrentFolderReservation::allocate(&downloads_dir, &label)?;
     let destination = reserved.path.clone();
+    if let Some(adopt) = adoption.as_ref() {
+        reserved.staged_copy = true;
+        selected_files
+            .as_ref()
+            .ok_or("torrent_adopt_requires_review")?
+            .stage_existing_files(
+                &aria2_path,
+                &adopt.directory,
+                &destination,
+                &cancel_adoption,
+            )?;
+        if cancel_adoption() {
+            return Err("torrent_adopt_cancelled".into());
+        }
+    }
 
     let mut connection = state
         .connection
@@ -970,6 +1004,14 @@ pub(crate) fn queue_torrent_download(
         .map_err(|error| error.to_string())?;
     if let Some(selection) = &selected_files {
         selection.persist(&transaction, job_id)?;
+    }
+    if adoption.is_some_and(|options| options.seed_for_thirty_minutes) {
+        transaction
+            .execute(
+                "INSERT INTO torrent_transfer_limits(job_id,seed_minutes) VALUES(?1,30)",
+                [job_id],
+            )
+            .map_err(|error| error.to_string())?;
     }
     transaction.commit().map_err(|error| error.to_string())?;
     reserved.committed = true;

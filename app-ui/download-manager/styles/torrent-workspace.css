@@ -176,11 +176,14 @@
 }
 
 [data-dm-workspace-torrent] strong {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
   font-size: .96rem;
 }
 .dm-torrent-payload-icon { display: grid; place-items: center; }
@@ -426,3 +429,38 @@
   outline: 2px solid var(--dm-accent);
   outline-offset: 1px;
 }
+
+.dm-torrent-workspace { container-type: inline-size; }
+.dm-torrent-workspace:has(.dm-torrent-split-grip:not([hidden])) {
+  grid-template-rows:
+    var(--dm-torrent-manual-height, clamp(24%, calc(5.8rem + var(--dm-torrent-visible-rows, 2) * 3.08rem), 57%))
+    .875rem minmax(0, 1fr);
+}
+.dm-torrent-queue col[data-col="percentage"] { width: clamp(8rem, 18%, 14rem); }
+.dm-torrent-row-state[data-phase="waiting"] > i,
+.dm-torrent-row-state[data-phase="checking"] > i,
+.dm-torrent-row-state[data-phase="connecting"] > i { background: currentColor !important; }
+.dm-torrent-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
+.dm-torrent-metrics dd { font-variant-numeric: tabular-nums; }
+.dm-torrent-activity {
+  width: 100%;
+  height: clamp(6rem, 22vh, 13rem);
+  border: 1px solid var(--dm-border);
+  border-radius: .45rem;
+  background: var(--dm-surface-2);
+}
+.dm-torrent-activity path { fill: none; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.dm-torrent-activity .axis { stroke: var(--dm-border); stroke-width: 1px; }
+.dm-torrent-activity .is-down { stroke: var(--dm-accent-detail); }
+.dm-torrent-activity .is-up { stroke: var(--dm-text); stroke-dasharray: 4 3; }
+@container (max-width: 62rem) {
+  .dm-torrent-queue col[data-col="statusLabel"] { width: 8.1rem; }
+  .dm-torrent-queue col[data-col="size"] { width: 5rem; }
+  .dm-torrent-queue col[data-col="percentage"] { width: 8.2rem; }
+  .dm-torrent-queue col[data-col="speed"] { width: 6.4rem; }
+  .dm-torrent-queue col[data-col="eta"] { width: 4.8rem; }
+  .dm-torrent-queue :is(td, th) { padding-inline: .4rem; }
+}
+
+.dm-torrent-activity circle.is-down { fill: var(--dm-accent-detail); stroke: none; }
+.dm-torrent-activity circle.is-up { fill: var(--dm-text); stroke: none; }

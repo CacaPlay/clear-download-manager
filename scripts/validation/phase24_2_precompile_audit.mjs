@@ -58,7 +58,6 @@ const dmStyles = read('app-ui/download-manager/styles.css');
 
 const appLockBlock = cargoPackageBlock(cargoLock, 'clear-download-manager');
 const expectedAppVersion = packageJson.version;
-const expectedExtensionVersion = '1.0.0';
 const tauriLockBlock = cargoPackageBlock(cargoLock, 'tauri');
 const httpRangeLockBlock = cargoPackageBlock(cargoLock, 'http-range');
 
@@ -96,7 +95,8 @@ check('Gate nativo conserva fmt, check, test y Clippy estrictos', rustGate.inclu
   && rustGate.includes('"check", "--locked", "--all-targets"')
   && rustGate.includes('"test", "--locked", "--lib"')
   && rustGate.includes('"clippy", "--locked", "--all-targets", "--", "-D", "warnings"'));
-check('Extensión oficial e ID permanecen intactos', extensionManifest.version === expectedExtensionVersion
+check('Extensión oficial e ID permanecen intactos', /^\d+\.\d+\.\d+$/.test(extensionManifest.version)
+  && extensionManifest.version_name === extensionManifest.version
   && extensionConfig.chromiumExtensionIds?.[0] === 'aonppfnabjnicjjeoofkfjofolfibggp');
 check('No hay comando retirado y la columna SQLite histórica se conserva', !rust.includes('resolve_spotify_source') && rust.includes("ALTER TABLE playlist_items ADD COLUMN spotify_url TEXT NOT NULL DEFAULT ''"));
 check('Zen Sidebar continúa como único diseño', !fs.existsSync(path.join(root, 'app-ui/download-manager/view/command-center.js')));

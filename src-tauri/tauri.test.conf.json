@@ -23,7 +23,7 @@
     "createUpdaterArtifacts": false,
     "windows": {
       "nsis": {
-        "installerHooks": null,
+        "installerHooks": "./windows/hooks-test.nsh",
         "displayLanguageSelector": false,
         "startMenuFolder": "Clear Download Manager Test"
       }

@@ -7,7 +7,7 @@ const COPY = {
   en: {
     title: 'Torrent details', connections: 'Active connections', seeders: 'Connected seeders',
     uploadRate: 'Upload speed', uploaded: 'Uploaded · reported total',
-    help: 'Connected seeders are not the total in the swarm. A dash means aria2 did not report a value.',
+    help: 'Connected seeders are not the total in the swarm. A dash means the torrent engine did not report a value.',
     limits: 'Transfer limits', peers: 'Maximum peers', peersDefault: 'Engine default',
     seedTime: 'Seed after completion (minutes)', seedOff: 'Off', download: 'Download cap (KiB/s)', upload: 'Upload cap (KiB/s)', uploadDefault: 'Unlimited',
     timing: 'Limits apply the next time this transfer starts. Pause and resume to apply them to a running torrent.',
@@ -18,7 +18,7 @@ const COPY = {
   es: {
     title: 'Detalles del torrent', connections: 'Conexiones activas', seeders: 'Semillas conectadas',
     uploadRate: 'Velocidad de subida', uploaded: 'Subido · total informado',
-    help: 'Las semillas conectadas no son el total del enjambre. Un guion indica que aria2 no informó el dato.',
+    help: 'Las semillas conectadas no son el total del enjambre. Un guion indica que el motor de torrents no informó el dato.',
     limits: 'Límites de transferencia', peers: 'Máximo de pares', peersDefault: 'Valor predeterminado',
     seedTime: 'Compartir al terminar (minutos)', seedOff: 'Desactivado', download: 'Límite de descarga (KiB/s)', upload: 'Límite de subida (KiB/s)', uploadDefault: 'Sin límite',
     timing: 'Los límites se aplican al próximo inicio de esta transferencia. Si está en marcha, pausa y reanuda para aplicarlos.',

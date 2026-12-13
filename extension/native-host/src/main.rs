@@ -12,11 +12,21 @@ use std::{
 
 // Keep the v1.0.0 manifest name as a separately built alias so installed
 // extensions can continue to reach the upgraded application.
-#[cfg(feature = "qa-host-name")]
+#[cfg(feature = "test-host-name")]
+const HOST_NAME: &str = "lat.cacaplay.cleardownloadmanager.test";
+#[cfg(all(not(feature = "test-host-name"), feature = "qa-host-name"))]
 const HOST_NAME: &str = "lat.cacaplay.cleardownloadmanager.qa";
-#[cfg(all(not(feature = "qa-host-name"), feature = "legacy-host-name"))]
+#[cfg(all(
+    not(feature = "test-host-name"),
+    not(feature = "qa-host-name"),
+    feature = "legacy-host-name"
+))]
 const HOST_NAME: &str = "lat.cacaplay.cacatools.downloadmanager";
-#[cfg(all(not(feature = "qa-host-name"), not(feature = "legacy-host-name")))]
+#[cfg(all(
+    not(feature = "test-host-name"),
+    not(feature = "qa-host-name"),
+    not(feature = "legacy-host-name")
+))]
 const HOST_NAME: &str = "lat.cacaplay.cleardownloadmanager";
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 const MAX_STATE_BYTES: usize = 768 * 1024;
@@ -37,11 +47,17 @@ fn bridge_root() -> PathBuf {
     let root = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir);
-    #[cfg(feature = "qa-host-name")]
+    #[cfg(feature = "test-host-name")]
+    {
+        return root
+            .join("ClearDownloadManager-Test")
+            .join("ExtensionBridge");
+    }
+    #[cfg(all(not(feature = "test-host-name"), feature = "qa-host-name"))]
     {
         return root.join("CDM-QA").join("ExtensionBridge");
     }
-    #[cfg(not(feature = "qa-host-name"))]
+    #[cfg(all(not(feature = "test-host-name"), not(feature = "qa-host-name")))]
     {
         // Keep the v1.0.0 bridge state location so installed extensions and
         // in-flight requests continue to share the same inbox after upgrading.
@@ -149,7 +165,7 @@ fn launch_app(background: bool) -> Result<bool, String> {
     if app_running() {
         return Ok(false);
     }
-    if !cfg!(feature = "qa-host-name") {
+    if !cfg!(any(feature = "qa-host-name", feature = "test-host-name")) {
         if let Some(app_user_model_id) = store_app_user_model_id() {
             let target = format!("shell:AppsFolder\\{app_user_model_id}");
             Command::new("explorer.exe")
@@ -163,7 +179,17 @@ fn launch_app(background: bool) -> Result<bool, String> {
             return Ok(true);
         }
     }
-    let executable = if cfg!(feature = "qa-host-name") {
+    let executable = if cfg!(feature = "test-host-name") {
+        env::current_exe()
+            .ok()
+            .and_then(|path| {
+                path.parent()
+                    .map(|directory| directory.join("test-app-path.txt"))
+            })
+            .and_then(|path| fs::read_to_string(path).ok())
+            .map(|path| PathBuf::from(path.trim()))
+            .filter(|path| path.is_absolute() && path.is_file())
+    } else if cfg!(feature = "qa-host-name") {
         env::current_exe().ok().and_then(|path| {
             path.parent()
                 .map(|directory| directory.join("clear-download-manager.exe"))
@@ -217,12 +243,14 @@ fn background_requested(payload: &Value) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("background"))
 }
 
-fn wait_for_capture_response(request_id: &str, request_file: &PathBuf) -> Value {
+fn wait_for_capture_response(request_id: &str, request_file: &PathBuf, torrent: bool) -> Value {
     let response_file = response_path().join(format!("{request_id}.json"));
     let deadline = SystemTime::now()
-        .checked_add(std::time::Duration::from_millis(
-            CAPTURE_RESPONSE_TIMEOUT_MS,
-        ))
+        .checked_add(std::time::Duration::from_millis(if torrent {
+            12_000
+        } else {
+            CAPTURE_RESPONSE_TIMEOUT_MS
+        }))
         .unwrap_or(SystemTime::now());
     loop {
         if let Ok(body) = fs::read_to_string(&response_file) {
@@ -272,7 +300,9 @@ mod tests {
 
     #[test]
     fn binary_uses_its_registered_native_host_identity() {
-        let expected = if cfg!(feature = "qa-host-name") {
+        let expected = if cfg!(feature = "test-host-name") {
+            "lat.cacaplay.cleardownloadmanager.test"
+        } else if cfg!(feature = "qa-host-name") {
             "lat.cacaplay.cleardownloadmanager.qa"
         } else if cfg!(feature = "legacy-host-name") {
             "lat.cacaplay.cacatools.downloadmanager"
@@ -330,14 +360,26 @@ fn enqueue(action: &str, payload: &Value, origin: &str) -> Result<Value, String>
     fs::rename(temporary, &final_path).map_err(|error| error.to_string())?;
     let started = match launch_app(background_requested(payload)) {
         Ok(started) => started,
-        Err(error) if action == "browser_download_capture" => {
+        Err(error)
+            if matches!(
+                action,
+                "browser_download_capture" | "browser_torrent_review"
+            ) =>
+        {
             let _ = fs::remove_file(&final_path);
             return Ok(json!({ "ok": false, "status": "temporary_failure", "error": error }));
         }
         Err(error) => return Err(error),
     };
-    if action == "browser_download_capture" {
-        return Ok(wait_for_capture_response(&id, &final_path));
+    if matches!(
+        action,
+        "browser_download_capture" | "browser_torrent_review"
+    ) {
+        return Ok(wait_for_capture_response(
+            &id,
+            &final_path,
+            action == "browser_torrent_review",
+        ));
     }
     Ok(json!({ "ok": true, "requestId": id, "appStarted": started }))
 }
@@ -415,7 +457,7 @@ fn handle(message: Value) -> Value {
             json!({ "ok": true, "host": HOST_NAME, "protocolVersion": 1, "appRunning": app_running(), "appVersion": env!("CARGO_PKG_VERSION") })
         }
         "capabilities" => {
-            json!({ "ok": true, "protocolVersion": 1, "actions": ["ping", "capabilities", "enqueue", "analyze", "browser_download_capture", "open_app", "activate_app", "open_job", "open_player", "list_jobs", "job_action", "set_job_options", "get_status"], "sourceTypes": ["video", "audio", "playlist", "direct_file", "generic_url"] })
+            json!({ "ok": true, "protocolVersion": 1, "actions": ["ping", "capabilities", "enqueue", "analyze", "browser_download_capture", "browser_torrent_review", "open_app", "activate_app", "open_job", "open_player", "list_jobs", "job_action", "set_job_options", "get_status"], "sourceTypes": ["video", "audio", "playlist", "direct_file", "generic_url"] })
         }
         "get_status" => {
             json!({ "ok": true, "appRunning": app_running(), "pendingRequests": fs::read_dir(inbox_path()).map(|items| items.count()).unwrap_or(0), "state": read_extension_state() })
@@ -494,7 +536,7 @@ fn handle(message: Value) -> Value {
             write_control_request("set_job_options", json!({ "jobId": payload.get("jobId").or_else(|| payload.get("id")), "options": payload.get("options"), "windowMode": "background" }), origin)
                 .unwrap_or_else(|error| json!({ "ok": false, "error": error }))
         }
-        "enqueue" | "analyze" | "browser_download_capture" => {
+        "enqueue" | "analyze" | "browser_download_capture" | "browser_torrent_review" => {
             match enqueue(&action, &payload, origin) {
                 Ok(value) => value,
                 Err(error) => json!({ "ok": false, "error": error }),

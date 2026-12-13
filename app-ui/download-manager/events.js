@@ -364,7 +364,10 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
         void context.onClipboardPreviewAction?.(clipboardPrompt, 'cancel', false);
         return;
       }
-      if (runtimeState.modal === 'torrent') resetTorrentReview(runtimeState);
+      if (runtimeState.modal === 'torrent') {
+        if (runtimeState.torrentBusy && runtimeState.torrentAdoption) void context.invoke?.('cancel_torrent_adoption')?.catch(() => {});
+        resetTorrentReview(runtimeState);
+      }
       runtimeState.modal = '';
       runtimeState.modalJobId = null;
       runtimeState.deletePreview = null;
@@ -1139,7 +1142,10 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
       void context.onClipboardPreviewAction?.(clipboardPrompt, 'cancel', false);
       return;
     }
-    if (runtimeState.modal === 'torrent') resetTorrentReview(runtimeState);
+    if (runtimeState.modal === 'torrent') {
+      if (runtimeState.torrentBusy && runtimeState.torrentAdoption) void context.invoke?.('cancel_torrent_adoption')?.catch(() => {});
+      resetTorrentReview(runtimeState);
+    }
     if (runtimeState.modal === 'video-search' && runtimeState.videoSearchPromptResolve) {
       const resolvePrompt = runtimeState.videoSearchPromptResolve;
       runtimeState.videoSearchPromptResolve = null;

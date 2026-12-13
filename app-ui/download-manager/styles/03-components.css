@@ -2901,6 +2901,11 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 .dm-torrent-file-scroll label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dm-torrent-file-scroll label > small, [data-dm-torrent-selected-count] { color: var(--dm-muted); font-variant-numeric: tabular-nums; }
 .dm-torrent-file-summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; font-size: .78rem; }
+.dm-torrent-adoption { display: grid; gap: .45rem; padding-top: .55rem; border-top: 1px solid var(--dm-border-soft); }
+.dm-torrent-adoption p { overflow-wrap: anywhere; }
+.dm-torrent-adoption .dm-torrent-adoption-path { color: var(--dm-text); }
+.dm-torrent-adoption-seed { display: flex; align-items: center; gap: .45rem; min-height: 2rem; }
+.dm-torrent-adoption-seed input { accent-color: var(--dm-accent); }
 .dm-torrent-dialog [data-dm-torrent-files-error] { color: var(--dm-danger); margin: 0; }
 @media (forced-colors: active) {
   .dm-host .dm-torrent-source-field:has(input:focus-visible) { outline-color: Highlight; }
@@ -2960,7 +2965,7 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 /* The desktop rail keeps its collapsed hit areas; expansion gives the same
    controls labels, rather than swapping navigation trees or actions. */
 .dm-host > .dm-zen-sidebar {
-  --dm-rail-width: 14rem;
+  --dm-rail-width: clamp(11.5rem, 12vw, 13rem);
   grid-template-columns: var(--dm-rail-width) minmax(0, 1fr) !important;
 }
 .dm-host > .dm-zen-sidebar.has-collapsed-sidebar { --dm-rail-width: 80px; }
@@ -3004,7 +3009,7 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
   color: var(--dm-text);
   z-index: 4;
 }
-.dm-host .dm-zen-nav > .dm-nav-brand > .dm-brand-logo { grid-area: 1 / 1; }
+.dm-host .dm-zen-nav > .dm-nav-brand > .dm-brand-logo { grid-area: 1 / 1; transform: scale(.9); }
 .dm-host .dm-zen-nav > .dm-nav-brand > .dm-nav-wordmark { grid-area: 1 / 2; }
 .dm-host .dm-zen-nav > .dm-nav-brand .dm-nav-toggle > svg { opacity: 0; }
 .dm-host .dm-zen-nav > .dm-nav-brand .dm-nav-toggle:is(:hover, :focus-visible) > svg { opacity: 1; }

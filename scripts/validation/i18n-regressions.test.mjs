@@ -135,7 +135,7 @@ test('Windows Test NSIS uses the OS language with English first and no stable ho
   const { bundle: testBundle } = JSON.parse(fs.readFileSync('src-tauri/tauri.test.conf.json', 'utf8'));
   assert.deepEqual(bundle.windows.nsis.languages, ['English', 'Spanish']);
   assert.equal(testBundle.windows.nsis.displayLanguageSelector, false);
-  assert.equal(testBundle.windows.nsis.installerHooks, null);
+  assert.equal(testBundle.windows.nsis.installerHooks, './windows/hooks-test.nsh');
 });
 
 test('inherited opt-out preserves provider titles and their accessible labels', async () => {

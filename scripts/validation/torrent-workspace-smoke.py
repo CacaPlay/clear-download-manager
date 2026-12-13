@@ -64,7 +64,7 @@ with sync_playwright() as p:
     {index:1,path:'linux-desktop.iso',bytes:4294967296,selected:true},
     {index:2,path:'SHA256SUMS.txt',bytes:24576,selected:true},
     {index:3,path:'Release notes.pdf',bytes:1551892,selected:false}
-   ] : (args.id===2 ? [
+   ] : (args.id===4 ? [{index:1,path:'data.zip',bytes:500,selected:true}] : args.id===2 ? [
     {index:1,path:'fake.txt',bytes:5,selected:!window.savedTorrentIndexes || savedTorrentIndexes.includes(1)},
     {index:2,path:'other.txt',bytes:10,selected:!window.savedTorrentIndexes || savedTorrentIndexes.includes(2)}
    ] : [{index:1,path:'fake.txt',bytes:5,selected:true}]),
@@ -162,9 +162,12 @@ with sync_playwright() as p:
     trackers=page.get_by_role('tab',name='Trackers')
     expect(trackers).to_be_focused()
     expect(page.get_by_text('udp://127.0.0.1:3624')).to_be_visible()
-    trackers.press('End')
+    trackers.press('ArrowRight')
     expect(page.get_by_role('tab',name='Info')).to_be_focused()
     expect(page.get_by_text('Save location',exact=True)).to_be_visible()
+    page.get_by_role('tab',name='Info').press('End')
+    expect(page.get_by_role('tab',name='Activity')).to_be_focused()
+    expect(page.locator('.dm-torrent-activity')).to_be_visible()
     page.get_by_role('tab',name='Trackers').click()
 
     page.get_by_role('button',name='Local fixture B',exact=False).click()
@@ -217,6 +220,7 @@ with sync_playwright() as p:
       {id:4,kind:'torrent',title:'Open media collection',status:'paused',progress:67},
       {id:2,kind:'torrent',title:'Project archive',status:'completed'}
     ])""")
+    expect(page.locator('[data-dm-workspace-torrent="4"] [data-file-asset="archive"]')).to_be_visible()
     page.locator('[data-dm-workspace-torrent="5"]').click()
     expect(page.get_by_role('heading', name='Linux image')).to_be_visible()
     expect(page.get_by_text('linux-desktop.iso')).to_be_visible()
@@ -233,6 +237,11 @@ with sync_playwright() as p:
     expect(transfer_table.get_by_role('columnheader', name='ETA')).to_be_visible()
     first_row = transfer_table.get_by_role('row').filter(has_text='Linux image')
     expect(first_row.locator('.dm-torrent-queue-eta')).to_have_text('4m 12s')
+    for width, height in [(1123, 714), (1920, 1080), (2560, 1440)]:
+        page.set_viewport_size({'width': width, 'height': height})
+        assert page.locator('.dm-torrent-queue-scroll').evaluate("e => e.scrollWidth <= e.clientWidth + 1"), (width, height)
+        assert page.locator('.dm-torrent-inspector').bounding_box()['height'] > 190, (width, height)
+    page.set_viewport_size({'width': 1080, 'height': 720})
     expect(first_row.locator('[data-icon="magnet"]')).to_have_count(0)
     assert page.locator('.dm-torrent-inspector').evaluate("e => e.getBoundingClientRect().top > e.previousElementSibling.getBoundingClientRect().top")
     meter = first_row.get_by_role('progressbar')

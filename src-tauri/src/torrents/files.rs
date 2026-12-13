@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FILES: usize = 1000;
 const INVALID: &str = "torrent_preview_invalid";
 const UNSUPPORTED: &str = "torrent_preview_unsupported";
@@ -152,6 +152,7 @@ pub(crate) struct TorrentFileEntry {
 pub(crate) struct TorrentFilesPreview {
     fingerprint: String,
     files: Vec<TorrentFileEntry>,
+    can_reuse_existing: bool,
 }
 
 #[derive(Deserialize)]
@@ -374,6 +375,7 @@ pub(crate) fn inspect_torrent_files(source: &str) -> Result<TorrentFilesPreview,
     Ok(TorrentFilesPreview {
         fingerprint: fingerprint(&data),
         files: parse_metadata(&data)?,
+        can_reuse_existing: false,
     })
 }
 
@@ -554,6 +556,7 @@ pub(crate) fn inspect_torrent_files_with_engine(
     Ok(TorrentFilesPreview {
         fingerprint: fingerprint(&data),
         files: inspect_snapshot(engine, &data)?,
+        can_reuse_existing: true,
     })
 }
 
@@ -655,6 +658,26 @@ impl StoredTorrentSelection {
             Self::from_engine_snapshot(metadata, engine, Some(indexes))
         })
         .transpose()
+    }
+
+    pub(super) fn stage_existing_files(
+        &self,
+        engine: &Path,
+        root: &Path,
+        destination: &Path,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        let selected: BTreeSet<_> = self.chosen.indexes.iter().copied().collect();
+        let files = inspect_snapshot(engine, &self.metadata)?;
+        super::adoption::stage_adoption_files(
+            root,
+            destination,
+            files
+                .into_iter()
+                .filter(|file| selected.contains(&file.index))
+                .map(|file| (file.path, file.bytes)),
+            cancelled,
+        )
     }
 
     pub(super) fn fingerprint(&self) -> String {

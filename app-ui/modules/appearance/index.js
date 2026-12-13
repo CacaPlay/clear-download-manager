@@ -24,7 +24,7 @@ const TEXT_SCALE_MIN = 80;
 const TEXT_SCALE_MAX = 120;
 const LEGACY_MIGRATION_SCALE_OFFSET = 25;
 const LEGACY_MIGRATION_TEXT_OFFSET = 20;
-const AUTO_SCALE_EXPONENT = 0.50;
+const AUTO_SCALE_EXPONENT = 0.16;
 
 let appearanceContext = {
   previewAccent: '',
@@ -303,7 +303,7 @@ export function automaticScalePercent() {
   const viewportHeight = Number(window.innerHeight) || Number(document.documentElement.clientHeight) || Number(window.visualViewport?.height) || 0;
   const logicalViewportArea = Math.max(1, viewportWidth * viewportHeight);
   const rawScale = 100 * (logicalViewportArea / (1920 * 1080)) ** AUTO_SCALE_EXPONENT;
-  return clamp(Math.round(rawScale / 5) * 5, 90, 130);
+  return clamp(Math.round(rawScale / 5) * 5, 90, 110);
 }
 export function effectiveInterfaceRatio(displayedScale, baseRatio = 1) {
   const requestedRatio = Number(displayedScale) / 100;

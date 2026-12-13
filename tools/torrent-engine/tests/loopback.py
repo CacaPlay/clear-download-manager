@@ -63,6 +63,8 @@ class Seed(BaseHTTPRequestHandler):
         self.end_headers()
         if not body:
             return
+        if requested := getattr(self.server, "requested_gets", None):
+            requested.put((first, last))
         try:
             for i in range(first, last + 1, BLOCK):
                 self.wfile.write(PAYLOAD[i:min(i + BLOCK, last + 1)])
@@ -145,13 +147,40 @@ def run(exe, request, stop_early=False, test_priority=False):
             thread.join(timeout=8)
 
 
-def main(exe):
+
+def check_adoption(exe, root, server):
+    manifest = root / "adoption.torrent"
+    manifest.write_bytes(fixture(True, False, server.server_port))
+    dest = root / "adoption"
+    dest.mkdir()
+    prefix = 2 * PIECE
+    # Two valid pieces and a damaged third piece, without a resume file.
+    (dest / NAME).write_bytes(PAYLOAD[:prefix] + bytes(PIECE))
+    server.requested_gets = Queue()
+    try:
+        run(exe, {"protocol": 1, "source": str(manifest), "source_kind": "file",
+                  "destination": str(dest), "resume_path": str(root / "adoption.resume"),
+                  "seed_seconds": 0})
+        assert (dest / NAME).read_bytes() == PAYLOAD
+        ranges = []
+        while not server.requested_gets.empty():
+            ranges.append(server.requested_gets.get_nowait())
+        assert ranges and min(start for start, _ in ranges) == prefix, ranges
+        print("PASS: existing valid pieces reused; only damaged or missing data was requested", flush=True)
+    finally:
+        del server.requested_gets
+
+
+def main(exe, adoption_only=False):
     exe = Path(exe).resolve(strict=True)
     with TemporaryDirectory(prefix="cdm-loopback-") as lab, ThreadingHTTPServer(("127.0.0.1",0), Seed) as server:
         root = Path(lab)
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
+            if adoption_only:
+                check_adoption(exe, root, server)
+                return
             for label,v1,v2 in (("v1",True,False),("v2",False,True),("hybrid",True,True)):
                 path = root / f"{label}.torrent"
                 path.write_bytes(fixture(v1,v2,server.server_port))
@@ -172,4 +201,4 @@ def main(exe):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], adoption_only="--existing-files-only" in sys.argv[2:])

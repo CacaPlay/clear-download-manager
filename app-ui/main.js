@@ -1,7 +1,7 @@
 import { LOCAL_VIDEO_PLAYER_KEY, loadLocalVideoPlayerPreference, openDownloadedMedia, saveLocalVideoPlayerPreference } from './modules/media/local-video-player.js';
 import { bandwidthProfileTarget, bandwidthStorage, isValidBandwidthLimit, rememberBandwidthLimit } from './modules/settings/bandwidth-profile.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
-import { renderDownloadManager, bindDownloadManager, patchDownloadManagerAppearance, patchDownloadManagerLive, forceDownloadManagerAllView, clearDownloadManagerSearchState, setOptimisticJobStatus, isTransientUiOpen } from './download-manager/index.js?v=0.95.5-ui-redesign-20260930-r2';
+import { renderDownloadManager, bindDownloadManager, patchDownloadManagerAppearance, patchDownloadManagerLive, forceDownloadManagerAllView, clearDownloadManagerSearchState, setOptimisticJobStatus, isTransientUiOpen, openLocalTorrentIntake } from './download-manager/index.js?v=0.95.5-ui-redesign-20260930-r2';
 import { runtimeState } from './download-manager/state.js';
 import { clearFloatingLayer } from './download-manager/floating.js';
 import {
@@ -68,7 +68,7 @@ const previewView = qs.get('view') || 'home';
 const previewAccent = qs.get('accent') || '';
 const previewPreset = qs.get('preset') || '';
 configureAppearance({ previewAccent, previewPreset, getAppState: () => appState, onDownloadManagerAppearance: patchDownloadManagerAppearance });
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.1.0';
 const APP_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const storeManagedDistribution = document.querySelector('meta[name="cdm-distribution"]')?.content === 'microsoft-store';
 const initialLocale = loadLocale();
@@ -615,6 +615,7 @@ configureExtension({
   render,
   showToast,
   routeDownloadAnalysis,
+  openLocalTorrentIntake,
   downloadManagerVisualPreferences,
   forceDownloadManagerAllView
 });

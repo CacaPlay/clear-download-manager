@@ -26,7 +26,7 @@ function rawMessage(action, payload = {}) {
     return Promise.reject(new Error('Native Messaging no esta disponible en este contexto.'));
   }
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('El puente no respondió. Comprueba Clear Download Manager antes de reenviar.')), 8000);
+    const timer = setTimeout(() => reject(new Error('El puente no respondió. Comprueba Clear Download Manager antes de reenviar.')), action === 'browser_torrent_review' ? 13000 : 8000);
     const finish = (error, response) => { clearTimeout(timer); error ? reject(error) : resolve(response); };
     try {
       if (globalThis.browser?.runtime) {
@@ -107,5 +107,6 @@ export const cdmNative = Object.freeze({
   }),
   analyze: (url, metadata = {}) => sendCDMNativeMessage('analyze', { url, ...metadata }),
   enqueue: (url, metadata = {}) => sendCDMNativeMessage('enqueue', enqueuePayload(url, metadata)),
-  captureDownload: (capture) => sendCDMNativeMessage('browser_download_capture', capture)
+  captureDownload: (capture) => sendCDMNativeMessage('browser_download_capture', capture),
+  reviewTorrent: (capture) => sendCDMNativeMessage('browser_torrent_review', { ...capture, windowMode: 'foreground' })
 });

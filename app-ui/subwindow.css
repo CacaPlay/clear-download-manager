@@ -758,3 +758,24 @@ html[data-theme="light"] #subwindow-root [data-window-type="multimedia"]:has(.me
   }
   #subwindow-root [data-window-type="multimedia"] .choice-chips input:focus-visible+span {outline-color:Highlight}
 }
+
+/* Give the option groups breathing room without changing text size or width. */
+@media (min-height: 745px) {
+  #subwindow-root [data-window-type="multimedia"] .media-settings.is-audio { align-items: stretch; }
+  #subwindow-root [data-window-type="multimedia"] .media-settings .media-option-card {
+    align-content: center;
+    padding-block: calc(13px * var(--ui-scale));
+  }
+  #subwindow-root [data-window-type="multimedia"] .media-settings.is-audio .media-option-card { padding-block: calc(18px * var(--ui-scale)); }
+  #subwindow-root [data-window-type="multimedia"] .media-settings.is-audio .media-audio-original { margin-top: calc(9px * var(--ui-scale)); }
+  #subwindow-root [data-window-type="multimedia"] .media-settings.is-audio .media-audio-formats { row-gap: calc(9px * var(--ui-scale)); }
+  #subwindow-root [data-window-type="multimedia"] .media-settings .media-save {
+    align-content: space-between;
+    row-gap: calc(16px * var(--ui-scale));
+    padding-block: calc(12px * var(--ui-scale));
+  }
+  #subwindow-root [data-window-type="multimedia"] .media-settings.is-video .media-save { padding-block: calc(4px * var(--ui-scale)); }
+  #subwindow-root [data-window-type="multimedia"] .media-settings .media-save .field-group {
+    row-gap: calc(8px * var(--ui-scale));
+  }
+}

@@ -32,6 +32,7 @@ const POINTER_NAME: &str = "active.json";
 const MANIFEST_NAME: &str = "component.json";
 const CATALOG_PROOF_NAME: &str = "catalog.json";
 const CATALOG_STATE_NAME: &str = ".catalog-state.json";
+const LIBTORRENT_CATALOG_STATE_NAME: &str = ".catalog-state-v2.json";
 const STAGING_DIR: &str = ".staging";
 
 pub(crate) fn media_tools_required_error() -> String {
@@ -82,6 +83,14 @@ impl ComponentId {
                 Capability::JsRuntime,
             ],
             Self::TorrentEngine => &[Capability::Bittorrent],
+        }
+    }
+
+    fn catalog_artifacts(self, libtorrent: bool) -> &'static [RuntimeArtifact] {
+        if self == Self::TorrentEngine && libtorrent {
+            &[RuntimeArtifact::Libtorrent]
+        } else {
+            self.artifacts()
         }
     }
 
@@ -288,7 +297,12 @@ impl RuntimePins {
     fn from_catalog_component(
         component: &distribution::CatalogComponent,
     ) -> Result<Self, ComponentError> {
-        let expected = component.id.artifacts();
+        let expected = component.id.catalog_artifacts(
+            component
+                .files
+                .first()
+                .is_some_and(|file| file.artifact == RuntimeArtifact::Libtorrent),
+        );
         if component.files.len() != expected.len() {
             return Err(ComponentError::InvalidManifest(
                 "catalog file inventory does not match the component".into(),
@@ -739,7 +753,14 @@ impl ComponentManager {
                 match self.verify_directory(id, &directory, &manifest, &pins) {
                     Ok(()) => ComponentStatus {
                         id,
-                        state: ComponentState::Installed,
+                        state: if id == ComponentId::TorrentEngine
+                            && distribution::stable_libtorrent_enabled()
+                            && pins.pin(RuntimeArtifact::Libtorrent).is_none()
+                        {
+                            ComponentState::Missing
+                        } else {
+                            ComponentState::Installed
+                        },
                         schema_version: Some(manifest.schema_version),
                         version: Some(manifest.version.clone()),
                         directory: Some(directory),
@@ -860,7 +881,7 @@ impl ComponentManager {
             .unwrap_or_default()
             .as_secs() as i64;
         self.refresh_component_catalog_at(
-            distribution::COMPONENT_CATALOG_ENDPOINT,
+            distribution::active_catalog_endpoint(),
             now,
             distribution::ALLOW_LOOPBACK_HTTP,
         )
@@ -884,6 +905,8 @@ impl ComponentManager {
             allow_loopback_http,
         )
         .map_err(ComponentError::Catalog)?;
+        distribution::require_endpoint_catalog(endpoint, &verified)
+            .map_err(ComponentError::Catalog)?;
         self.accept_catalog_sequence(&verified)?;
         *self.catalog_cache.lock().map_err(|_| {
             ComponentError::InvalidPackage("component manager is unavailable".into())
@@ -911,7 +934,7 @@ impl ComponentManager {
             .as_secs() as i64;
         self.install_component_from_catalog_at(
             id,
-            distribution::COMPONENT_CATALOG_ENDPOINT,
+            distribution::active_catalog_endpoint(),
             now,
             distribution::ALLOW_LOOPBACK_HTTP,
             progress,
@@ -969,6 +992,8 @@ impl ComponentManager {
                 allow_loopback_http,
             )
             .map_err(ComponentError::Catalog)?;
+            distribution::require_endpoint_catalog(endpoint, &verified)
+                .map_err(ComponentError::Catalog)?;
             self.accept_catalog_sequence(&verified)?;
             let component = verified
                 .component(id)
@@ -1186,7 +1211,13 @@ impl ComponentManager {
         &self,
         catalog: &distribution::VerifiedComponentCatalog,
     ) -> Result<(), ComponentError> {
-        let state_path = self.root.join(CATALOG_STATE_NAME);
+        let state_path = self
+            .root
+            .join(if catalog.signed.payload.catalog_version == "2" {
+                LIBTORRENT_CATALOG_STATE_NAME
+            } else {
+                CATALOG_STATE_NAME
+            });
         let digest = sha256_bytes(&catalog.original_bytes);
         if state_path.exists() {
             reject_reparse_path(&state_path)?;
@@ -1241,12 +1272,18 @@ impl ComponentManager {
         let (directory, manifest, pins) =
             self.read_active(id)?.ok_or(ComponentError::Missing(id))?;
         let artifact = if capability == Capability::Bittorrent
-            && self.pins.pin(RuntimeArtifact::Libtorrent).is_some()
+            && pins.pin(RuntimeArtifact::Libtorrent).is_some()
         {
             RuntimeArtifact::Libtorrent
         } else {
             capability.artifact()
         };
+        if capability == Capability::Bittorrent
+            && distribution::stable_libtorrent_enabled()
+            && artifact != RuntimeArtifact::Libtorrent
+        {
+            return Err(ComponentError::CapabilityUnavailable(capability));
+        }
         let pin = pins
             .pin(artifact)
             .ok_or(ComponentError::CapabilityUnavailable(capability))?;
@@ -1521,7 +1558,15 @@ impl ComponentManager {
     }
 
     fn validate_package(&self, package_path: &Path) -> Result<ValidatedPackage, ComponentError> {
-        self.validate_package_with_pins(package_path, &self.pins)
+        let package = self.validate_package_with_pins(package_path, &self.pins)?;
+        if package.manifest.id == ComponentId::TorrentEngine
+            && distribution::stable_libtorrent_enabled()
+        {
+            return Err(ComponentError::InvalidPackage(
+                "the stable Torrent Engine must be installed from the signed catalog".into(),
+            ));
+        }
+        Ok(package)
     }
 
     fn validate_package_with_pins(

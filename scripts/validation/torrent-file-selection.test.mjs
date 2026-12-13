@@ -48,3 +48,20 @@ test('torrent input displays friendly Windows paths without changing the native 
   assert.match(markup, /data-dm-torrent-file-toolbar hidden/);
   assert.deepEqual(fileSelectionPayload(state.torrentSource, nativePreview, state.torrentSelectedFiles), { fingerprint: preview.fingerprint, indexes: [2] });
 });
+
+
+test('reuse controls require a libtorrent review and keep sharing optional', () => {
+  const state = { torrentSource: source, torrentFilesPreview: preview, torrentSelectedFiles: new Set([2]), locale: 'en' };
+  assert.doesNotMatch(torrentDialog(state), /data-dm-torrent-adopt/);
+  state.torrentFilesPreview = { ...preview, can_reuse_existing: true };
+  assert.match(torrentDialog(state), /Reuse existing files/);
+  assert.doesNotMatch(torrentDialog(state), /data-dm-torrent-adopt-seed/);
+  state.torrentAdoption = { directory: 'D:/personal/<source>' };
+  assert.match(torrentDialog(state), /personal\/&lt;source&gt;/);
+  assert.match(torrentDialog(state), /originals stay untouched/);
+  assert.doesNotMatch(torrentDialog(state), /data-dm-torrent-adopt-seed checked/);
+  state.torrentAdoption.seedForThirtyMinutes = true;
+  assert.match(torrentDialog(state), /data-dm-torrent-adopt-seed checked/);
+  state.torrentBusy = true;
+  assert.match(torrentDialog(state), /Copying existing files/);
+});

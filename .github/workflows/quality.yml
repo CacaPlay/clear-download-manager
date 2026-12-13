@@ -122,11 +122,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Torrent engine offline smoke failed.' }
           python tools/torrent-engine/tests/loopback.py $binary
           if ($LASTEXITCODE -ne 0) { throw 'Torrent engine private loopback transfer or pause failed.' }
-          python tools/torrent-engine/make-test-component.py $raw (Join-Path $out 'torrent-engine-2.1.3.cdmcomponent') --github-env $env:GITHUB_ENV
+          python tools/torrent-engine/tests/loopback.py $binary --existing-files-only
+          if ($LASTEXITCODE -ne 0) { throw 'Torrent engine could not resume from verified existing pieces.' }
+          python tools/torrent-engine/make-test-component.py $raw (Join-Path $out 'torrent-engine-2.0.0.cdmcomponent') --github-env $env:GITHUB_ENV
           if ($LASTEXITCODE -ne 0) { throw 'Could not pin the exact Windows component.' }
       - name: Build isolated Windows test installer
         shell: pwsh
         run: ./scripts/build-windows-beta.ps1 -Bundle nsis -TestInstaller -SkipTests -SkipRustGate -SkipMediaRuntime
+      - name: Package the isolated browser extension for CDM Test
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          cargo build --manifest-path extension/native-host/Cargo.toml --release --locked --features test-host-name --target-dir output/windows-extension-test-build
+          if ($LASTEXITCODE -ne 0) { throw 'Test browser bridge build failed.' }
+          $version = (Get-Content extension/manifest.json -Raw | ConvertFrom-Json).version
+          $bridge = 'output/windows-extension-test-build/release/clear-download-manager-native-host.exe'
+          python scripts/stage-test-extension.py "output/windows-beta/Clear-Download-Manager-Chrome-Extension-$version.zip" $bridge scripts/register-test-extension.ps1 output/windows-extension-test
+          if ($LASTEXITCODE -ne 0) { throw 'Test browser extension packaging failed.' }
+          node scripts/validation/native-host-handshake.mjs output/windows-extension-test/clear-download-manager-test-native-host.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Test browser bridge handshake failed.' }
       - name: Upload Windows test installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -136,6 +150,7 @@ jobs:
             output/windows-beta/Clear_Download_Manager_*_x64-setup.exe.sha256
             output/windows-beta/build-report.json
             output/windows-beta/INSTALL_THIS_BUILD.txt
+            output/windows-extension-test/**
             output/windows-torrent-engine/*.cdmcomponent
             output/windows-torrent-engine/*.size.json
             output/windows-torrent-engine/cdm-torrent-engine-2.1.3-win-x64.zip

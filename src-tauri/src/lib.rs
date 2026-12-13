@@ -1354,7 +1354,14 @@ fn run_app() {
         eprintln!("La configuración de instalación y el modo Test no coinciden");
         return;
     }
-    match extension_bridge::claim_primary_app_instance() {
+    let torrent_queued = match extension_bridge::queue_shell_torrent_activation() {
+        Ok(queued) => queued,
+        Err(error) => {
+            eprintln!("Could not open .torrent file: {error}");
+            false
+        }
+    };
+    match extension_bridge::claim_primary_app_instance(torrent_queued) {
         Ok(true) => {}
         Ok(false) => return,
         Err(error) => {
@@ -1524,6 +1531,7 @@ fn run_app() {
                 download_concurrency,
             );
             install_global(dispatcher.clone());
+            app.manage(commands::torrents::BrowserTorrentReview::default());
             app.manage(LocalState {
                 connection: Mutex::new(connection),
                 db_path: db_path.clone(),
@@ -1680,8 +1688,12 @@ fn run_app() {
             commands::settings::save_appearance_settings,
             commands::downloads::queue_http_download,
             commands::torrents::choose_torrent_file,
+            commands::torrents::choose_torrent_existing_folder,
+            commands::torrents::cancel_torrent_adoption,
             commands::torrents::queue_torrent_download,
             commands::torrents::preview_torrent_files,
+            commands::torrents::prepare_browser_torrent_review,
+            commands::torrents::respond_browser_torrent_review,
             commands::torrents::torrent_transfer_details,
             commands::torrents::torrent_manifest_details,
             commands::torrents::set_torrent_file_selection,

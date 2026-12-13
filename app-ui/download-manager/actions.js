@@ -351,6 +351,22 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
         paintSelection();
       });
     }
+    root.querySelector('[data-dm-torrent-adopt]')?.addEventListener('click', async () => {
+      const generation = runtimeState.torrentFilesRequest;
+      try {
+        const directory = await context.invoke?.('choose_torrent_existing_folder');
+        if (!directory || runtimeState.modal !== 'torrent' || runtimeState.torrentBusy || generation !== runtimeState.torrentFilesRequest) return;
+        runtimeState.torrentAdoption = { directory, seedForThirtyMinutes: runtimeState.torrentAdoption?.seedForThirtyMinutes === true };
+        rerenderNow();
+      } catch { context.onToast?.(torrentCopy.reuseError, 'error'); }
+    });
+    root.querySelector('[data-dm-torrent-adopt-clear]')?.addEventListener('click', () => {
+      runtimeState.torrentAdoption = null;
+      rerenderNow();
+    });
+    root.querySelector('[data-dm-torrent-adopt-seed]')?.addEventListener('change', (event) => {
+      if (runtimeState.torrentAdoption) runtimeState.torrentAdoption.seedForThirtyMinutes = event.target.checked;
+    });
     root.querySelector('[data-dm-queue-torrent]')?.addEventListener('click', async () => {
       // The input may show a friendlier Windows path; keep the original source
       // for both fingerprint matching and the native command until it is edited.
@@ -363,12 +379,16 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
         context.onToast?.(torrentCopy.chooseOne, 'error');
         return;
       }
+      const adoption = selection && runtimeState.torrentAdoption ? { ...runtimeState.torrentAdoption } : null;
+      const generation = runtimeState.torrentFilesRequest;
+      const stillCurrent = () => runtimeState.modal === 'torrent' && runtimeState.torrentFilesRequest === generation;
       runtimeState.torrentSource = source;
       runtimeState.torrentBusy = true;
       rerenderNow();
       try {
-        const args = selection ? { source, selection } : { source };
+        const args = selection ? { source, selection, adoption } : { source };
         const receipt = await invokeWithOptionalComponent(context.invoke, 'queue_torrent_download', args);
+        if (!stillCurrent()) { await context.onRefresh?.(); return; }
         runtimeState.modal = '';
         syncPreferences({ section: 'torrents' });
         runtimeState.torrentWorkspaceId = Number(receipt?.job_id) || undefined;
@@ -378,6 +398,7 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
         context.onToast?.(receipt?.filename ? `${torrentCopy.added}: ${receipt.filename}` : torrentCopy.added, 'success');
         await context.onRefresh?.();
       } catch (error) {
+        if (!stillCurrent() || /torrent_adopt_cancelled|download_location_cancelled/.test(String(error))) return;
         if (selection && String(error).includes('torrent_selection_source_changed')) {
           // Keep the stale selection visible but never fall back to all files.
           runtimeState.torrentSelectionStale = true;
@@ -385,13 +406,20 @@ export function bindDownloadManagerActions(root, context, jobs, rerenderNow, cop
           context.onToast?.(torrentCopy.changed, 'error');
         } else {
           const code = String(error);
-          const reason = /torrent_(preview_unsupported|engine_format_unsupported)/.test(code) ? torrentCopy.unsupported
+          const reason = /torrent_adopt_no_files/.test(code) ? torrentCopy.reuseWrongFolder
+            : /torrent_adopt_wrong_folder/.test(code) ? torrentCopy.reuseTooLarge
+            : /torrent_adopt_space/.test(code) ? torrentCopy.reuseSpace
+            : /torrent_adopt_/.test(code) ? torrentCopy.reuseError
+            : /torrent_(preview_unsupported|engine_format_unsupported)/.test(code) ? torrentCopy.unsupported
             : /torrent_preview_(invalid|unreadable)/.test(code) ? torrentCopy.invalid : torrentCopy.queueError;
           context.onToast?.(reason, 'error');
         }
       } finally {
-        runtimeState.torrentBusy = false;
-        rerenderNow();
+        // A closed intake can already have been replaced by another one.
+        if (stillCurrent() || !runtimeState.modal) {
+          runtimeState.torrentBusy = false;
+          rerenderNow();
+        }
       }
     });
     root.querySelectorAll('[data-dm-recover-job]').forEach((button) => button.addEventListener('click', () => { runtimeState.modal = 'recovery'; runtimeState.modalJobId = Number(button.dataset.dmRecoverJob); runtimeState.recoveryResult = null; rerenderNow(); }));

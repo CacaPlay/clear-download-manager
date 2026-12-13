@@ -3,6 +3,8 @@ const ORIGINAL_TEXT = new WeakMap();
 const ORIGINAL_ATTRIBUTES = new WeakMap();
 const PREFIXES = Object.freeze({
   en: Object.freeze({
+    'Torrent abierto en CDM. Elige los archivos antes de añadirlo.': 'Torrent opened in CDM. Choose the files before adding it.',
+    'El selector abrió en CDM, pero el navegador no pudo cancelar su copia del .torrent.': 'The file selector opened in CDM, but the browser could not cancel its .torrent copy.',
     'Versión ': 'Version ', 'Descarga disponible: ': 'Download available: ', 'Captura recibida: ': 'Capture received: ',
     'Solicitud recibida por el puente (': 'Request received by the bridge (', 'Añadido a «': 'Added to “', 'Descarga transferida a ': 'Download sent to ',
     'Clear Download Manager no la aceptó; Chrome continúa la descarga.': 'Clear Download Manager did not accept it; Chrome continues the download.',

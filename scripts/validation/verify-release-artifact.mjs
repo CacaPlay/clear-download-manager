@@ -6,6 +6,7 @@ const args = process.argv.slice(2);
 const directoryIndex = args.indexOf('--directory');
 const directory = directoryIndex >= 0 ? path.resolve(args[directoryIndex + 1] || '') : '';
 const checksumName = 'SHA256SUMS.txt';
+const tagIndex = args.indexOf('--stable-tag');
 
 function fail(message) {
   console.error(`RELEASE ARTIFACT INTEGRITY FAILED: ${message}`);
@@ -56,7 +57,8 @@ try {
 } catch {
   fail('latest.json is not valid JSON.');
 }
-const updaterUrl = latest?.platforms?.['windows-x86_64']?.url;
+const platform = latest?.platforms?.['windows-x86_64'];
+const updaterUrl = platform?.url;
 if (typeof updaterUrl !== 'string' || !updaterUrl.toLowerCase().endsWith(updaterZipNames[0].toLowerCase())) {
   fail('latest.json must continue to reference the versioned NSIS updater ZIP.');
 }
@@ -75,6 +77,24 @@ if (missing.length || unexpected.length) {
 for (const [name, digest] of expected) {
   const actualDigest = crypto.createHash('sha256').update(fs.readFileSync(path.join(directory, name))).digest('hex');
   if (actualDigest !== digest) fail(`${name} SHA-256 does not match ${checksumName}.`);
+}
+
+const signature = fs.readFileSync(path.join(directory, updaterSignatureNames[0]), 'utf8').trim();
+if (!signature || platform.signature !== signature) {
+  fail('latest.json must include the signature from the exact NSIS updater ZIP .sig file.');
+}
+
+if (tagIndex !== -1) {
+  const repository = 'CacaPlay/clear-download-manager';
+  const version = latest.version;
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version) || args[tagIndex + 1] !== `v${version}`) {
+    fail('latest.json version must match the stable release tag.');
+  }
+  const expectedName = `Clear.Download.Manager_${version}_x64-setup.nsis.zip`;
+  const expectedUrl = `https://github.com/${repository}/releases/download/v${version}/${expectedName}`;
+  if (updaterZipNames[0] !== expectedName || updaterUrl !== expectedUrl) {
+    fail('latest.json must reference the exact versioned ZIP on the public stable repository.');
+  }
 }
 
 console.log(`RELEASE ARTIFACT INTEGRITY PASS: ${expected.size} files match ${checksumName}.`);

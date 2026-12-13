@@ -416,6 +416,21 @@ test('Windows updater artifacts match the signed NSIS ZIP release contract', () 
   const releaseWorkflow = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/release-windows.yml'), 'utf8');
 
   assert.equal(tauriConfig.bundle.createUpdaterArtifacts, 'v1Compatible');
+  const bundledUpdater = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'src-tauri/resources/updater/updater-config.json'), 'utf8'));
+  const testConfig = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'src-tauri/tauri.test.conf.json'), 'utf8'));
+  const updaterEndpoint = 'https://github.com/CacaPlay/clear-download-manager/releases/latest/download/latest.json';
+  assert.equal(tauriConfig.identifier, 'lat.cacaplay.cacatools.downloadmanager');
+  assert.notEqual(testConfig.identifier, tauriConfig.identifier);
+  assert.equal(testConfig.bundle.createUpdaterArtifacts, false);
+  assert.deepEqual(tauriConfig.plugins.updater.endpoints, [updaterEndpoint]);
+  assert.equal(bundledUpdater.endpoint, updaterEndpoint);
+  assert.equal(bundledUpdater.channel, 'stable');
+  assert.equal(bundledUpdater.enabled, true);
+  // Pin the key shipped to existing public clients; rotation needs an explicit migration.
+  assert.equal(crypto.createHash('sha256').update(tauriConfig.plugins.updater.pubkey).digest('hex'),
+    '47d84334c3c92ffc5f76dd51c7cf05f9070b44cce06d5f05c43617f85bae6bb5');
+  assert.match(releaseWorkflow, /verify-release-artifact\.mjs --directory output\/update-release --stable-tag/);
+  assert.match(releaseWorkflow, /releases\/latest\/download\/latest\.json/);
   assert.match(prepareScript, /Where-Object\s*\{[^}]*\$_.Name -like '\*\.nsis\.zip\.sig'[^}]*\$_.Name -like '\*\.msi\.zip\.sig'/s);
   assert.match(releaseWorkflow, /-Filter '\*\.nsis\.zip'/);
   assert.match(prepareScript, /\$StableSetupPath\s*=\s*Join-Path\s+\$OutputDirectory\s+'ClearDownloadManagerSetup\.exe'/);
@@ -435,7 +450,7 @@ test('release artifact checksum verifier rejects changed and unlisted files', ()
     const checksumText = names.map((name) => crypto.createHash('sha256').update(fs.readFileSync(path.join(temp, name))).digest('hex') + '  ' + name).join('\n') + '\n';
     fs.writeFileSync(path.join(temp, 'SHA256SUMS.txt'), checksumText);
   };
-  const invoke = () => spawnSync(process.execPath, [verifier, '--directory', temp], { encoding: 'utf8', windowsHide: true });
+  const invoke = (...args) => spawnSync(process.execPath, [verifier, '--directory', temp, ...args], { encoding: 'utf8', windowsHide: true });
 
   try {
     fs.writeFileSync(path.join(temp, aliasName), 'verified installer bytes');
@@ -447,6 +462,24 @@ test('release artifact checksum verifier rejects changed and unlisted files', ()
     }) + '\n');
     writeChecksums();
     assert.equal(invoke().status, 0);
+
+    const publicUrl = 'https://github.com/CacaPlay/clear-download-manager/releases/download/v0.95.4/' + updaterName;
+    const writeManifest = (url = publicUrl, signature = 'valid updater signature', version = '0.95.4') => {
+      fs.writeFileSync(path.join(temp, latestName), JSON.stringify({
+        version,
+        platforms: { 'windows-x86_64': { signature, url } },
+      }) + '\n');
+      writeChecksums();
+    };
+    assert.match(invoke('--stable-tag', 'v0.95.4').stderr, /public stable repository/);
+    writeManifest();
+    assert.equal(invoke('--stable-tag', 'v0.95.4').status, 0);
+    assert.match(invoke('--stable-tag', 'v0.95.3').stderr, /version must match/);
+    writeManifest(publicUrl, 'different signature');
+    assert.match(invoke('--stable-tag', 'v0.95.4').stderr, /exact NSIS updater ZIP/);
+    writeManifest(publicUrl.replace('/v0.95.4/', '/v0.95.3/'));
+    assert.match(invoke('--stable-tag', 'v0.95.4').stderr, /public stable repository/);
+    writeManifest();
 
     fs.appendFileSync(path.join(temp, latestName), 'tampered');
     writeChecksums();
@@ -573,7 +606,7 @@ test('effective NSIS test installer does not run production registry hooks', () 
   const overlay = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'src-tauri/tauri.test.conf.json'), 'utf8'));
   const effective = mergeInstallerConfig(original, overlay);
   assert.equal(original.bundle.windows.nsis.installerHooks, './windows/hooks.nsh');
-  assert.equal(Object.hasOwn(effective.bundle.windows.nsis, 'installerHooks'), false);
+  assert.equal(effective.bundle.windows.nsis.installerHooks, './windows/hooks-test.nsh');
   assert.notEqual(effective.bundle.windows.nsis.startMenuFolder, original.bundle.windows.nsis.startMenuFolder);
   assert.equal(effective.bundle.windows.nsis.installMode, 'currentUser');
 });

@@ -28,8 +28,9 @@ test('uses engine fields, labels known zeros and keeps pending and unsupported d
   assert.match(files, />No</);
   assert.match(files, />—</);
   const connections = torrentPanelMarkup('connections', { status:'running', swarm:{connections:0} }, 'en');
-  assert.match(connections, /<dd>0<\/dd>/);
-  assert.match(connections, /<dd>—<\/dd>/);
+  assert.match(connections, /<dd data-i18n-skip>0<\/dd>/);
+  assert.match(connections, /<dd data-i18n-skip>—<\/dd>/);
+  assert.match(connections, /No peers are connected right now/);
   const trackers = torrentPanelMarkup('trackers', { trackerStatus:'available', trackers:[{endpoint:'udp://127.0.0.1:3624', tier:1}] }, 'en');
   assert.match(trackers, /udp:\/\/127\.0\.0\.1:3624/);
   assert.match(trackers, /Current tracker health is not reported/);

@@ -7,7 +7,8 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ENGINE = "cdm-torrent-engine.exe"
-VERSION = "2.1.3"
+ENGINE_VERSION = "2.1.3"
+COMPONENT_VERSION = "2.0.0"
 MAX_BINARY = 64 * 1024 * 1024
 
 
@@ -22,7 +23,7 @@ def main():
     cli.add_argument("--github-env", type=Path)
     args = cli.parse_args()
     metadata = json.loads(args.build_zip.with_suffix(".json").read_text(encoding="utf-8-sig"))
-    if metadata["libtorrent_version"] != VERSION or metadata["target"] != "windows-x86_64":
+    if metadata["libtorrent_version"] != ENGINE_VERSION or metadata["target"] != "windows-x86_64":
         raise ValueError("wrong component input")
     if metadata["zip_bytes"] != args.build_zip.stat().st_size or metadata["sha256"] != sha(args.build_zip.read_bytes()):
         raise ValueError("raw component size or digest mismatch")
@@ -40,10 +41,10 @@ def main():
     manifest = {
         "schemaVersion": 1,
         "id": "torrent-engine",
-        "version": VERSION,
+        "version": COMPONENT_VERSION,
         "capabilities": ["bittorrent"],
         "dependencies": [],
-        "files": [{"artifact": "libtorrent", "name": ENGINE, "version": VERSION,
+        "files": [{"artifact": "libtorrent", "name": ENGINE, "version": ENGINE_VERSION,
                    "sha256": digest, "size": len(binary)}],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -51,6 +52,8 @@ def main():
         package.writestr("component.json", json.dumps(manifest, separators=(",", ":")))
         package.writestr(ENGINE, binary)
     notes = {
+        "component_version": COMPONENT_VERSION,
+        "libtorrent_version": ENGINE_VERSION,
         "component_bytes": args.output.stat().st_size,
         "component_sha256": sha(args.output.read_bytes()),
         "installed_executable_bytes": len(binary),

@@ -16,6 +16,7 @@ const copy = {
     prioritySaved: 'File priority saved.', priorityError: 'Could not save the file priority.',
     trackersNone: 'No declared trackers are available.', trackersNote: 'Declared tracker origins. Current tracker health is not reported.',
     file: 'File', name: 'Name', size: 'Size', percentage: 'Progress', speed: 'Speed', eta: 'ETA', actions: 'Actions', info: 'Info', savedTo: 'Save location', statusLabel: 'Status', selected: 'Selected', yes: 'Yes', no: 'No', tracker: 'Tracker', tier: 'Tier', resizePanels: 'Resize transfers and details', resizeColumn: 'Resize column', verify: 'Verify files', verifying: 'Verifying locally…', verifyError: 'Could not verify files right now.', verification: {verified:'All pieces match. Files were not modified.', missing:'At least one file is missing or inaccessible.', mismatch:'At least one file does not match the torrent.'},
+    waiting: 'Waiting for data', connecting: 'Finding peers', checking: 'Checking files', downloaded: 'Downloaded', activity: 'Activity', ratio: 'Share ratio', noSamples: 'No speed samples yet.', noConnectedPeers: 'No peers are connected right now. A web seed may still supply data.', downloadRate: 'Download speed',
     status: { queued: 'Queued', running: 'Downloading', seeding: 'Seeding', paused: 'Paused', completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed' }
   },
   es: {
@@ -27,21 +28,60 @@ const copy = {
     prioritySaved: 'Prioridad del archivo guardada.', priorityError: 'No se pudo guardar la prioridad del archivo.',
     trackersNone: 'No hay rastreadores declarados disponibles.', trackersNote: 'Orígenes de los rastreadores declarados. No se informa de su estado actual.',
     file: 'Archivo', name: 'Nombre', size: 'Tamaño', percentage: 'Progreso', speed: 'Velocidad', eta: 'Restante', actions: 'Acciones', info: 'Información', savedTo: 'Destino', statusLabel: 'Estado', selected: 'Seleccionado', yes: 'Sí', no: 'No', tracker: 'Rastreador', tier: 'Nivel', resizePanels: 'Ajustar altura de transferencias y detalles', resizeColumn: 'Ajustar ancho de columna', verify: 'Verificar archivos', verifying: 'Verificando en el disco…', verifyError: 'No se pudieron verificar los archivos ahora mismo.', verification: {verified:'Todas las piezas coinciden. No se modificaron los archivos.', missing:'Falta al menos un archivo o no es accesible.', mismatch:'Al menos un archivo no coincide con el torrent.'},
+    waiting: 'Esperando datos', connecting: 'Buscando pares', checking: 'Verificando archivos', downloaded: 'Descargado', activity: 'Actividad', ratio: 'Ratio de compartición', noSamples: 'Todavía no hay muestras de velocidad.', noConnectedPeers: 'No hay pares conectados ahora mismo. Una semilla web todavía puede aportar datos.', downloadRate: 'Velocidad de descarga',
     status: { queued: 'En cola', running: 'Descargando', seeding: 'Compartiendo', paused: 'En pausa', completed: 'Completado', cancelled: 'Cancelado', failed: 'Fallido' }
   }
 };
 const labelsFor = (locale) => copy[String(locale).toLowerCase().startsWith('en') ? 'en' : 'es'];
-const tabs = ['files', 'connections', 'trackers', 'info'];
+const tabs = ['files', 'connections', 'trackers', 'info', 'activity'];
 const transferAction = { running: 'pause', paused: 'resume', failed: 'retry' };
 const actionIcon = { pause: 'pause', resume: 'play', retry: 'retry' };
 const esc = escapeHtml;
 const message = (text) => `<p class="dm-torrent-message">${esc(text)}</p>`;
 const viewStatus = (job) => job.status === 'running' && job.stage === 'Compartiendo' ? 'seeding' : job.status;
-const statusOf = (job, labels) => labels.status[viewStatus(job)] || '—';
+const displayStatus = (job) => {
+  const state = viewStatus(job);
+  if (state !== 'running') return state;
+  if (job.stage === 'Validando') return 'checking';
+  if (job.speedBps > 0) return state;
+  if (['Analizando', 'Conectando'].includes(job.stage)) return 'connecting';
+  return 'waiting';
+};
+const statusOf = (job, labels) => labels[displayStatus(job)] || labels.status[viewStatus(job)] || '—';
 const sizeOf = (value) => Number.isSafeInteger(value) && value >= 0 ? formatBytes(value) : '—';
 
 export function torrentWorkspaceJobs(jobs) {
   return jobs.filter((job) => job.kind === 'torrent').sort((a, b) => (b.addedOrder ?? b.id) - (a.addedOrder ?? a.id));
+}
+
+function metrics(fields) {
+  return `<dl class="dm-torrent-metrics">${fields.map(([label, value]) =>
+    `<div><dt>${esc(label)}</dt><dd data-i18n-skip>${esc(value)}</dd></div>`).join('')}</dl>`;
+}
+
+function activityMarkup(samples, labels, locale) {
+  if (!samples.length) return message(labels.noSamples);
+  const last = samples.at(-1);
+  const max = Math.max(1, ...samples.flatMap(({down, up}) => [down ?? 0, up ?? 0]));
+  const start = last.time - 300000;
+  const line = key => {
+    const segments = [];
+    let inSegment = false;
+    for (const sample of samples) {
+      if (sample[key] == null) { inSegment = false; continue; }
+      const x = 3 + (sample.time - start) * 394 / 300000;
+      const y = 77 - sample[key] * 74 / max;
+      segments.push(`${inSegment ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`);
+      inSegment = true;
+    }
+    const newest = last[key];
+    const dot = newest == null ? '' : `<circle class="is-${key}" cx="397" cy="${(77 - newest * 74 / max).toFixed(2)}" r="2"/>`;
+    return `<path class="is-${key}" d="${segments.join(' ')}"/>${dot}`;
+  };
+  const rates = formatTorrentSwarm({status:'running',swarm:{uploadBytesPerSecond:last.up}}, locale);
+  const downRate = last.down === 0 ? '0 B/s' : last.down == null ? '—' : formatSpeed(last.down);
+  return metrics([[labels.downloadRate, downRate], [torrentDetailsCopy(locale).uploadRate, rates.uploadRate]])
+    + `<svg class="dm-torrent-activity" viewBox="0 0 400 80" preserveAspectRatio="none" aria-hidden="true"><path class="axis" d="M3 3H397M3 40H397M3 77H397"/>${line('down')}${line('up')}</svg>`;
 }
 
 function table(headers, rows) {
@@ -52,7 +92,8 @@ export function torrentPanelMarkup(tab, details, locale) {
   const labels = labelsFor(locale);
   if (tab === 'connections') {
     const copy = torrentDetailsCopy(locale);
-    return `<dl class="dm-torrent-metrics">${Object.entries(formatTorrentSwarm(details, locale)).map(([key, value]) => `<div><dt>${copy[key]}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>${message(copy.help)}`;
+    return metrics(Object.entries(formatTorrentSwarm(details, locale)).map(([key, value]) => [copy[key], value]))
+      + message(details.status === 'running' && details.swarm?.connections === 0 ? labels.noConnectedPeers : copy.help);
   }
   if (tab === 'trackers') {
     if (details.trackerStatus !== 'available' || !details.trackers?.length) return message(labels.trackersNone);
@@ -145,7 +186,44 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
   const tabButtons = [...workspace.querySelectorAll('[data-dm-torrent-tab]')];
   const limitButton = workspace.querySelector('[data-dm-torrent-open-limits]');
   const nodes = new Map();
-  const payloadGlyphs = new Map();
+  const payloadGlyphs = state.torrentPayloadGlyphs ??= new Map();
+  const glyphProbeAfter = state.torrentGlyphProbeAfter ??= new Map();
+  const activitySamples = state.torrentActivitySamples ??= new Map();
+  let glyphTimer;
+  let glyphInFlight = false;
+  const now = () => performance.now();
+  function cachePayloadGlyph(id, job, details) {
+    if (details?.filesStatus !== 'available' || !details.files?.length) return false;
+    const type = torrentPayloadGlyphType(job, details.files);
+    payloadGlyphs.set(id, type);
+    paintJobGlyph(nodes.get(id), type);
+    return true;
+  }
+  function scheduleGlyphLookup() {
+    if (glyphTimer || glyphInFlight || !workspace.isConnected || document.visibilityState === 'hidden') return;
+    const due = () => visible.find(job => !payloadGlyphs.has(job.id) && torrentPayloadGlyphType(job) === 'generic'
+      && (glyphProbeAfter.get(job.id) ?? 0) <= now()
+      && !(job.id === currentId && ['files', 'trackers'].includes(currentTab)));
+    if (!due()) return;
+    glyphTimer = setTimeout(async () => {
+      glyphTimer = null;
+      if (!workspace.isConnected || document.visibilityState === 'hidden') return;
+      const job = due();
+      if (!job) return;
+      glyphInFlight = true;
+      try {
+        const details = await context.invoke('torrent_manifest_details', { id: job.id });
+        if (workspace.isConnected && nodes.has(job.id) && !cachePayloadGlyph(job.id, job, details)) {
+          glyphProbeAfter.set(job.id, details?.filesStatus === 'pending' && job.status === 'running' ? now() + 12000 : Infinity);
+        }
+      } catch {
+        glyphProbeAfter.set(job.id, now() + 30000);
+      } finally {
+        glyphInFlight = false;
+        scheduleGlyphLookup();
+      }
+    }, 100);
+  }
   function paintJobGlyph(node, type) {
     const slot = node?.querySelector('.dm-torrent-payload-icon');
     if (!slot || slot.dataset.kind === type) return;
@@ -176,31 +254,44 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
   async function refresh() {
     clearTimeout(timer);
     if (!workspace.isConnected || !currentId) return;
-    if (currentTab === 'info') {
-      const fields = [[labels.statusLabel, statusOf(currentJob, labels)],
-        [labels.size, sizeOf(currentJob.finalSize ?? currentJob.totalBytes)],
-        [labels.speed, viewStatus(currentJob) === 'running' ? formatSpeed(currentJob.speedBps) : '—'],
-        [labels.savedTo, currentJob.destination || '—']];
-      paint(`<dl class="dm-torrent-metrics">${fields.map(([label, value]) =>
-        `<div><dt>${label}</dt><dd data-i18n-skip>${esc(value)}</dd></div>`).join('')}</dl>`);
-      return;
-    }
     if (detailsInFlight) { refreshRequested = true; return; }
     const request = generation;
     const tab = currentTab;
     const id = currentId;
     detailsInFlight = true;
-    let poll = tab === 'connections' || document.visibilityState === 'hidden';
+    const live = ['connections', 'info', 'activity'].includes(tab);
+    let poll = live || document.visibilityState === 'hidden';
     try {
       if (document.visibilityState !== 'hidden') {
-        const details = await context.invoke(tab === 'connections' ? 'torrent_transfer_details' : 'torrent_manifest_details', { id });
+        const details = await context.invoke(live ? 'torrent_transfer_details' : 'torrent_manifest_details', { id });
         if (workspace.isConnected && request === generation) {
-          if (details?.filesStatus === 'available' && details.files?.length) {
-            const type = torrentPayloadGlyphType(currentJob, details.files);
-            payloadGlyphs.set(id, type);
-            paintJobGlyph(nodes.get(id), type);
+          cachePayloadGlyph(id, currentJob, details);
+          if (live && details.status === 'running') {
+            const samples = activitySamples.get(id) || [];
+            const time = now();
+            if (!samples.length || time - samples.at(-1).time >= 1900) {
+              const down = currentJob.speedBps ?? null;
+              const up = details.swarm?.uploadBytesPerSecond ?? null;
+              if (down != null || up != null) {
+                samples.push({time, down, up});
+                while (samples.length > 150 || samples[0]?.time < time - 300000) samples.shift();
+                activitySamples.set(id, samples);
+              }
+            }
           }
-          paint(torrentPanelMarkup(tab, details, locale));
+          if (tab === 'info') {
+            const swarm = formatTorrentSwarm(details, locale);
+            const uploaded = details.swarm?.uploadedBytes;
+            const downloaded = currentJob.downloadedBytes;
+            const ratio = downloaded > 0 && Number.isSafeInteger(uploaded) && uploaded >= 0
+              ? new Intl.NumberFormat(locale, {maximumFractionDigits: 2}).format(uploaded / downloaded) : '—';
+            paint(metrics([[labels.statusLabel, statusOf(currentJob, labels)],
+              [labels.downloaded, sizeOf(downloaded)], [labels.size, sizeOf(currentJob.finalSize ?? currentJob.totalBytes)],
+              [labels.eta, currentJob.speedBps > 0 ? formatEta(currentJob.etaSeconds) : '—'],
+              [torrentDetailsCopy(locale).uploaded, swarm.uploaded], [labels.ratio, ratio],
+              [torrentDetailsCopy(locale).seeders, swarm.seeders], [labels.savedTo, currentJob.destination || '—']]));
+          } else if (tab === 'activity') paint(activityMarkup(activitySamples.get(id) || [], labels, locale));
+          else paint(torrentPanelMarkup(tab, details, locale));
         }
         poll ||= details?.filesStatus === 'pending';
       }
@@ -210,7 +301,7 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
       detailsInFlight = false;
       if (!workspace.isConnected || !currentId) return;
       if (refreshRequested) { refreshRequested = false; void refresh(); }
-      else if (poll && request === generation && currentStatus === 'running') timer = setTimeout(refresh, tab === 'connections' ? 2200 : 5000);
+      else if (poll && request === generation && currentStatus === 'running') timer = setTimeout(refresh, live ? 2200 : 5000);
     }
   }
 
@@ -232,8 +323,11 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
     folder.hidden = !job?.destination;
     remove.dataset.dmDeleteJob = job?.id ?? '';
     for (const [id, node] of nodes) {
-      node.dataset.selected = String(id === currentId);
-      node.querySelector('[data-dm-workspace-torrent]').setAttribute('aria-pressed', String(id === currentId));
+      const selected = String(id === currentId);
+      if (node.dataset.selected !== selected) {
+        node.dataset.selected = selected;
+        node.querySelector('[data-dm-workspace-torrent]').setAttribute('aria-pressed', selected);
+      }
     }
     updateToolbar();
     if (!job) { generation += 1; clearTimeout(timer); return; }
@@ -244,11 +338,14 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
       control.tabIndex = selected ? 0 : -1;
     }
     panel.setAttribute('aria-labelledby', `dm-torrent-tab-${currentTab}`);
+    if (oldId !== currentId || oldStatus !== currentStatus) {
+      if (glyphProbeAfter.get(currentId) === Infinity) glyphProbeAfter.delete(currentId);
+    }
     if (oldId !== currentId || oldTab !== currentTab || oldStatus !== currentStatus) {
       generation += 1;
       if (oldId !== currentId || oldTab !== currentTab) { panel.scrollTop = 0; paint(message(labels.loading)); }
       void refresh();
-    } else if (currentTab === 'info') void refresh();
+    }
   }
 
   workspace.updateTorrentJobs = (jobs) => {
@@ -259,7 +356,14 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
       && (!query || job.title.toLocaleLowerCase(locale).includes(query)));
     const keep = new Set(visible.map((job) => job.id));
     const existing = new Set(torrents.map((job) => job.id));
-    for (const id of payloadGlyphs.keys()) if (!existing.has(id)) payloadGlyphs.delete(id);
+    for (const cache of [payloadGlyphs, glyphProbeAfter, activitySamples]) {
+      for (const id of cache.keys()) if (!existing.has(id)) cache.delete(id);
+    }
+    const displayedRows = String(Math.min(visible.length, 20));
+    if (workspace.style.getPropertyValue('--dm-torrent-visible-rows') !== displayedRows) {
+      workspace.style.setProperty('--dm-torrent-visible-rows', displayedRows);
+      requestAnimationFrame(() => { if (workspace.isConnected) syncResize(); });
+    }
     const active = document.activeElement;
     const restoreFocus = list.contains(active) ? active : null;
     for (const [id, node] of nodes) if (!keep.has(id)) { node.remove(); nodes.delete(id); }
@@ -302,7 +406,9 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
         control.setAttribute('aria-disabled', String(pending.has(job.id)));
       }
       const stateName = viewStatus(job);
+      const display = displayStatus(job);
       if (node.dataset.state !== stateName) node.dataset.state = stateName;
+      if (status.dataset.phase !== display) status.dataset.phase = display;
       const completed = stateName === 'completed' || stateName === 'seeding';
       const progressCell = progress.firstElementChild;
       const markup = progressMarkup(completed ? { ...job, status: 'completed', progress: 100, progressEstimated: false, totalBytesEstimated: false } : job, true, locale);
@@ -314,7 +420,7 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
       const fields = [[name, job.title], [status.lastElementChild, statusOf(job, labels)],
         [size, sizeOf(job.finalSize ?? job.totalBytes)],
         [speed, stateName === 'running' ? formatSpeed(job.speedBps) : '—'],
-        [eta, stateName === 'running' ? formatEta(job.etaSeconds) : '—']];
+        [eta, stateName === 'running' && job.speedBps > 0 ? formatEta(job.etaSeconds) : '—']];
       for (const [element, value] of fields) if (element.textContent !== value) element.textContent = value;
       name.title = job.title;
     }
@@ -327,6 +433,7 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
     list.hidden = !visible.length;
     empty.hidden = Boolean(visible.length);
     select(visible.find((job) => job.id === state.torrentWorkspaceId) || visible[0]);
+    scheduleGlyphLookup();
     if (restoreFocus && !list.contains(document.activeElement)) {
       (restoreFocus.isConnected && !restoreFocus.hidden ? restoreFocus : nodes.get(currentId)?.querySelector('[data-dm-workspace-torrent]') || root.querySelector('.dm-torrent-heading [data-dm-add-torrent]'))?.focus({ preventScroll: true });
     }

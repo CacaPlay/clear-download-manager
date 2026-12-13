@@ -6,7 +6,7 @@ import test from 'node:test';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
-test('release precompile audit accepts the official extension 1.0.0 and its published Chrome ID', () => {
+test('release precompile audit accepts a synchronized extension version and its unchanged published Chrome ID', () => {
   const result = spawnSync(process.execPath, ['scripts/validation/phase24_2_precompile_audit.mjs'], {
     cwd: repositoryRoot,
     encoding: 'utf8',

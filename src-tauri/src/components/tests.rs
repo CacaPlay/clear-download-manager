@@ -1754,3 +1754,36 @@ fn optional_test_engine_replaces_aria_pin_and_rejects_old_package() {
     assert!(next.set_test_torrent_pin("bad", "7").is_err());
     assert!(next.set_test_torrent_pin(&digest, "0").is_err());
 }
+
+#[cfg(all(
+    feature = "stable-libtorrent-component",
+    not(feature = "qa-component-manager")
+))]
+#[test]
+fn stable_libtorrent_refuses_to_run_existing_aria2_without_deleting_it() {
+    let temp = tempdir().expect("temp dir");
+    let (manager, pins) = manager_in(temp.path());
+    let manifest = package_manifest(ComponentId::TorrentEngine, "1.0.0", &pins);
+    let package_path = temp.path().join("legacy.zip");
+    write_package(&package_path, &manifest, &[]);
+
+    assert!(matches!(
+        manager.validate_package(&package_path),
+        Err(ComponentError::InvalidPackage(_))
+    ));
+
+    // Simulate the pointer and verified files already written by public CDM.
+    let package = manager
+        .validate_package_with_pins(&package_path, &pins)
+        .unwrap();
+    manager
+        .install_validated_package(package, &pins, None, None, None)
+        .unwrap();
+    let status = manager.component_status(ComponentId::TorrentEngine);
+    assert_eq!(status.state, ComponentState::Missing);
+    assert!(manager.resolve_capability(Capability::Bittorrent).is_err());
+    assert_eq!(
+        fs::read(status.directory.unwrap().join("aria2c.exe")).unwrap(),
+        fixture_bytes("aria2c.exe")
+    );
+}

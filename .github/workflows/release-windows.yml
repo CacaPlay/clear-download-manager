@@ -302,7 +302,7 @@ jobs:
           })
           if ($checksumLines.Count -eq 0) { throw 'The final release package contains no files.' }
           $checksumLines | Set-Content -LiteralPath $checksumPath -Encoding ASCII
-          node scripts/validation/verify-release-artifact.mjs --directory output/update-release
+          node scripts/validation/verify-release-artifact.mjs --directory output/update-release --stable-tag "$env:RELEASE_TAG"
           if ($LASTEXITCODE -ne 0) { throw 'The final release artifact failed its checksum inventory.' }
       - name: Upload immutable signed release artifact
         id: release_artifact
@@ -336,7 +336,7 @@ jobs:
           artifact-ids: ${{ needs.package-sign.outputs.release_artifact_id }}
           path: output/update-release
       - name: Verify the downloaded artifact inventory and SHA-256 values
-        run: node scripts/validation/verify-release-artifact.mjs --directory output/update-release
+        run: node scripts/validation/verify-release-artifact.mjs --directory output/update-release --stable-tag "$env:RELEASE_TAG"
       - name: Verify exact component assets, source links, notices, and inline signature
         shell: pwsh
         run: |
@@ -406,7 +406,7 @@ jobs:
           artifact-ids: ${{ needs.package-sign.outputs.release_artifact_id }}
           path: output/update-release
       - name: Recheck SHA256SUMS.txt inventory before publication
-        run: node scripts/validation/verify-release-artifact.mjs --directory output/update-release
+        run: node scripts/validation/verify-release-artifact.mjs --directory output/update-release --stable-tag "$env:RELEASE_TAG"
       - name: Publish the already verified files without rebuilding or resigning
         env:
           GH_TOKEN: ${{ github.token }}
@@ -430,11 +430,27 @@ jobs:
       - name: Verify updater endpoint
         shell: pwsh
         run: |
-          $releaseTag = [Uri]::EscapeDataString($env:RELEASE_TAG)
-          $latestUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$releaseTag/latest.json"
-          $latest = Invoke-RestMethod -Uri $latestUrl -Headers @{ 'User-Agent' = 'Clear-Download-Manager-Release-Gate' }
-          $platform = $latest.platforms.'windows-x86_64'
-          if ([string]::IsNullOrWhiteSpace($platform.url)) { throw 'latest.json does not contain the Windows updater URL.' }
+          $latestUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          $expected = Get-Content output/update-release/latest.json -Raw | ConvertFrom-Json
+          $expectedPlatform = $expected.platforms.'windows-x86_64'
+          $headers = @{ 'User-Agent' = 'Clear-Download-Manager-Release-Gate'; 'Cache-Control' = 'no-cache' }
+          $platform = $null
+          for ($attempt = 1; $attempt -le 6; $attempt++) {
+            try {
+              $latest = Invoke-RestMethod -Uri $latestUrl -Headers $headers -TimeoutSec 15
+              $candidate = $latest.platforms.'windows-x86_64'
+              if ($latest.version -ceq $expected.version -and $candidate.url -ceq $expectedPlatform.url -and $candidate.signature -ceq $expectedPlatform.signature) {
+                $platform = $candidate
+                break
+              }
+            } catch {
+              Write-Host "Public updater check $attempt failed: $($_.Exception.Message)"
+            }
+            if ($attempt -lt 6) { Start-Sleep -Seconds 5 }
+          }
+          if ($null -eq $platform) {
+            throw 'The public updater endpoint did not return the exact manifest verified before publication.'
+          }
           $asset = Invoke-WebRequest -Uri $platform.url -Method Head -MaximumRedirection 5 -Headers @{ 'User-Agent' = 'Clear-Download-Manager-Release-Gate' }
           if ($asset.StatusCode -lt 200 -or $asset.StatusCode -ge 400) { throw "The updater artifact returned HTTP $($asset.StatusCode)." }
           Write-Host 'OK: latest.json and its Windows updater artifact respond correctly.' -ForegroundColor Green

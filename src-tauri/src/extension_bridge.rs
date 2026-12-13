@@ -620,9 +620,7 @@ fn read_extension_state() -> Value {
 
 #[tauri::command]
 pub fn publish_extension_state(state: Value) -> Result<Value, String> {
-    if crate::is_test_edition() {
-        return Ok(json!({ "published": false }));
-    }
+    // The test browser host reads only the separate Test bridge directory.
     let mut state = state;
     if !state.is_object() {
         return Err("El estado de la extensión debe ser un objeto".to_string());
@@ -670,13 +668,49 @@ fn unix_timestamp_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn local_torrent_launch_path(args: &[std::ffi::OsString]) -> Option<&str> {
+    let path = match args {
+        [path] => path,
+        [flag, path] if flag == "--open-torrent" => path,
+        _ => return None,
+    };
+    let path = path.to_str()?;
+    let candidate = std::path::Path::new(path);
+    (candidate.is_absolute()
+        && candidate
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("torrent")))
+    .then_some(path)
+}
+
+pub fn queue_shell_torrent_activation() -> Result<bool, String> {
+    if !cfg!(windows) {
+        return Ok(false);
+    }
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let Some(path) = local_torrent_launch_path(&args) else {
+        return Ok(false);
+    };
+    let (path, kind, _) = crate::torrents::normalize_torrent_source(path)?;
+    if kind != "file" {
+        return Ok(false);
+    }
+    write_request(
+        "open_local_torrent",
+        json!({ "path": path }),
+        "windows-file-open",
+    )?;
+    Ok(true)
+}
+
 #[cfg(all(feature = "qa-component-manager", not(feature = "qa-extension-bridge")))]
-pub fn claim_primary_app_instance() -> Result<bool, String> {
+pub fn claim_primary_app_instance(_torrent_queued: bool) -> Result<bool, String> {
     Ok(true)
 }
 
 #[cfg(any(not(feature = "qa-component-manager"), feature = "qa-extension-bridge"))]
-pub fn claim_primary_app_instance() -> Result<bool, String> {
+pub fn claim_primary_app_instance(torrent_queued: bool) -> Result<bool, String> {
     fs::create_dir_all(inbox_dir()).map_err(|error| error.to_string())?;
     let lock = OpenOptions::new()
         .create(true)
@@ -691,7 +725,9 @@ pub fn claim_primary_app_instance() -> Result<bool, String> {
             Ok(true)
         }
         Err(_) => {
-            write_request("activate_app", Value::Null, "application-launch")?;
+            if !torrent_queued {
+                write_request("activate_app", Value::Null, "application-launch")?;
+            }
             Ok(false)
         }
     }
@@ -709,7 +745,7 @@ pub fn initialize_app_bridge() -> Result<(), String> {
     }
     fs::create_dir_all(inbox_dir()).map_err(|error| error.to_string())?;
     let _ = ensure_extension_host_registration();
-    if APP_LOCK.get().is_none() && !claim_primary_app_instance()? {
+    if APP_LOCK.get().is_none() && !claim_primary_app_instance(false)? {
         return Err("Clear Download Manager ya está ejecutándose".to_string());
     }
     Ok(())
@@ -786,13 +822,15 @@ fn write_request(action: &str, payload: Value, origin: &str) -> Result<String, S
     Ok(id)
 }
 
-fn wait_for_capture_response(request_id: &str) -> Value {
+fn wait_for_capture_response(request_id: &str, torrent: bool) -> Value {
     let response_file = response_dir().join(format!("{request_id}.json"));
     let request_file = inbox_dir().join(format!("{request_id}.json"));
     let deadline = SystemTime::now()
-        .checked_add(std::time::Duration::from_millis(
-            CAPTURE_RESPONSE_TIMEOUT_MS,
-        ))
+        .checked_add(std::time::Duration::from_millis(if torrent {
+            12_000
+        } else {
+            CAPTURE_RESPONSE_TIMEOUT_MS
+        }))
         .unwrap_or(SystemTime::now());
     loop {
         if let Ok(body) = fs::read_to_string(&response_file) {
@@ -844,7 +882,7 @@ fn handle_native_message(message: Value, origin: &str) -> Value {
         "capabilities" => json!({
             "ok": true,
             "protocolVersion": BRIDGE_PROTOCOL_VERSION,
-            "actions": ["ping", "capabilities", "enqueue", "analyze", "browser_download_capture", "open_app", "activate_app", "open_job", "open_player", "list_jobs", "job_action", "set_job_options", "get_status"],
+            "actions": ["ping", "capabilities", "enqueue", "analyze", "browser_download_capture", "browser_torrent_review", "open_app", "activate_app", "open_job", "open_player", "list_jobs", "job_action", "set_job_options", "get_status"],
             "sourceTypes": ["http", "https", "magnet", "torrent", "video", "audio", "playlist", "direct_file", "generic_url"]
         }),
         "get_status" => json!({
@@ -961,7 +999,7 @@ fn handle_native_message(message: Value, origin: &str) -> Value {
                 Err(error) => json!({ "ok": false, "error": error }),
             }
         }
-        "enqueue" | "analyze" | "browser_download_capture" => {
+        "enqueue" | "analyze" | "browser_download_capture" | "browser_torrent_review" => {
             let source = payload
                 .get("finalUrl")
                 .or_else(|| payload.get("url"))
@@ -980,8 +1018,14 @@ fn handle_native_message(message: Value, origin: &str) -> Value {
             match write_request(&action, payload, origin)
                 .and_then(|id| ensure_app_running(background).map(|started| (id, started)))
             {
-                Ok((id, started)) if action == "browser_download_capture" => {
-                    let mut response = wait_for_capture_response(&id);
+                Ok((id, started))
+                    if matches!(
+                        action.as_str(),
+                        "browser_download_capture" | "browser_torrent_review"
+                    ) =>
+                {
+                    let mut response =
+                        wait_for_capture_response(&id, action == "browser_torrent_review");
                     if let Some(object) = response.as_object_mut() {
                         object.insert("appStarted".into(), Value::Bool(started));
                     }
@@ -1148,6 +1192,28 @@ pub fn write_capture_response(request_id: &str, response: &Value) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_launch_only_accepts_one_absolute_torrent_path() {
+        #[cfg(windows)]
+        let path = r"C:\Fixtures\Acute name ñ.TORRENT";
+        #[cfg(not(windows))]
+        let path = "/fixtures/Acute name ñ.TORRENT";
+        assert_eq!(local_torrent_launch_path(&[path.into()]), Some(path));
+        assert_eq!(
+            local_torrent_launch_path(&["--open-torrent".into(), path.into()]),
+            Some(path)
+        );
+        for invalid in [
+            vec!["relative.torrent".into()],
+            vec!["--other".into(), path.into()],
+            vec![path.into(), "second.torrent".into()],
+            vec!["https://example.com/file.torrent".into()],
+            vec!["magnet:?xt=urn:btih:test".into()],
+        ] {
+            assert_eq!(local_torrent_launch_path(&invalid), None);
+        }
+    }
 
     #[test]
     fn registers_canonical_host_and_v1_legacy_alias_separately() {
