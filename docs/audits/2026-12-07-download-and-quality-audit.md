@@ -1,6 +1,5 @@
 # Auditoría de fiabilidad, rendimiento y mantenibilidad
 **Actualizada:** 11 de diciembre de 2026
-**Rama:** codex/player-playlist-performance  
 **PR:** [#76](https://github.com/CacaPlay/clear-download-manager/pull/76), que incluye los cambios previos del [#74](https://github.com/CacaPlay/clear-download-manager/pull/74)  
 **Estado:** PR #76 sigue en borrador; no se ha mezclado, publicado ni enviado a Microsoft Store. Security #317 pasó y Quality #305 pasó en Windows con E2E MP3/MP4, pausa/reanudación, 444 pruebas Rust aprobadas y compilación Store.
 
@@ -52,7 +51,7 @@ El trabajo se realiza en una rama aislada; los cambios locales actuales no se ha
 
 ## Revisión de seguridad
 
-El pase Codex Security anterior revisó el árbol local anterior a la última limpieza del reproductor y terminó con **0 hallazgos reportables**. El pase nuevo `56f0f471-77ea-41f7-8a0d-169adfa1c448` revisó ocho superficies sensibles del snapshot local actual —DNS/redirecciones, catálogo y paquetes firmados, extracción, CSP/WebView, workers, errores, releases y dependencias— y también terminó con **0 hallazgos reportables**. Incluyó `components/distribution.rs`, `components.rs`, `app/network.rs`, los workers multimedia y los workflows de release. No abrió la app ni comprobó una instalación real; tampoco es una revisión línea por línea de cada archivo ni cubre las modificaciones locales con CI. Las reglas live de branch protection y secretos de GitHub quedan sin verificar.
+La revisión inicial y la posterior a la limpieza del reproductor terminaron con **0 hallazgos reportables**. La segunda revisó ocho superficies sensibles —DNS/redirecciones, catálogo y paquetes firmados, extracción, CSP/WebView, workers, errores, releases y dependencias— y también terminó con **0 hallazgos reportables**. Incluyó `components/distribution.rs`, `components.rs`, `app/network.rs`, los workers multimedia y los workflows de release. No abrió la app ni comprobó una instalación real; tampoco es una revisión línea por línea de cada archivo ni cubre las modificaciones locales con CI. Las reglas live de branch protection y secretos de GitHub quedan sin verificar.
 
 ## Hallazgos revisados y riesgos pendientes
 
@@ -97,7 +96,7 @@ El análisis de tamaño es serial (concurrencia 1), con retraso inicial e interv
 - `package.json` declara 157 scripts. Una búsqueda literal entre archivos versionados encontró 66 nombres sin referencias fuera de `package.json`, incluidos varios comandos de fases 0.24.x/0.25.x y comandos manuales de build, release y diagnóstico. La búsqueda no cubre invocaciones privadas, historial de terminal ni favoritos personales; por eso son candidatos de archivo, no comandos demostrablemente obsoletos. Antes de borrarlos, revisar cada valor, su archivo destino, su uso por el dueño y por automatizaciones fuera del repo; entonces retirar en tandas con periodo de aviso y restauración sencilla.
 - **Limpiado localmente:** `openEmbeddedYoutubePreview` y su cargador de YouTube IFrame API no tenían llamadas fuera de la propia función muerta; el reproductor conservaba un duplicado sin uso. Eliminé esos helpers y retiré `https://www.youtube.com` de `script-src`, manteniendo `youtube-nocookie.com` en `frame-src` para la ruta activa basada en iframe. `node --check` pasó en ambos archivos JS y el gate de preview pasó 19/19 condiciones, incluida esta frontera. Es una comprobación estática, no una prueba del reproductor en ambas ediciones de Windows; falta CI.
 - El gate histórico de playlist que también llama `scripts/check.mjs` comparaba `package.json` con `0.45.0` aunque el proyecto ya declara `1.0.2`, y sobrescribía una comprobación anterior para `0.25.1`. Retiré esa aserción de versión, que no valida comportamiento; el gate sigue siendo estructural y no mide rendimiento real.
-- No califico código como “IA slop” por su estilo o autoría. La limpieza debe basarse en duplicación, código sin referencias demostrables, límites de módulos y pruebas ausentes.
+- La limpieza se basa en duplicación, código sin referencias demostrables, límites de módulos y pruebas ausentes.
 
 ### Dependencias Rust y avisos de seguridad
 
