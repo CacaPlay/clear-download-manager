@@ -1,6 +1,7 @@
 use crate::components::{Capability, ComponentId, ComponentPromptInfo, ComponentStatus};
 use crate::LocalState;
-use tauri::{AppHandle, Emitter, State};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
@@ -28,29 +29,40 @@ pub(crate) fn verify_component(
 }
 
 #[tauri::command]
-pub(crate) fn install_component_from_package(
+pub(crate) async fn install_component_from_package(
     id: ComponentId,
     app: AppHandle,
-    state: State<'_, LocalState>,
 ) -> Result<Option<ComponentStatus>, String> {
-    let selected = app
-        .dialog()
-        .file()
-        .set_title("Choose a local Clear component package")
-        .add_filter("Clear component package", &["cdmcomponent"])
-        .blocking_pick_file();
-    let Some(selected) = selected else {
-        return Ok(None);
-    };
-    let path = selected
-        .into_path()
-        .map_err(|error| format!("The selected package path is invalid: {error}"))?;
-    let status = state
-        .component_manager
-        .install_component_from_package_for(id, &path)
-        .map_err(|error| error.to_string())?;
-    state.refresh_component_runtime_slots();
-    Ok(Some(status))
+    tauri::async_runtime::spawn_blocking(move || {
+        // The dialog posts its work to the GUI event loop; waiting for it
+        // from that same thread deadlocks. Keep the whole local operation
+        // single-flight while waiting and verifying the selected package.
+        static LOCAL_PACKAGE_OPERATION: Mutex<()> = Mutex::new(());
+        let _operation = LOCAL_PACKAGE_OPERATION
+            .try_lock()
+            .map_err(|_| "Another local component package operation is in progress.".to_string())?;
+        let selected = app
+            .dialog()
+            .file()
+            .set_title("Choose a local Clear component package")
+            .add_filter("Clear component package", &["cdmcomponent"])
+            .blocking_pick_file();
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        let path = selected
+            .into_path()
+            .map_err(|error| format!("The selected package path is invalid: {error}"))?;
+        let state = app.state::<LocalState>();
+        let status = state
+            .component_manager
+            .install_component_from_package_for(id, &path)
+            .map_err(|error| error.to_string())?;
+        state.refresh_component_runtime_slots();
+        Ok(Some(status))
+    })
+    .await
+    .map_err(|error| format!("Local component package worker failed: {error}"))?
 }
 
 #[tauri::command]
