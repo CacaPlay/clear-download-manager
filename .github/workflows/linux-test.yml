@@ -2,7 +2,7 @@ name: Debian Test
 
 on:
   push:
-    branches: [test/cdm-linux]
+    branches: [test/cdm-linux, test/cdm-linux-chromium]
 
 permissions:
   contents: read
@@ -58,6 +58,7 @@ jobs:
           python3 -B scripts/validation/linux-test-components.test.py
           cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
       - name: Rust tests
+        if: github.ref_name == 'test/cdm-linux'
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib
       - name: Package and validate a Linux-only libtorrent build
         run: |
@@ -67,6 +68,7 @@ jobs:
           strip --strip-unneeded output/linux-engine/cdm-torrent-engine
           python3 -B tools/torrent-engine/tests/smoke.py output/linux-engine/cdm-torrent-engine
       - name: Prepare verified MediaTools and validate both local components
+        if: github.ref_name == 'test/cdm-linux'
         run: |
           scripts/prepare-linux-test-media.sh output/linux-engine
           python3 -B scripts/package-linux-test-components.py output/linux-engine \
@@ -76,6 +78,12 @@ jobs:
           CDM_TEST_PACKAGE_DIR="$PWD/output/linux-test" \
           cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib \
             linux_test_installs_exact_native_packages_and_runs_the_verified_tools -- --ignored
+      - name: Pin only Torrent Engine for the Chromium diagnostic
+        if: github.ref_name == 'test/cdm-linux-chromium'
+        run: |
+          printf '%s\n' '{"libtorrent":"2.1.3"}' > output/linux-engine/torrent-versions.json
+          python3 -B scripts/package-linux-test-components.py output/linux-engine \
+            output/linux-engine/torrent-versions.json output/linux-test --kind torrent-engine
       - name: Stage the isolated Linux Chromium host
         run: |
           cargo build --manifest-path extension/native-host/Cargo.toml --locked --features test-host-name
@@ -103,6 +111,7 @@ jobs:
           install -m 0755 scripts/validation/linux-installed-smoke.sh /tmp/cdm-linux-smoke
           runuser -u cdm-test -- dbus-run-session -- xvfb-run -a /tmp/cdm-linux-smoke
       - name: Verify the installed app downloads and plays MP3 and MP4 in WebKitGTK
+        if: github.ref_name == 'test/cdm-linux'
         timeout-minutes: 6
         run: |
           node scripts/validation/linux-driver-cleanup.test.mjs
@@ -123,6 +132,7 @@ jobs:
             "$RUNNER_TEMP/cdm-chromium-python/bin/python" scripts/validation/linux-chromium-capture.py \
             "$RUNNER_TEMP/cdm-chromium-host" "${components[0]}" "$GITHUB_SHA"
       - name: Verify transfer and recheck with the native Linux engine
+        if: github.ref_name == 'test/cdm-linux'
         run: |
           python3 -B tools/torrent-engine/tests/loopback.py output/linux-engine/cdm-torrent-engine
           python3 -B tools/torrent-engine/tests/loopback.py output/linux-engine/cdm-torrent-engine --existing-files-only
