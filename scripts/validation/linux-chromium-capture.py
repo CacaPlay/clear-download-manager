@@ -97,27 +97,54 @@ def app_session(env):
                 process.wait()
 
 
-def install_torrent_component(execute, package):
-    # Do not seed the profile or bypass the package verifier: select the actual
-    # pinned component through the same GTK dialog the installed app uses.
-    # WebKit's synchronous WebDriver script can wait on the modal's nested
-    # event loop. Drive that real dialog separately instead of waiting for
-    # the WebDriver response before supplying the chooser input.
-    def choose_package():
-        windows = subprocess.check_output(
-            ["xdotool", "search", "--sync", "--onlyvisible", "--name", "^Choose a local Clear component package$"],
-            text=True, timeout=25,
-        ).splitlines()
-        ensure(len(windows) == 1, "Could not identify the native component file picker.")
-        subprocess.run(["xdotool", "windowfocus", "--sync", windows[0]], check=True, timeout=5)
-        subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+l"], check=True, timeout=5)
-        subprocess.run(["xdotool", "type", "--clearmodifiers", "--", str(package)], check=True, timeout=10)
-        subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
-        print("Selected the package in the native GTK chooser.", flush=True)
+def select_package_in_native_chooser(package):
+    title = "^Choose a local Clear component package$"
+    search = ["xdotool", "search", "--onlyvisible", "--name", title]
+    windows = subprocess.check_output(
+        [*search[:2], "--sync", *search[2:]], text=True, timeout=25,
+    ).splitlines()
+    ensure(len(windows) == 1, "Could not identify the native component file picker.")
+    window = windows[0]
 
+    def confirm_focus():
+        focused = subprocess.check_output(["xdotool", "getwindowfocus"], text=True, timeout=3).strip()
+        ensure(focused == window, "Native component file picker lost keyboard focus.")
+
+    def closed_within(seconds):
+        deadline = monotonic() + seconds
+        while True:
+            visible = subprocess.run(search, capture_output=True, text=True, timeout=3)
+            ensure(visible.returncode == 0 or (visible.returncode == 1 and not visible.stderr),
+                   "Could not inspect the native component file picker.")
+            if window not in visible.stdout.splitlines():
+                return True
+            if monotonic() >= deadline:
+                return False
+            sleep(.1)
+
+    subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True, timeout=5)
+    confirm_focus()
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+l"], check=True, timeout=5)
+    subprocess.run(["xdotool", "type", "--clearmodifiers", "--", str(package)], check=True, timeout=10)
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
+    if not closed_within(1.25):
+        # GTK may use the first Enter to resolve the location entry. Only
+        # send a second Enter to the same confirmed and still-focused chooser.
+        confirm_focus()
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
+        ensure(closed_within(5), "Native component file picker stayed open after confirming the package.")
+    print("The native GTK chooser closed; awaiting CDM's verification.", flush=True)
+
+
+def install_torrent_component(execute, package):
+    # Keep the ordinary package chooser/validator and require a real result.
+    with package.open("rb") as fixture:
+        ensure(fixture.read(1), "The Torrent Engine fixture package is empty.")
+
+    # The native dialog must be driven independently of the WebDriver call.
     print("Opening the native Torrent Engine package chooser.", flush=True)
     with ThreadPoolExecutor(max_workers=1) as worker:
-        chooser = worker.submit(choose_package)
+        chooser = worker.submit(select_package_in_native_chooser, package)
         execute("""
             window.cdmBrowserTestInstall = 'pending';
             window.__TAURI__.core.invoke('install_component_from_package', {id:'torrent-engine'})
@@ -132,8 +159,9 @@ def install_torrent_component(execute, package):
         value = execute("return window.cdmBrowserTestInstall;")
         return value if value != "pending" else False
 
-    status = wait_for("The app did not finish validating the Torrent Engine test package.", completed)
+    status = wait_for("The chooser closed, but CDM did not return a Torrent Engine installation result.", completed)
     ensure(status == "installed", f"The actual component installation returned: {status}.")
+    print("CDM verified and installed the pinned Torrent Engine fixture.", flush=True)
 
 
 @contextmanager
