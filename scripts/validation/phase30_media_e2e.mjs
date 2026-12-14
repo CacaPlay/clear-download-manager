@@ -3,11 +3,13 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { startLinuxNativePlayer } from './linux-native-player.mjs';
 
 const root = process.cwd();
 const linux = process.platform === 'linux';
 const linuxBinary = process.env.CDM_MEDIA_E2E_APP_BINARY;
 const linuxRuntime = process.env.CDM_MEDIA_E2E_RUNTIME_DIR;
+const nativeDriver = linux ? process.env.CDM_MEDIA_E2E_NATIVE_DRIVER : null;
 if (linux && (!linuxBinary || !linuxRuntime || !process.env.DISPLAY)) {
   throw new Error('Linux media acceptance needs an installed Test executable, native runtime directory and a graphical DISPLAY.');
 }
@@ -128,16 +130,28 @@ const environment = {
   RUST_BACKTRACE: '1'
 };
 const shell = process.env.ComSpec || 'cmd.exe';
-const child = spawn(linux ? path.resolve(linuxBinary) : shell,
-  linux ? [] : ['/d', '/s', '/c', 'npm.cmd exec tauri dev -- --no-watch'], {
-  cwd: root,
-  env: environment,
-  windowsHide: false,
-  stdio: ['ignore', 'pipe', 'pipe']
-});
+let child;
+let native;
 const output = [];
-child.stdout.on('data', (chunk) => output.push(String(chunk)));
-child.stderr.on('data', (chunk) => output.push(String(chunk)));
+if (nativeDriver) {
+  try {
+    native = await startLinuxNativePlayer(nativeDriver, path.resolve(linuxBinary), environment, root);
+  } catch (error) {
+    server.close();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    throw error;
+  }
+} else {
+  child = spawn(linux ? path.resolve(linuxBinary) : shell,
+    linux ? [] : ['/d', '/s', '/c', 'npm.cmd exec tauri dev -- --no-watch'], {
+    cwd: root,
+    env: environment,
+    windowsHide: false,
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.stdout.on('data', (chunk) => output.push(String(chunk)));
+  child.stderr.on('data', (chunk) => output.push(String(chunk)));
+}
 const snapshotCode = String.raw`
 import json, sqlite3, sys
 db = sys.argv[1]
@@ -241,10 +255,10 @@ while (Date.now() < deadline) {
     };
     break;
   }
-  if (child.exitCode !== null) break;
+  if (child && child.exitCode !== null) break;
   await new Promise((resolve) => setTimeout(resolve, 400));
 }
-if (child.exitCode === null) {
+if (child?.exitCode === null) {
   if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true });
   else child.kill('SIGTERM');
 }
@@ -271,6 +285,15 @@ if (report?.status === 'PASS') {
     && Number.isFinite(check.duration) && check.duration > 0 && check.hasAudio && check.hasVideo === expectVideo);
   report.mediaChecks = mediaChecks;
   if (!report.ffprobeValidated) report.status = 'FAIL';
+  if (native && report.status === 'PASS') {
+    try {
+      report.nativePlayback = await native.checkPlaylist({ batchId: Number(report.batchId), expectVideo, fixturePort: address.port });
+    } catch (error) {
+      report.status = 'FAIL';
+      report.nativePlaybackError = String(error.message);
+      if (error.cause) report.nativePlaybackCause = String(error.cause.message);
+    }
+  }
 }
 if (!report) {
   report = {
@@ -281,6 +304,7 @@ if (!report) {
     logTail: output.join('').slice(-6000)
   };
 }
+if (native) await native.close().catch(() => {});
 console.log(JSON.stringify(report, null, 2));
 for (let attempt = 0; attempt < 8; attempt += 1) {
   try { fs.rmSync(tempRoot, { recursive: true, force: true }); break; } catch { await new Promise((resolve) => setTimeout(resolve, 500)); }
