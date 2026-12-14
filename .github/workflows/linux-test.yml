@@ -133,9 +133,10 @@ jobs:
           components=(output/linux-test/torrent-engine-*.cdmcomponent)
           test "${#packages[@]}" = 1
           test "${#components[@]}" = 1
-          dpkg-deb --fsys-tarfile "${packages[0]}" |
-            tar -xOf - ./usr/bin/clear-download-manager-test |
-            cmp - /usr/bin/clear-download-manager-test
+          archive_tree="$(mktemp -d)"
+          trap 'rm -rf -- "$archive_tree"' EXIT
+          dpkg-deb --extract "${packages[0]}" "$archive_tree"
+          cmp -- "$archive_tree/usr/bin/clear-download-manager-test" /usr/bin/clear-download-manager-test
           delivery="$RUNNER_TEMP/cdm-debian13-x64-test"
           install -d "$delivery/licenses"
           install -m 0644 "${packages[0]}" "${components[0]}" "$delivery/"
