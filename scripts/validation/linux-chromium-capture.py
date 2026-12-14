@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -259,15 +259,42 @@ def run_browser(execute, env, work, staged, test_data, url):
             panel.goto(f"chrome-extension://{extension_id}/sidepanel.html")
             panel.evaluate("""() => {
               window.cdmBrowserTestEvents = [];
+              window.cdmBrowserTestDownloads = [];
+              const note = (event, fields) => {
+                window.cdmBrowserTestDownloads.push({event, at:Date.now(), ...fields});
+                if (window.cdmBrowserTestDownloads.length > 64) window.cdmBrowserTestDownloads.shift();
+              };
+              chrome.downloads.onCreated.addListener(item => note('created', {
+                id:item.id, state:item.state, error:item.error, totalBytes:item.totalBytes
+              }));
+              chrome.downloads.onChanged.addListener(item => note('changed', {
+                id:item.id, state:item.state?.current, error:item.error?.current,
+                paused:item.paused?.current, exists:item.exists?.current
+              }));
+              chrome.downloads.onErased.addListener(id => note('erased', {id}));
               window.cdmBrowserTestPort = chrome.runtime.connect({name:'cdm-sidepanel'});
               window.cdmBrowserTestPort.onMessage.addListener(({type,item,response})=>{
                 if (type === 'CAPTURE_ACCEPTED' || type === 'CAPTURE_FALLBACK') {
                   window.cdmBrowserTestEvents.push({type,id:item?.downloadId,
-                    url:item?.finalUrl || item?.url,status:response?.status,ok:response?.ok});
+                    url:item?.finalUrl || item?.url, initialUrl:item?.url, finalUrl:item?.finalUrl,
+                    at:Date.now(), status:response?.status, ok:response?.ok});
                 }
               });
             }""")
             page = browser.new_page()
+            browser_http = []
+
+            def note_http(event, request_url, status=None):
+                if request_url in (url, url + "?cdm-browser-fallback=1"):
+                    browser_http.append({"event": event, "at": time_ns() // 1_000_000,
+                                         "fixture": "review" if request_url == url else "fallback",
+                                         "status": status})
+
+            page.on("request", lambda request: note_http("request", request.url))
+            page.on("response", lambda response: note_http("response", response.url, response.status))
+            page.on("requestfinished", lambda request: note_http("request-finished", request.url))
+            page.on("requestfailed", lambda request: note_http("request-failed", request.url))
+            page.on("download", lambda download: note_http("download-started", download.url))
             database = Path(env["XDG_DATA_HOME"]) / PROFILE / "clear-download-manager.sqlite3"
             baseline = queue_size(database)
             with download_page(url) as entry:
@@ -283,9 +310,39 @@ def run_browser(execute, env, work, staged, test_data, url):
                 ).json_value()
                 ensure(accepted["type"] == "CAPTURE_ACCEPTED" and accepted["status"] == "torrent_review_opened",
                        f"The browser did not acknowledge CDM’s mounted selector: {accepted['type']} / {accepted.get('status')}.")
-                wait_for("Chromium did not cancel its own transfer after CDM confirmed the selector.",
-                         lambda: worker.evaluate("async id => (await chrome.downloads.search({id}))[0]?.state",
-                                                 accepted["id"]) == "interrupted", timeout=10)
+                download_id = accepted["id"]
+                ensure(type(download_id) is int and download_id >= 0, "CDM handoff did not identify a Chromium download.")
+
+                def cancellation_snapshot():
+                    return panel.evaluate("""async id => {
+                      const events = window.cdmBrowserTestDownloads.filter(event => event.id === id);
+                      const [item] = await chrome.downloads.search({id});
+                      return {events, current: item ? {
+                        state:item.state, error:item.error, paused:item.paused, exists:item.exists,
+                        bytesReceived:item.bytesReceived, totalBytes:item.totalBytes
+                      } : null};
+                    }""", download_id)
+
+                snapshot = None
+
+                def cancelled():
+                    nonlocal snapshot
+                    snapshot = cancellation_snapshot()
+                    current = snapshot["current"] or {}
+                    if current.get("state") == "complete":
+                        raise RuntimeError("Chromium completed the fixture before cancellation was confirmed.")
+                    return current.get("state") == "interrupted" and current.get("error") == "USER_CANCELED"
+
+                try:
+                    wait_for("Chromium did not positively confirm cancellation after CDM opened the selector.",
+                             cancelled, timeout=10)
+                finally:
+                    print("Chromium handoff trace: " + json.dumps({
+                        "capture": {"id": download_id, "at": accepted["at"],
+                                    "sameInitialFixture": accepted.get("initialUrl") == url,
+                                    "sameFinalFixture": accepted.get("finalUrl") == url},
+                        "browserHttp": browser_http, "download": snapshot,
+                    }), flush=True)
                 ensure(queue_size(database) == baseline, "Opening the selector must not queue torrent payload data.")
 
                 # Leave the first selector open. The ordinary production
