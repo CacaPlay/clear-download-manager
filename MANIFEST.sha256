@@ -754,7 +754,7 @@ c722d45404d8678631ec5d5fed16d25dbd94ca2e448b3fa72ee22e450c586886  src-tauri/src/
 f9b394251a5ee71c8bfb0d2adba6c8ba862afb94d49e875d46f54395fb622ee4  src-tauri/src/media/linux_local_playback.rs
 c8e99bfc83523bae02e8d15ac32ef0c6bb40fb24fadab6d4f84685fbd801ef1b  src-tauri/src/media/matching.rs
 50cf6b4e67972fd859702f904bf5a62459315c57e5d992d8f049254a0f496bea  src-tauri/src/media/metadata.rs
-1df898ab83cd3d9e710444ee83b26ccff99325eb715522e0eaa6efab409bbbb0  src-tauri/src/media/mod.rs
+2dcd4006540bfbffd0e96da11ce4f6364ced79dd3a3373c7883cc5615b0badd8  src-tauri/src/media/mod.rs
 1ca1c32792a18b260e4979fe4d6509fe1b71f6f94bca38c09ec7c2fb956b60cb  src-tauri/src/media/models.rs
 fa9f1cdb5c445f73c71f6e2db14868499d405d9d842c40369143bf55d7fe127c  src-tauri/src/media/player.rs
 f4929ae843e62aea678cb4f29a88d7c1db2cbb34dd10c2c5f78338a71d4c2225  src-tauri/src/media/playlist.rs

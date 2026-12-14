@@ -14,9 +14,9 @@ mod analysis;
 mod download;
 mod extraction;
 mod formats;
-mod matching;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_local_playback;
+mod matching;
 mod metadata;
 mod models;
 mod player;
