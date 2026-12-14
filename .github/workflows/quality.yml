@@ -153,10 +153,10 @@ jobs:
           if (($oldMedia | ConvertTo-Json -Depth 20 -Compress) -cne ($newMedia | ConvertTo-Json -Depth 20 -Compress)) {
             throw 'MediaTools must stay identical to the v1 catalog.'
           }
-          ./scripts/build-windows-beta.ps1 -Bundle nsis -StableLibtorrent -SkipTests -SkipRustGate -SkipMediaRuntime
+          ./scripts/build-windows-beta.ps1 -Bundle nsis -StableLibtorrent -SkipTests -SkipRustGate -SkipMediaRuntime -UnsignedPreflight
           if ($LASTEXITCODE -ne 0) { throw 'Unsigned stable installer construction failed.' }
           $report = Get-Content output/windows-beta/build-report.json -Raw | ConvertFrom-Json
-          if ($report.componentCatalogVersion -ne 2) { throw 'Stable installer must use catalog v2.' }
+          if ($report.componentCatalogVersion -ne 2 -or $report.unsignedPreflight -ne $true) { throw 'Upgrade rehearsal requires the unsigned catalog v2 candidate.' }
           $installers = @(Get-ChildItem output/windows-beta -File -Filter '*x64-setup.exe')
           if ($installers.Count -ne 1) { throw 'Expected one Windows stable installer.' }
           ./scripts/validation/windows-stable-upgrade.ps1 -Candidate $installers[0].FullName
