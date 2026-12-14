@@ -253,6 +253,17 @@ jobs:
         with:
           artifact-ids: ${{ needs.build-test.outputs.yt_dlp_source_artifact_id }}
           path: yt-dlp-source-input
+      - name: Preflight stable corresponding-source evidence before signing
+        if: env.CDM_RELEASE_REQUIRE_V2 == '1'
+        shell: pwsh
+        run: |
+          $source = Get-Item -LiteralPath 'yt-dlp-source-input/yt-dlp-2026.08.19-win64-corresponding-source.tar.xz'
+          $probe = Join-Path $env:RUNNER_TEMP ('cdm-source-evidence-' + [Guid]::NewGuid().ToString('N'))
+          try {
+            ./scripts/assemble-component-release-assets.ps1 -SourceEvidenceOnly -ReleaseTag $env:RELEASE_TAG -Sequence ([UInt64]$env:GITHUB_RUN_NUMBER) -KeyId 'component-catalog-2026-01' -OutputDirectory $probe -YtDlpSourceArchive $source.FullName
+          } finally {
+            if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force }
+          }
       - name: Validate updater target for latest.json
         shell: pwsh
         run: |
@@ -363,7 +374,7 @@ jobs:
         if: env.CDM_RELEASE_REQUIRE_V2 == '1'
         shell: pwsh
         run: |
-          $source = Get-Item -LiteralPath 'output/update-release/yt-dlp-2026.08.19-win64-corresponding-source.tar.xz'
+          $source = Get-Item -LiteralPath 'yt-dlp-source-input/yt-dlp-2026.08.19-win64-corresponding-source.tar.xz'
           ./scripts/assemble-component-release-assets.ps1 -SourceEvidenceOnly -ReleaseTag $env:RELEASE_TAG -Sequence ([UInt64]$env:GITHUB_RUN_NUMBER) -KeyId 'component-catalog-2026-01' -OutputDirectory 'output/release-license-evidence' -YtDlpSourceArchive $source.FullName
           Get-ChildItem -LiteralPath 'output/release-license-evidence' -File | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path 'output/update-release' $_.Name)
