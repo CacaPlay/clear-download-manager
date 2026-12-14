@@ -1245,3 +1245,19 @@ test('the unsigned stable upgrade rehearsal disables only updater artifact gener
   }
   assert.match(read('.github/workflows/release-windows.yml'), /secrets\.RELEASE_TAURI_SIGNING_PRIVATE_KEY/);
 });
+
+test('public v2 update retains signature and source gates without republishing old engines', () => {
+  const read = (file) => fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
+  const workflow = read('.github/workflows/release-windows.yml');
+  assert.match(workflow, /Verify deployed v2 catalog before signing the Windows app/);
+  assert.match(workflow, /fetch-published-v2\.ps1 -OutputDirectory output\/published-torrent-v2/g);
+  assert.match(workflow, /-SourceEvidenceOnly/);
+  assert.match(workflow, /--component-assets-dir output\/published-torrent-v2 --stable-v2/);
+  assert.match(workflow, /Signed v2 must be deployed on main and referenced by the exact tag/);
+  const fetch = read('tools/torrent-engine/fetch-published-v2.ps1');
+  assert.match(fetch, /verify-production --input \$catalog/);
+  assert.match(fetch, /Get-FileHash -LiteralPath \$checked/);
+  assert.ok(fetch.indexOf('verify-production --input') < fetch.indexOf('foreach ($name'));
+  const stable = read('scripts/final-windows-build.ps1');
+  assert.match(stable, /CDM_RELEASE_REQUIRE_V2[\s\S]+TAURI_SIGNING_PRIVATE_KEY[\s\S]+\$StableLibtorrent = \$true/);
+});

@@ -14,6 +14,13 @@ $Transcript = Join-Path $Output ("final-build-transcript-{0}.txt" -f $PID)
 $TranscriptStarted = $false
 $ExitCode = 0
 Set-Location $Root
+if ($env:CDM_RELEASE_REQUIRE_V2 -eq '1') {
+  if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY) -or
+      -not (Test-Path -LiteralPath (Join-Path $Root "distribution/components/component-catalog-v2.json") -PathType Leaf)) {
+    throw "Production v2 release requires the deployed catalog and existing Tauri signing key."
+  }
+  $StableLibtorrent = $true
+}
 
 Remove-Item $Output -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $Output -Force | Out-Null
