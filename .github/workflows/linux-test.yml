@@ -103,10 +103,13 @@ jobs:
           install -m 0755 scripts/validation/linux-installed-smoke.sh /tmp/cdm-linux-smoke
           runuser -u cdm-test -- dbus-run-session -- xvfb-run -a /tmp/cdm-linux-smoke
       - name: Verify the installed app downloads and plays MP3 and MP4 in WebKitGTK
+        timeout-minutes: 6
         run: |
+          node scripts/validation/linux-driver-cleanup.test.mjs
           runuser -u cdm-test -- dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' \
             bash scripts/validation/linux-native-player-smoke.sh "$PWD/output/linux-engine"
       - name: Exercise system Chromium capture and busy-app fallback
+        timeout-minutes: 6
         run: |
           python3 -m venv "$RUNNER_TEMP/cdm-chromium-python"
           "$RUNNER_TEMP/cdm-chromium-python/bin/python" -m pip install --disable-pip-version-check --no-input playwright==1.62.0

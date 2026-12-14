@@ -38,8 +38,16 @@ async function command(route, method = 'GET', body, timeout = 12_000) {
 export async function startLinuxNativePlayer(launcher, application, environment, cwd) {
   assert.equal(process.platform, 'linux');
   const driver = spawn(launcher, ['--port', '4474', '--native-port', '4475'], {
-    cwd, env: environment, stdio: ['ignore', 'pipe', 'pipe']
+    cwd, env: environment, detached: true, stdio: ['ignore', 'pipe', 'pipe']
   });
+  const driverClosed = new Promise((resolve) => driver.once('close', () => resolve(true)));
+  // The launcher exists in a private process group with WebKitWebDriver and
+  // its app children. Killing only the launcher can leave inherited pipes open.
+  const signalGroup = (signal) => {
+    if (!driver.pid) return;
+    try { process.kill(-driver.pid, signal); }
+    catch (error) { if (error.code !== 'ESRCH') throw error; }
+  };
   let logs = '';
   let driverError;
   for (const stream of [driver.stdout, driver.stderr]) {
@@ -54,9 +62,25 @@ export async function startLinuxNativePlayer(launcher, application, environment,
   };
   const close = async () => {
     try {
-      if (session) await command('/session/' + session, 'DELETE');
+      if (session) await command('/session/' + session, 'DELETE', undefined, 4_000);
     } finally {
-      if (driver.pid && driver.exitCode === null && driver.signalCode === null) driver.kill('SIGTERM');
+      signalGroup('SIGTERM');
+      await sleep(700);
+      signalGroup('SIGKILL');
+      const deadline = AbortSignal.timeout(2_000);
+      const closed = await Promise.race([
+        driverClosed,
+        new Promise((resolve) => {
+          if (deadline.aborted) resolve(false);
+          else deadline.addEventListener('abort', () => resolve(false), { once: true });
+        })
+      ]);
+      if (!closed) {
+        driver.stdout.destroy();
+        driver.stderr.destroy();
+        driver.unref();
+        throw new Error('Native WebDriver process or inherited pipes did not close.');
+      }
     }
   };
   try {

@@ -305,7 +305,13 @@ if (!report) {
     logTail: output.join('').slice(-6000)
   };
 }
-if (native) await native.close().catch(() => {});
+if (native) {
+  try { await native.close(); }
+  catch (error) {
+    report.status = 'FAIL';
+    report.nativeCleanupError = String(error.message);
+  }
+}
 console.log(JSON.stringify(report, null, 2));
 for (let attempt = 0; attempt < 8; attempt += 1) {
   try { fs.rmSync(tempRoot, { recursive: true, force: true }); break; } catch { await new Promise((resolve) => setTimeout(resolve, 500)); }
