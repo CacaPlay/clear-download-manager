@@ -213,9 +213,13 @@ def selected_fixture_files(execute):
 
 def run_browser(execute, env, work, staged, test_data, url):
     unpacked = staged / "extension"
+    # Chromium resolves the per-user NativeMessagingHosts directory under
+    # its effective user data dir. Keep it identical to the registrar's
+    # private default config path, also compatible with older lookup rules.
+    profile = Path(env["XDG_CONFIG_HOME"]) / "chromium"
     with sync_playwright() as pw:
         browser = pw.chromium.launch_persistent_context(
-            str(work / "chromium-profile"), executable_path=CHROMIUM, headless=False,
+            str(profile), executable_path=CHROMIUM, headless=False,
             args=[f"--disable-extensions-except={unpacked}", f"--load-extension={unpacked}"],
             ignore_default_args=["--disable-extensions"],
             accept_downloads=True, env=env, downloads_path=str(work / "browser-downloads"),
@@ -234,9 +238,14 @@ def run_browser(execute, env, work, staged, test_data, url):
                 [sys.executable, str(staged / "register-linux-test-extension.py"), "register",
                  extension_id, "--browser", "chromium"], env=env, text=True, timeout=10,
             ).strip()
-            manifest = json.loads(Path(registered).read_text())
-            ensure(manifest["name"] == TEST_HOST and manifest["allowed_origins"] ==
-                   [f"chrome-extension://{extension_id}/"], "Native host registered outside the Test identity.")
+            expected_manifest = profile / "NativeMessagingHosts" / f"{TEST_HOST}.json"
+            ensure(Path(registered) == expected_manifest, "Native host registered outside Chromium's isolated profile.")
+            manifest = json.loads(expected_manifest.read_text())
+            expected_host = staged / "clear-download-manager-test-native-host"
+            ensure(manifest["name"] == TEST_HOST and manifest["type"] == "stdio"
+                   and Path(manifest["path"]) == expected_host and os.access(expected_host, os.X_OK)
+                   and manifest["allowed_origins"] == [f"chrome-extension://{extension_id}/"],
+                   "Native host registered outside the Test identity.")
             handshake = worker.evaluate("""async name => {
               await chrome.storage.local.set({browserCaptureMode:'automatic'});
               const status = await chrome.runtime.sendNativeMessage(name,{action:'get_status'});
