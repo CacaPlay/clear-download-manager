@@ -135,7 +135,12 @@ pub(crate) async fn player_media_snapshot(
     job_id: i64,
     app: AppHandle,
     state: State<'_, LocalState>,
+    _window: tauri::WebviewWindow,
 ) -> Result<PlayerMediaSnapshot, String> {
+    #[cfg(target_os = "linux")]
+    if _window.label() != "player" {
+        return Err("Solo el reproductor puede abrir este archivo".into());
+    }
     crate::media::player_media_snapshot(job_id, app, state).await
 }
 

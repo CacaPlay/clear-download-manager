@@ -32,6 +32,8 @@ pub(crate) async fn build_media_player_window(
         let geometry_revision = Arc::new(AtomicU64::new(0));
         window.on_window_event(move |event| match event {
             WindowEvent::CloseRequested { .. } => {
+                #[cfg(target_os = "linux")]
+                crate::media::linux_local_playback::set_scope(None);
                 crate::subwindows::remember_window_geometry(
                     &app_for_event,
                     "player",

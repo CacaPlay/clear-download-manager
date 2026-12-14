@@ -2,16 +2,22 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "linux"))]
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl};
 use url::Url;
 
+#[cfg(target_os = "linux")]
+use super::linux_local_playback::{self, PlayerScope};
+#[cfg(not(target_os = "linux"))]
 use crate::{
-    background_command, begin_window_operation, build_media_player_window,
-    command_output_with_timeout, ensure_public_network_resolution, first_string,
-    invalidate_window_operation, validate_media_url, LocalState, MediaRuntimePaths,
-    PlayerMediaSnapshot, PlayerPlaylistQueueItem, PlayerPlaylistQueueSnapshot,
+    background_command, command_output_with_timeout, first_string, MediaRuntimePaths,
     PlayerStreamTechnicalSnapshot, PlayerTechnicalSnapshot,
+};
+use crate::{
+    begin_window_operation, build_media_player_window, ensure_public_network_resolution,
+    invalidate_window_operation, validate_media_url, LocalState, PlayerMediaSnapshot,
+    PlayerPlaylistQueueItem, PlayerPlaylistQueueSnapshot,
 };
 
 pub(crate) fn output_mode_conversion_state(output_mode: &str) -> Option<bool> {
@@ -56,6 +62,7 @@ pub(crate) fn player_u32(value: Option<&Value>) -> Option<u32> {
     (entry <= u32::MAX as f64).then_some(entry.round() as u32)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn player_stream_technical(value: &Value) -> PlayerStreamTechnicalSnapshot {
     PlayerStreamTechnicalSnapshot {
         codec: first_string(value, &["codec_name", "codec_long_name"]),
@@ -65,6 +72,7 @@ fn player_stream_technical(value: &Value) -> PlayerStreamTechnicalSnapshot {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn probe_player_technical(
     runtime: &MediaRuntimePaths,
     path: &Path,
@@ -138,9 +146,15 @@ pub(crate) fn online_player_query(validated: &str) -> String {
 
 pub(crate) async fn player_media_snapshot(
     job_id: i64,
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, LocalState>,
 ) -> Result<PlayerMediaSnapshot, String> {
+    #[cfg(target_os = "linux")]
+    let local_request = linux_local_playback::begin_request(job_id)?;
+    #[cfg(target_os = "linux")]
+    let batch_id = local_request.batch_id;
+    #[cfg(not(target_os = "linux"))]
+    let batch_id = Option::<i64>::None;
     let row = {
         let connection = state
             .connection
@@ -155,8 +169,8 @@ pub(crate) async fn player_media_snapshot(
              FROM jobs j
              JOIN media_jobs mj ON mj.job_id=j.id
              LEFT JOIN playlist_items pi ON pi.job_id=j.id
-             WHERE j.id=?1",
-                params![job_id],
+             WHERE j.id=?1 AND (?2 IS NULL OR (pi.batch_id=?2 AND pi.status='completed'))",
+                params![job_id, batch_id],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -178,6 +192,18 @@ pub(crate) async fn player_media_snapshot(
     let (title, status, detail, progress, stored_path, thumbnail, output_mode, destination_dir) =
         row;
     let candidate = PathBuf::from(&stored_path);
+    #[cfg(target_os = "linux")]
+    let (playable_path, local_url) = if status == "completed" {
+        // The native lease owns the confined descriptor. Never resolve this
+        // path again in the HTTP listener or expose it through the asset scope.
+        match local_request.publish(&candidate, Path::new(&destination_dir)) {
+            Ok(url) => (Some(candidate.clone()), Some(url)),
+            Err(_) => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    #[cfg(not(target_os = "linux"))]
     let playable_path = if status == "completed" && candidate.is_file() {
         let canonical_path = candidate.canonicalize().ok();
         let canonical_destination = PathBuf::from(destination_dir).canonicalize().ok();
@@ -210,8 +236,9 @@ pub(crate) async fn player_media_snapshot(
     } else {
         "Clear Download Manager no reproduce archivos .part, fragmentos incompletos ni vídeo y audio separados. El reproductor se habilitará cuando exista un archivo final seguro.".to_string()
     };
+    #[cfg(not(target_os = "linux"))]
     if let Some(path) = playable_path.as_deref() {
-        app.asset_protocol_scope()
+        _app.asset_protocol_scope()
             .allow_file(path)
             .map_err(|error| {
                 format!("No se pudo autorizar el archivo local para el reproductor: {error}")
@@ -220,6 +247,7 @@ pub(crate) async fn player_media_snapshot(
     // ffprobe can take noticeable time on a large, fragmented, or partially
     // indexed file. This command is async so the Tauri/WebView UI thread is
     // never blocked while collecting optional technical metadata.
+    #[cfg(not(target_os = "linux"))]
     let technical = match (state.media_runtime(), playable_path.clone()) {
         (Some(runtime), Some(path)) => {
             tauri::async_runtime::spawn_blocking(move || probe_player_technical(&runtime, &path))
@@ -229,6 +257,10 @@ pub(crate) async fn player_media_snapshot(
         }
         _ => None,
     };
+    // The local stream is opened by descriptor on Linux. Do not send its
+    // mutable path to a separate ffprobe subprocess.
+    #[cfg(target_os = "linux")]
+    let technical = None;
     let converted = output_mode_conversion_state(&output_mode);
 
     Ok(PlayerMediaSnapshot {
@@ -244,6 +276,8 @@ pub(crate) async fn player_media_snapshot(
         local_path: playable_path
             .map(|path| path.to_string_lossy().to_string())
             .unwrap_or_default(),
+        #[cfg(target_os = "linux")]
+        local_url,
         state_title,
         message,
         converted,
@@ -327,6 +361,8 @@ pub(crate) async fn open_online_media_player(url: String, app: AppHandle) -> Res
     // Every new player route owns a fresh generation. A close keeps a
     // cancelled tombstone, so a late snapshot from the previous route cannot
     // start work again; the next explicit open replaces it here.
+    #[cfg(target_os = "linux")]
+    linux_local_playback::set_scope(None);
     let operations = app.state::<LocalState>().preparation_operations.clone();
     begin_window_operation(&operations, "player");
 
@@ -408,6 +444,8 @@ pub(crate) async fn open_media_player(job_id: i64, app: AppHandle) -> Result<(),
     if job_id <= 0 {
         return Err("La descarga multimedia seleccionada no es válida".into());
     }
+    #[cfg(target_os = "linux")]
+    linux_local_playback::set_scope(Some(PlayerScope::Job(job_id)));
     if app.get_webview_window("player").is_some() {
         return crate::subwindows::run_on_main_thread(app.clone(), move || {
             let window = app
@@ -432,6 +470,8 @@ pub(crate) async fn open_playlist_media_player(
     if batch_id <= 0 {
         return Err("La playlist seleccionada no es válida".into());
     }
+    #[cfg(target_os = "linux")]
+    linux_local_playback::set_scope(Some(PlayerScope::Playlist(batch_id)));
     if app.get_webview_window("player").is_some() {
         return crate::subwindows::run_on_main_thread(app.clone(), move || {
             let window = app
@@ -461,6 +501,8 @@ pub(crate) async fn player_start_dragging(app: AppHandle) -> Result<(), String> 
 }
 pub(crate) async fn player_window_action(action: String, app: AppHandle) -> Result<(), String> {
     if action.trim() == "close" {
+        #[cfg(target_os = "linux")]
+        linux_local_playback::set_scope(None);
         invalidate_window_operation(&app.state::<LocalState>().preparation_operations, "player");
     }
     crate::subwindows::run_on_main_thread(app.clone(), move || {

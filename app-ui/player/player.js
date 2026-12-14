@@ -1362,7 +1362,7 @@ async function loadJob(jobId, { preservePlaylist = false } = {}) {
     setControlsEnabled(true);
     wakePlayerUi();
     if (mediaKind === 'audio') resizeForMedia(false);
-    prepareMedia(next, convertFileSrc(snapshot.local_path), snapshot.thumbnail || '');
+    prepareMedia(next, snapshot.local_url || convertFileSrc(snapshot.local_path), snapshot.thumbnail || '');
   } catch (error) {
     if (generation !== loadGeneration) return;
     setState('No se pudo abrir el reproductor', String(error?.message || error || 'Error desconocido'), 'error');

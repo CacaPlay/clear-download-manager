@@ -104,7 +104,7 @@ jobs:
           runuser -u cdm-test -- dbus-run-session -- xvfb-run -a /tmp/cdm-linux-smoke
       - name: Verify the installed app downloads and plays MP3 and MP4 in WebKitGTK
         run: |
-          runuser -u cdm-test -- dbus-run-session -- xvfb-run -a \
+          runuser -u cdm-test -- dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' \
             bash scripts/validation/linux-native-player-smoke.sh "$PWD/output/linux-engine"
       - name: Verify transfer and recheck with the native Linux engine
         run: |

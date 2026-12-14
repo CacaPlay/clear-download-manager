@@ -115,6 +115,8 @@ pub(crate) struct PlayerMediaSnapshot {
     pub(crate) kind: String,
     pub(crate) playable: bool,
     pub(crate) local_path: String,
+    #[cfg(target_os = "linux")]
+    pub(crate) local_url: Option<String>,
     pub(crate) state_title: String,
     pub(crate) message: String,
     pub(crate) converted: Option<bool>,
