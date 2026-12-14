@@ -292,6 +292,7 @@ if (report?.status === 'PASS') {
       report.status = 'FAIL';
       report.nativePlaybackError = String(error.message);
       if (error.cause) report.nativePlaybackCause = String(error.cause.message);
+      report.nativePlaybackBackend = native.diagnostics();
     }
   }
 }

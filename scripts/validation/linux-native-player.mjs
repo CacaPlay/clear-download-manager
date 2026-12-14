@@ -81,10 +81,17 @@ export async function startLinuxNativePlayer(launcher, application, environment,
       await call('/element/' + id + '/click', 'POST', {});
     };
     const state = (selector) => run(
-      'const m = document.querySelector(arguments[0]); return m && {ready:m.readyState, time:m.currentTime, duration:m.duration, width:m.videoWidth || 0, height:m.videoHeight || 0, error:m.error?.code || 0, source:m.currentSrc, paused:m.paused, ended:m.ended, seeking:m.seeking};',
+      'const m = document.querySelector(arguments[0]); const shell = document.querySelector(".player-shell"); return m && {' +
+      'ready:m.readyState, network:m.networkState, time:m.currentTime, duration:m.duration, width:m.videoWidth || 0, height:m.videoHeight || 0, ' +
+      'error:m.error?.code || 0, source:m.currentSrc, assigned:m.getAttribute("src"), paused:m.paused, ended:m.ended, seeking:m.seeking, ' +
+      'shellState:shell?.dataset.playerState, mediaKind:shell?.dataset.mediaKind, ' +
+      'supported:m.canPlayType(m.tagName === "VIDEO" ? "video/mp4" : "audio/mpeg")};',
       selector);
     return {
       alive, close,
+      diagnostics: () => logs.split('\n')
+        .flatMap((line) => line.match(/cdm-playback-ci stage=[a-z-]+(?: errno=-?\d+)?$/)?.[0] || [])
+        .slice(-12),
       async checkPlaylist({ batchId, expectVideo, fixturePort }) {
         alive();
         assert.ok(Number.isSafeInteger(batchId) && batchId > 0);
@@ -99,38 +106,87 @@ export async function startLinuxNativePlayer(launcher, application, environment,
           return false;
         });
         const selector = expectVideo ? '.player-video' : '.player-audio';
-        const readReady = (oldSource) => waitFor('Local media did not load in WebKitGTK.', async () => {
-          const media = await state(selector);
-          if (!media) return false;
-          assert.equal(media.error, 0, 'WebKitGTK reported a media decode/network error.');
-          return media.ready >= 2 && media.duration >= 4 && media.source !== oldSource && media;
-        });
-        const verifySource = (source) => {
-          const url = new URL(source);
-          assert.equal(url.protocol, 'http:');
-          assert.equal(url.hostname, '127.0.0.1');
-          assert.ok(url.port && Number(url.port) !== fixturePort,
-            'The renderer must use native playback transport, not the remote download fixture.');
+        let last;
+        const sample = async () => {
+          last = await state(selector);
+          assert.equal(last?.error || 0, 0, 'WebKitGTK reported a media decode/network error.');
+          return last;
         };
-        const loaded = await readReady(null);
-        verifySource(loaded.source);
-        if (expectVideo) assert.ok(loaded.width >= 320 && loaded.height >= 180);
-        if (loaded.paused || loaded.ended) await click('[data-player-action="play"]');
-        const progressing = await waitFor('Real media clock did not advance.', async () => {
-          const media = await state(selector);
-          return media && !media.paused && media.time > 0.35 && media;
-        }, 10_000);
-        const seek = Math.min(4, progressing.duration - 1);
-        await run('const m = document.querySelector(arguments[0]); m.pause(); m.currentTime = arguments[1];', selector, seek);
-        await waitFor('Native media seek did not finish.', async () => {
-          const media = await state(selector);
-          return media && !media.seeking && media.ready >= 2 && Math.abs(media.time - seek) < 0.25;
-        }, 10_000);
-        await click('[data-player-action="next-track"]');
-        const next = await readReady(loaded.source);
-        verifySource(next.source);
-        assert.notEqual(next.source, loaded.source, 'Playlist switch must replace the native media URL.');
-        return { backend: 'WebKitGTK', format: expectVideo ? 'MP4' : 'MP3', decoded: true, seekSeconds: seek, switchedTrack: true };
+        let transport = 'not-probed';
+        const verifySource = (source) => {
+          let url;
+          try { url = new URL(source); } catch {}
+          if (url?.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port
+            || Number(url.port) === fixturePort || url.username || url.password || url.search
+            || url.hash || !/^\/[0-9a-f]{64}$/.test(url.pathname)) {
+            throw new Error('Renderer did not assign the authenticated native loopback source.');
+          }
+          return url;
+        };
+        const probeRange = async (url) => {
+          transport = 'request-pending';
+          let response;
+          try {
+            response = await fetch(url, {
+              headers: { Range: 'bytes=0-15' }, signal: AbortSignal.timeout(5_000), redirect: 'error'
+            });
+            transport = 'HTTP ' + response.status;
+            const type = response.headers.get('content-type');
+            if (response.status !== 206 || !/^bytes 0-15\/\d+$/.test(response.headers.get('content-range') || '')
+              || type !== (expectVideo ? 'video/mp4' : 'audio/mpeg') || (await response.arrayBuffer()).byteLength !== 16) {
+              throw new Error('Invalid native media range response.');
+            }
+          } catch {
+            if (transport === 'request-pending') transport = 'request-failed';
+            throw new Error('Native media transport did not return the expected range.');
+          }
+        };
+        const startTrack = async (oldSource) => {
+          const assigned = await waitFor('Local player did not assign a new media source.', async () => {
+            const media = await sample();
+            return media?.assigned && media.assigned !== oldSource && media;
+          });
+          const url = verifySource(assigned.assigned);
+          // WebKitGTK honors preload=metadata and can wait for a user gesture
+          // before exposing anything beyond HAVE_METADATA. Click Play first.
+          if (assigned.paused || assigned.ended) await click('[data-player-action="play"]');
+          await probeRange(url);
+          const progressing = await waitFor('Real media clock did not advance in WebKitGTK.', async () => {
+            const media = await sample();
+            return media && media.assigned === assigned.assigned && media.source === assigned.assigned
+              && media.ready >= 2 && Number.isFinite(media.duration) && media.duration >= 4
+              && !media.paused && media.time > 0.35 && media;
+          }, 12_000);
+          if (expectVideo) assert.ok(progressing.width >= 320 && progressing.height >= 180);
+          return progressing;
+        };
+        try {
+          const progressing = await startTrack(null);
+          const seek = Math.min(4, progressing.duration - 1);
+          await run('const m = document.querySelector(arguments[0]); m.pause(); m.currentTime = arguments[1];', selector, seek);
+          await waitFor('Native media seek did not finish.', async () => {
+            const media = await sample();
+            return media && !media.seeking && media.ready >= 1 && Math.abs(media.time - seek) < 0.25;
+          }, 10_000);
+          await click('[data-player-action="play"]');
+          await waitFor('Playback did not resume after the seek.', async () => {
+            const media = await sample();
+            return media && !media.paused && media.ready >= 2 && media.time > seek + 0.15;
+          }, 10_000);
+          await run('document.querySelector(arguments[0]).pause();', selector);
+          await click('[data-player-action="next-track"]');
+          await startTrack(progressing.assigned);
+          return { backend: 'WebKitGTK', format: expectVideo ? 'MP4' : 'MP3', decoded: true, seekSeconds: seek, switchedTrack: true };
+        } catch (error) {
+          const safeState = last && {
+            shell: last.shellState, kind: last.mediaKind, ready: last.ready, network: last.network,
+            duration: last.duration, currentTime: last.time, mediaError: last.error,
+            canPlayType: last.supported, assigned: Boolean(last.assigned), currentSrc: Boolean(last.source),
+            paused: last.paused, ended: last.ended, transport
+          };
+          // Never print the lease URL, request headers, or local file paths.
+          throw new Error(error.message + ' State: ' + JSON.stringify(safeState || { transport }), { cause: error.cause });
+        }
       }
     };
   } catch (error) {

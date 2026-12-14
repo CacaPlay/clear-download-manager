@@ -61,6 +61,20 @@ pub(crate) struct Request {
     pub(crate) batch_id: Option<i64>,
 }
 
+// Isolated acceptance only: record classes, never file paths, addresses or tokens.
+fn diagnostic(stage: &'static str, errno: Option<i32>) {
+    #[cfg(debug_assertions)]
+    if crate::is_test_edition() && std::env::var_os("CDM_MEDIA_E2E_NATIVE_DRIVER").is_some() {
+        if let Some(errno) = errno {
+            eprintln!("cdm-playback-ci stage={stage} errno={errno}");
+        } else {
+            eprintln!("cdm-playback-ci stage={stage}");
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (stage, errno);
+}
+
 pub(crate) fn begin_request(job: i64) -> Result<Request, String> {
     let mut state = SESSION
         .lock()
@@ -68,7 +82,10 @@ pub(crate) fn begin_request(job: i64) -> Result<Request, String> {
     let batch_id = match state.scope {
         Some(PlayerScope::Job(approved)) if approved == job => None,
         Some(PlayerScope::Playlist(batch)) => Some(batch),
-        _ => return Err("El archivo no pertenece a la selección del reproductor".into()),
+        _ => {
+            diagnostic("scope-denied", None);
+            return Err("El archivo no pertenece a la selección del reproductor".into());
+        }
     };
     state.serial = state.serial.wrapping_add(1);
     state.lease.take();
@@ -157,16 +174,23 @@ fn open_media(path: &Path, destination: &Path) -> io::Result<Media> {
 
 impl Request {
     pub(crate) fn publish(self, path: &Path, destination: &Path) -> Result<String, String> {
-        let media = open_media(path, destination).map_err(|_| "Archivo local no disponible")?;
+        let media = open_media(path, destination).map_err(|error| {
+            diagnostic("file-open-denied", error.raw_os_error());
+            "Archivo local no disponible"
+        })?;
         let mut state = SESSION
             .lock()
             .map_err(|_| "No se pudo acceder al reproductor")?;
         if state.scope.is_none() || state.serial != self.serial {
+            diagnostic("selection-replaced", None);
             return Err("La selección del reproductor cambió".into());
         }
-        let (lease, url) =
-            start_server(media).map_err(|_| "No se pudo iniciar el reproductor local")?;
+        let (lease, url) = start_server(media).map_err(|error| {
+            diagnostic("listener-failed", error.raw_os_error());
+            "No se pudo iniciar el reproductor local"
+        })?;
         state.lease = Some(lease);
+        diagnostic("lease-ready", None);
         Ok(url)
     }
 }
