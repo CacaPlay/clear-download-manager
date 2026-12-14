@@ -158,8 +158,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo fmt failed.' }
           cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --features maintainer-tooling
           if ($LASTEXITCODE -ne 0) { throw 'cargo check failed.' }
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --features maintainer-tooling
-          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed.' }
+          # The legacy worker test still exercises paused jobs from older versions.
+          # Stage its pinned fixture only for tests, never in the signed package job.
+          $fixture = Join-Path $PWD 'src-tauri/resources/bin/aria2c.exe'
+          if (Test-Path -LiteralPath $fixture) { throw 'Unexpected pre-existing aria2 test fixture.' }
+          $fixtureDirectory = Join-Path $env:RUNNER_TEMP ('cdm-legacy-test-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $fixtureDirectory | Out-Null
+          try {
+            $archive = Join-Path $fixtureDirectory 'aria2.zip'
+            Invoke-WebRequest -Uri 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip' -OutFile $archive -TimeoutSec 60
+            $expected = '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288'
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+              throw 'The legacy Rust test fixture failed its pinned SHA-256 check.'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $fixtureDirectory 'unpacked')
+            $binary = Join-Path $fixtureDirectory 'unpacked/aria2-1.37.0-win-64bit-build1/aria2c.exe'
+            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'The pinned aria2 archive is missing its fixture.' }
+            Copy-Item -LiteralPath $binary -Destination $fixture
+            cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --features maintainer-tooling
+            if ($LASTEXITCODE -ne 0) { throw 'cargo test failed.' }
+          } finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Force }
+            Remove-Item -LiteralPath $fixtureDirectory -Recurse -Force
+          }
           cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets --features maintainer-tooling -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed.' }
       - name: Create and validate the exact source archive
