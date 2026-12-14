@@ -1,0 +1,43 @@
+name: Start official Windows 1.1.0 release
+on:
+  push:
+    branches: ['release/prepare-v1.1.0']
+    paths: ['.github/workflows/prepare-v1.1.0.yml']
+permissions: {}
+jobs:
+  tag:
+    if: github.repository == 'CacaPlay/clear-download-manager' && github.ref == 'refs/heads/release/prepare-v1.1.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Create the tag only on the verified activation merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo='CacaPlay/clear-download-manager'
+          sha='10913f566fb7edd6964d75f084ee7e03644f9980'
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" = "$sha"
+          gh api --method POST "repos/$repo/git/refs" -f ref=refs/tags/v1.1.0 -f sha="$sha" --jq '.ref'
+  start:
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Start the existing release workflow without changing its safeguards
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo='CacaPlay/clear-download-manager'
+          sha='10913f566fb7edd6964d75f084ee7e03644f9980'
+          test "$(gh api "repos/$repo/git/ref/tags/v1.1.0" --jq '.object.sha')" = "$sha"
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" = "$sha"
+          gh workflow run release-windows.yml --repo "$repo" --ref main -f release_tag=v1.1.0
