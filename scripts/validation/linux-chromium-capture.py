@@ -16,11 +16,13 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from playwright.sync_api import sync_playwright
+
+from linux_chromium_fixture import paced_browser_fixture
 
 APP = "/usr/bin/clear-download-manager-test"
 DRIVER = "/usr/local/bin/tauri-driver"
@@ -97,27 +99,54 @@ def app_session(env):
                 process.wait()
 
 
-def install_torrent_component(execute, package):
-    # Do not seed the profile or bypass the package verifier: select the actual
-    # pinned component through the same GTK dialog the installed app uses.
-    # WebKit's synchronous WebDriver script can wait on the modal's nested
-    # event loop. Drive that real dialog separately instead of waiting for
-    # the WebDriver response before supplying the chooser input.
-    def choose_package():
-        windows = subprocess.check_output(
-            ["xdotool", "search", "--sync", "--onlyvisible", "--name", "^Choose a local Clear component package$"],
-            text=True, timeout=25,
-        ).splitlines()
-        ensure(len(windows) == 1, "Could not identify the native component file picker.")
-        subprocess.run(["xdotool", "windowfocus", "--sync", windows[0]], check=True, timeout=5)
-        subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+l"], check=True, timeout=5)
-        subprocess.run(["xdotool", "type", "--clearmodifiers", "--", str(package)], check=True, timeout=10)
-        subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
-        print("Selected the package in the native GTK chooser.", flush=True)
+def select_package_in_native_chooser(package):
+    title = "^Choose a local Clear component package$"
+    search = ["xdotool", "search", "--onlyvisible", "--name", title]
+    windows = subprocess.check_output(
+        [*search[:2], "--sync", *search[2:]], text=True, timeout=25,
+    ).splitlines()
+    ensure(len(windows) == 1, "Could not identify the native component file picker.")
+    window = windows[0]
 
+    def confirm_focus():
+        focused = subprocess.check_output(["xdotool", "getwindowfocus"], text=True, timeout=3).strip()
+        ensure(focused == window, "Native component file picker lost keyboard focus.")
+
+    def closed_within(seconds):
+        deadline = monotonic() + seconds
+        while True:
+            visible = subprocess.run(search, capture_output=True, text=True, timeout=3)
+            ensure(visible.returncode == 0 or (visible.returncode == 1 and not visible.stderr),
+                   "Could not inspect the native component file picker.")
+            if window not in visible.stdout.splitlines():
+                return True
+            if monotonic() >= deadline:
+                return False
+            sleep(.1)
+
+    subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True, timeout=5)
+    confirm_focus()
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+l"], check=True, timeout=5)
+    subprocess.run(["xdotool", "type", "--clearmodifiers", "--", str(package)], check=True, timeout=10)
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
+    if not closed_within(1.25):
+        # GTK may use the first Enter to resolve the location entry. Only
+        # send a second Enter to the same confirmed and still-focused chooser.
+        confirm_focus()
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
+        ensure(closed_within(5), "Native component file picker stayed open after confirming the package.")
+    print("The native GTK chooser closed; awaiting CDM's verification.", flush=True)
+
+
+def install_torrent_component(execute, package):
+    # Keep the ordinary package chooser/validator and require a real result.
+    with package.open("rb") as fixture:
+        ensure(fixture.read(1), "The Torrent Engine fixture package is empty.")
+
+    # The native dialog must be driven independently of the WebDriver call.
     print("Opening the native Torrent Engine package chooser.", flush=True)
     with ThreadPoolExecutor(max_workers=1) as worker:
-        chooser = worker.submit(choose_package)
+        chooser = worker.submit(select_package_in_native_chooser, package)
         execute("""
             window.cdmBrowserTestInstall = 'pending';
             window.__TAURI__.core.invoke('install_component_from_package', {id:'torrent-engine'})
@@ -132,8 +161,9 @@ def install_torrent_component(execute, package):
         value = execute("return window.cdmBrowserTestInstall;")
         return value if value != "pending" else False
 
-    status = wait_for("The app did not finish validating the Torrent Engine test package.", completed)
+    status = wait_for("The chooser closed, but CDM did not return a Torrent Engine installation result.", completed)
     ensure(status == "installed", f"The actual component installation returned: {status}.")
+    print("CDM verified and installed the pinned Torrent Engine fixture.", flush=True)
 
 
 @contextmanager
@@ -185,10 +215,14 @@ def selected_fixture_files(execute):
 
 def run_browser(execute, env, work, staged, test_data, url):
     unpacked = staged / "extension"
-    with sync_playwright() as pw:
+    # Chromium resolves the per-user NativeMessagingHosts directory under
+    # its effective user data dir. Keep it identical to the registrar's
+    # private default config path, also compatible with older lookup rules.
+    profile = Path(env["XDG_CONFIG_HOME"]) / "chromium"
+    with paced_browser_fixture(work, url, test_data) as fixture, sync_playwright() as pw:
         browser = pw.chromium.launch_persistent_context(
-            str(work / "chromium-profile"), executable_path=CHROMIUM, headless=False,
-            args=[f"--disable-extensions-except={unpacked}", f"--load-extension={unpacked}"],
+            str(profile), executable_path=CHROMIUM, headless=False,
+            args=[f"--disable-extensions-except={unpacked}", f"--load-extension={unpacked}", *fixture["flags"]],
             ignore_default_args=["--disable-extensions"],
             accept_downloads=True, env=env, downloads_path=str(work / "browser-downloads"),
         )
@@ -206,9 +240,14 @@ def run_browser(execute, env, work, staged, test_data, url):
                 [sys.executable, str(staged / "register-linux-test-extension.py"), "register",
                  extension_id, "--browser", "chromium"], env=env, text=True, timeout=10,
             ).strip()
-            manifest = json.loads(Path(registered).read_text())
-            ensure(manifest["name"] == TEST_HOST and manifest["allowed_origins"] ==
-                   [f"chrome-extension://{extension_id}/"], "Native host registered outside the Test identity.")
+            expected_manifest = profile / "NativeMessagingHosts" / f"{TEST_HOST}.json"
+            ensure(Path(registered) == expected_manifest, "Native host registered outside Chromium's isolated profile.")
+            manifest = json.loads(expected_manifest.read_text())
+            expected_host = staged / "clear-download-manager-test-native-host"
+            ensure(manifest["name"] == TEST_HOST and manifest["type"] == "stdio"
+                   and Path(manifest["path"]) == expected_host and os.access(expected_host, os.X_OK)
+                   and manifest["allowed_origins"] == [f"chrome-extension://{extension_id}/"],
+                   "Native host registered outside the Test identity.")
             handshake = worker.evaluate("""async name => {
               await chrome.storage.local.set({browserCaptureMode:'automatic'});
               const status = await chrome.runtime.sendNativeMessage(name,{action:'get_status'});
@@ -222,15 +261,47 @@ def run_browser(execute, env, work, staged, test_data, url):
             panel.goto(f"chrome-extension://{extension_id}/sidepanel.html")
             panel.evaluate("""() => {
               window.cdmBrowserTestEvents = [];
+              window.cdmBrowserTestDownloads = [];
+              const note = (event, fields) => {
+                window.cdmBrowserTestDownloads.push({event, at:Date.now(), ...fields});
+                if (window.cdmBrowserTestDownloads.length > 64) window.cdmBrowserTestDownloads.shift();
+              };
+              chrome.downloads.onCreated.addListener(item => note('created', {
+                id:item.id, state:item.state, error:item.error, totalBytes:item.totalBytes
+              }));
+              chrome.downloads.onChanged.addListener(item => note('changed', {
+                id:item.id, state:item.state?.current, error:item.error?.current,
+                paused:item.paused?.current, exists:item.exists?.current
+              }));
+              chrome.downloads.onErased.addListener(id => note('erased', {id}));
               window.cdmBrowserTestPort = chrome.runtime.connect({name:'cdm-sidepanel'});
               window.cdmBrowserTestPort.onMessage.addListener(({type,item,response})=>{
                 if (type === 'CAPTURE_ACCEPTED' || type === 'CAPTURE_FALLBACK') {
                   window.cdmBrowserTestEvents.push({type,id:item?.downloadId,
-                    url:item?.finalUrl || item?.url,status:response?.status,ok:response?.ok});
+                    url:item?.finalUrl || item?.url, initialUrl:item?.url, finalUrl:item?.finalUrl,
+                    at:Date.now(), status:response?.status, ok:response?.ok});
                 }
               });
             }""")
             page = browser.new_page()
+            browser_http = []
+            browser_downloads = {}
+
+            def note_http(event, request_url, status=None):
+                if request_url in (url, url + "?cdm-browser-fallback=1"):
+                    browser_http.append({"event": event, "at": time_ns() // 1_000_000,
+                                         "fixture": "review" if request_url == url else "fallback",
+                                         "status": status})
+
+            page.on("request", lambda request: note_http("request", request.url))
+            page.on("response", lambda response: note_http("response", response.url, response.status))
+            page.on("requestfinished", lambda request: note_http("request-finished", request.url))
+            page.on("requestfailed", lambda request: note_http("request-failed", request.url))
+            def note_download(download):
+                note_http("download-started", download.url)
+                browser_downloads[download.url] = download
+
+            page.on("download", note_download)
             database = Path(env["XDG_DATA_HOME"]) / PROFILE / "clear-download-manager.sqlite3"
             baseline = queue_size(database)
             with download_page(url) as entry:
@@ -246,23 +317,72 @@ def run_browser(execute, env, work, staged, test_data, url):
                 ).json_value()
                 ensure(accepted["type"] == "CAPTURE_ACCEPTED" and accepted["status"] == "torrent_review_opened",
                        f"The browser did not acknowledge CDM’s mounted selector: {accepted['type']} / {accepted.get('status')}.")
-                wait_for("Chromium did not cancel its own transfer after CDM confirmed the selector.",
-                         lambda: worker.evaluate("async id => (await chrome.downloads.search({id}))[0]?.state",
-                                                 accepted["id"]) == "interrupted", timeout=10)
+                download_id = accepted["id"]
+                ensure(type(download_id) is int and download_id >= 0, "CDM handoff did not identify a Chromium download.")
+
+                def download_snapshot(item_id):
+                    return panel.evaluate("""async id => {
+                      const events = window.cdmBrowserTestDownloads.filter(event => event.id === id);
+                      const [item] = await chrome.downloads.search({id});
+                      return {events, current: item ? {
+                        state:item.state, error:item.error, paused:item.paused, exists:item.exists,
+                        bytesReceived:item.bytesReceived, totalBytes:item.totalBytes
+                      } : null};
+                    }""", item_id)
+
+                ensure(fixture["review_started"].is_set(), "Chromium did not start the private paced review transfer.")
+                snapshot = None
+
+                def cancelled():
+                    nonlocal snapshot
+                    snapshot = download_snapshot(download_id)
+                    current = snapshot["current"] or {}
+                    if current.get("state") == "complete":
+                        raise RuntimeError("Chromium completed the fixture before cancellation was confirmed.")
+                    return current.get("state") == "interrupted" and current.get("error") == "USER_CANCELED"
+
+                try:
+                    wait_for("Chromium did not positively confirm cancellation after CDM opened the selector.",
+                             cancelled, timeout=10)
+                finally:
+                    print("Chromium handoff trace: " + json.dumps({
+                        "capture": {"id": download_id, "at": accepted["at"],
+                                    "sameInitialFixture": accepted.get("initialUrl") == url,
+                                    "sameFinalFixture": accepted.get("finalUrl") == url},
+                        "browserHttp": browser_http, "fixtureHttp": fixture["evidence"], "download": snapshot,
+                    }), flush=True)
                 ensure(queue_size(database) == baseline, "Opening the selector must not queue torrent payload data.")
 
                 # Leave the first selector open. The ordinary production
                 # handler rejects another review while it is busy.
-                with page.expect_download(timeout=25_000) as pending:
-                    page.locator("#fallback").click(no_wait_after=True)
+                fallback_url = url + "?cdm-browser-fallback=1"
+                page.locator("#fallback").click(no_wait_after=True)
                 declined = panel.wait_for_function(
                     """url => window.cdmBrowserTestEvents.find(e => e.url === url)""",
-                    arg=url + "?cdm-browser-fallback=1", polling=100,
+                    arg=fallback_url, polling=100,
                 ).json_value()
                 ensure(declined["type"] == "CAPTURE_FALLBACK" and declined["status"] == "unsupported",
                        f"The busy app did not explicitly reject the second review: {declined['type']} / {declined.get('status')}.")
+                def fallback_started():
+                    page.wait_for_timeout(50)  # Pump Playwright download events.
+                    return fixture["fallback_started"].is_set() and browser_downloads.get(fallback_url)
+
+                download = wait_for("Chromium did not start the private paced fallback transfer.",
+                                    fallback_started, timeout=10)
+                fallback_id = declined["id"]
+                ensure(type(fallback_id) is int and fallback_id >= 0, "Busy fallback did not identify a Chromium download.")
+                before_release = download_snapshot(fallback_id)["current"] or {}
+                ensure(before_release.get("state") == "in_progress",
+                       "Browser fallback must still be in progress when CDM rejects the review.")
+                print("Busy fallback acknowledged; releasing the fixture's final byte.", flush=True)
+                fixture["release_fallback"].set()
                 saved = work / "fallback.torrent"
-                pending.value.save_as(saved)
+                download.save_as(saved)
+                ensure(any(event["fixture"] == "fallback" and event["event"] == "final-byte-sent"
+                           for event in fixture["evidence"]), "The fallback bytes did not use the paced private server.")
+                wait_for("Chromium did not report successful completion of the busy fallback.",
+                         lambda: (download_snapshot(fallback_id)["current"] or {}).get("state") == "complete",
+                         timeout=10)
                 ensure(hashlib.sha256(saved.read_bytes()).digest() == hashlib.sha256(test_data).digest(),
                        "Chromium fallback did not save the original torrent metadata bytes.")
                 ensure(selected_fixture_files(execute) == expected and queue_size(database) == baseline,

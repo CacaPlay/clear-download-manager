@@ -1,11 +1,12 @@
 # CDM Test para Debian x64: aceptación
 
-El paquete de diagnóstico no es un instalador para entregar al usuario.
-Test comparte el frontend y los motores de CDM, pero tiene identificador,
+Este paquete de prueba está dirigido a Debian 13 x64, en una cuenta o VM
+desechable. No es una versión pública ni sustituye la instalación normal de
+CDM. Test comparte el frontend y los motores de CDM, pero tiene identificador,
 archivos y puente de navegador separados. No cambia aplicaciones
 predeterminadas ni consulta el actualizador público de Windows.
 
-## Antes de entregar
+## Ruta de prueba
 
 - En Debian 13 x64 limpio, instalar el .deb con apt y abrir la aplicación
   como usuario normal. Comprobar tema claro/oscuro, español e inglés,
@@ -29,10 +30,41 @@ predeterminadas ni consulta el actualizador público de Windows.
 
 ## Entrega
 
-Entregar el instalador Test x64, los complementos compatibles y las
-sumas SHA-256. En Debian, comprobar el hash y luego instalar con
-sudo apt install ./NOMBRE.deb. La prueba se hace en una cuenta o VM
-desechable; no se instala nada a distancia.
+El paquete de esta ejecución contiene el `.deb` exacto que se instaló en CI,
+su Torrent Engine Test compatible y `SHA256SUMS`. No contiene MediaTools ni
+una extensión de navegador. Verifica e instala desde la carpeta extraída:
+
+```sh
+sha256sum -c SHA256SUMS
+sudo apt install ./*.deb
+```
+
+Abre **Clear Download Manager Test** como usuario normal. En **Complementos**,
+instala Torrent Engine desde el archivo local `torrent-engine-*.cdmcomponent`.
+Prueba primero con un torrent legítimo pequeño. Esta edición no configura
+la extensión pública; el ensayo Chromium usa una extensión Test temporal.
+
+### Multimedia en este paquete
+
+Para pruebas multimedia manuales, el componente MediaTools se prepara
+localmente en Debian; no redistribuimos los binarios de FFmpeg del sistema.
+Descarga la fuente exacta indicada en `SOURCE.txt`, ábrela en una terminal
+y ten disponible `MediaTools-expected-pin.json` del ZIP original:
+
+```sh
+sudo apt install ca-certificates curl unzip python3 ffmpeg
+runtime="$(mktemp -d)"
+scripts/prepare-linux-test-media.sh "$runtime"
+python3 scripts/package-linux-test-components.py "$runtime" \
+  "$runtime/versions.json" "$runtime/packages" --kind media-tools
+sha256sum "$runtime"/packages/media-tools-*.cdmcomponent
+```
+
+Compáralo con `package_sha256` de `MediaTools-expected-pin.json`. Si no
+coincide (por ejemplo, si Debian tiene otra versión de FFmpeg), **no** lo
+instales: esa compilación Test solo acepta su paquete exacto. Si coincide,
+instálalo desde **Complementos**. El CI ya prueba audio y vídeo con sus
+propias herramientas verificadas; esto no instala herramientas a distancia.
 
 ### Chromium real en CI
 
