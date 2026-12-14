@@ -192,6 +192,7 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10,
     // Native search deduplicates equivalent in-flight calls. Keep UI callbacks
     // (notably installation prompts) bound to this specific input request.
     const response = await Promise.race([Promise.resolve(invokePage()), timeout]);
+    if (isCurrent() && !Array.isArray(response)) throw new Error("invalid search response");
     const result = Array.isArray(response) ? response : [];
     if (isCurrent()) {
       searchState.cache.set(cacheKey, { value: result, expiresAt: Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS });
@@ -201,6 +202,23 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10,
   } finally {
     window.clearTimeout(timeoutId);
   }
+}
+
+function suggestionFailureMessage(error) {
+  const detail = String(error?.message || error || '');
+  if (/suggestion-timeout|timed?[ -]?out|tiempo.*agotad|super[oó].*tiempo/i.test(detail)) {
+    return 'La búsqueda tardó demasiado. Inténtalo de nuevo.';
+  }
+  if (/certificate_verify_failed|certificate verify failed|certificado.*(inválid|verific)/i.test(detail)) {
+    return 'No se pudo verificar la conexión segura con el proveedor. Revisa la fecha o la red.';
+  }
+  if (/HTTP (?:Error )?(?:401|403|429)\b|not a bot|captcha|sign in to confirm/i.test(detail)) {
+    return 'El proveedor no permitió completar la búsqueda. Prueba con un enlace directo.';
+  }
+  if (/permission denied|no such file or directory|error (?:2|13)\b|exec format error/i.test(detail)) {
+    return 'No se pudo iniciar la búsqueda. Revisa MediaTools en Complementos.';
+  }
+  return 'No se pudo completar la búsqueda. Inténtalo de nuevo.';
 }
 
 async function drainUnifiedSuggestionRequest(request) {
@@ -244,6 +262,8 @@ async function drainUnifiedSuggestionRequest(request) {
           runtimeState.unifiedComponentPrompt = null;
         }
         runtimeState.unifiedComponentPromptAccepted = false;
+      } else if (error?.code !== 'CDM_OPTIONAL_COMPONENT_FLOW_STOP') {
+        runtimeState.unifiedComponentError = suggestionFailureMessage(error);
       }
     }
   } finally {

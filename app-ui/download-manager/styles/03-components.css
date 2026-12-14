@@ -2401,15 +2401,15 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host.dm-host .dm
   max-width: 100% !important;
 }
 @media (min-width: 1100px) and (max-width: 1180px) {
-  #app .dm-host.dm-host.dm-host .dm-zen-secondary-row {
+  #app .dm-host.dm-host.dm-host .dm-zen-sidebar.has-collapsed-sidebar .dm-zen-secondary-row {
     flex-wrap: nowrap !important;
     gap: .12rem !important;
   }
-  #app .dm-host.dm-host.dm-host .dm-zen-secondary-row > .dm-zen-secondary-actions {
+  #app .dm-host.dm-host.dm-host .dm-zen-sidebar.has-collapsed-sidebar .dm-zen-secondary-row > .dm-zen-secondary-actions {
     flex: 0 0 auto !important;
     min-width: max-content !important;
   }
-  #app .dm-host.dm-host.dm-host .dm-zen-secondary-row:has(.dm-selection-tools) > .dm-toolbar-divider {
+  #app .dm-host.dm-host.dm-host .dm-zen-sidebar.has-collapsed-sidebar .dm-zen-secondary-row:has(.dm-selection-tools) > .dm-toolbar-divider {
     flex: 0 0 1px !important;
     width: 1px !important;
     min-width: 1px !important;
@@ -2417,7 +2417,7 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host.dm-host .dm
     height: 2rem !important;
     margin-inline: .06rem !important;
   }
-  #app .dm-host.dm-host.dm-host .dm-zen-secondary-row:has(.dm-selection-tools) > .dm-zen-toolbar-actions {
+  #app .dm-host.dm-host.dm-host .dm-zen-sidebar.has-collapsed-sidebar .dm-zen-secondary-row:has(.dm-selection-tools) > .dm-zen-toolbar-actions {
     display: flex !important;
     flex: 1 1 auto !important;
     flex-wrap: nowrap !important;
@@ -2428,25 +2428,25 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host.dm-host .dm
     justify-content: flex-start !important;
     gap: .15rem !important;
   }
-  #app .dm-host.dm-host.dm-host .dm-selection-tools {
+  #app .dm-host.dm-host.dm-host .dm-zen-sidebar.has-collapsed-sidebar .dm-selection-tools {
     flex: 0 1 auto !important;
     flex-wrap: nowrap !important;
     min-width: 0 !important;
     gap: .15rem !important;
   }
-  #app .dm-host.dm-host.dm-host .dm-selection-tools select {
+  #app .dm-host.dm-host.dm-host .dm-zen-sidebar.has-collapsed-sidebar .dm-selection-tools select {
     flex-basis: 7.5rem !important;
     width: 7.5rem !important;
     min-width: 7.5rem !important;
     max-width: 7.5rem !important;
   }
-  #app .dm-host.dm-host.dm-host .dm-sort-control {
+  #app .dm-host.dm-host.dm-host .dm-zen-sidebar.has-collapsed-sidebar .dm-sort-control {
     flex-basis: 6.5rem !important;
     width: 6.5rem !important;
     min-width: 6.5rem !important;
     max-width: 6.5rem !important;
   }
-  #app .dm-host.dm-host.dm-host .dm-zen-toolbar-actions > .dm-details-toggle {
+  #app .dm-host.dm-host.dm-host .dm-zen-sidebar.has-collapsed-sidebar .dm-zen-toolbar-actions > .dm-details-toggle {
     margin-left: auto !important;
   }
 }
@@ -2977,6 +2977,13 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 }
 .dm-host .dm-zen-nav > .dm-nav-brand { position: relative; grid-template-columns: auto minmax(0, 1fr) auto !important; justify-items: start !important; }
 .dm-host .dm-zen-nav > .dm-nav-brand .dm-nav-wordmark { display: block !important; min-width: 0; }
+/* System font metrics vary; keep the complete brand inside its grid track. */
+.dm-host .dm-zen-nav > .dm-nav-brand > .dm-nav-wordmark { width: 100%; }
+.dm-host .dm-zen-nav > .dm-nav-brand > .dm-nav-wordmark :is(strong, small) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.18;
+}
 .dm-nav-wordmark strong { font-size: .87rem; }
 .dm-nav-wordmark small { color: var(--dm-muted) !important; font-size: .78rem !important; }
 .dm-host .dm-zen-nav > .dm-nav-brand .dm-nav-close {
@@ -3033,6 +3040,13 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 }
 @media (min-width: 760px) and (max-width: 820px) {
   .dm-host > .dm-zen-sidebar > .dm-zen-nav { grid-row: 1 !important; }
+  /* The desktop rail is already present here: don't reserve a second column
+     for the hidden mobile menu or put the toolbar next to the search. */
+  .dm-host > .dm-zen-sidebar .dm-zen-top {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    grid-template-areas: 'search head' 'secondary secondary' !important;
+  }
 }
 
 @media (min-width: 760px) {

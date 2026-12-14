@@ -122,6 +122,11 @@ jobs:
           runuser -u cdm-test -- dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' \
             "$RUNNER_TEMP/cdm-chromium-python/bin/python" scripts/validation/linux-chromium-capture.py \
             "$RUNNER_TEMP/cdm-chromium-host" "${components[0]}" "$GITHUB_SHA"
+      - name: Verify installed search states and desktop sidebar in WebKitGTK
+        timeout-minutes: 4
+        run: |
+          runuser -u cdm-test -- dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' \
+            "$RUNNER_TEMP/cdm-chromium-python/bin/python" scripts/validation/linux-search-layout.py
       - name: Verify transfer and recheck with the native Linux engine
         run: |
           python3 -B tools/torrent-engine/tests/loopback.py output/linux-engine/cdm-torrent-engine

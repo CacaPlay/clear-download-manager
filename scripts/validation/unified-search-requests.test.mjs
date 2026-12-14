@@ -64,3 +64,45 @@ test('search partitions cached results by exact query, clears timers and cancels
   assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.title), ['Example explicit cold query']);
   assert.equal(timers.size, 0);
 });
+
+
+test('first-page search errors are not cached or mistaken for valid empty results', async (t) => {
+  let nextTimer = 0;
+  const timers = new Map();
+  const previous = [globalThis.window, globalThis.document];
+  t.after(() => { [globalThis.window, globalThis.document] = previous; searchState.cache.clear(); });
+  globalThis.window = {
+    setTimeout(callback, delay) { timers.set(++nextTimer, { callback, delay }); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); }
+  };
+  globalThis.document = { querySelector: () => null };
+  searchState.cache.clear();
+  const invoke = (name, {query, offset}) => {
+    if (name !== 'search_video_suggestions_page') return [];
+    if (query === 'provider blocked') throw Error('HTTP Error 403: Forbidden; private log path must not render');
+    if (query === 'provider timeout') throw Error('Tiempo agotado para la búsqueda multimedia');
+    if (query === 'invalid response') return {unexpected: true};
+    if (query === 'second page failed' && offset === 10) throw Error('HTTP Error 429');
+    if (query === 'second page failed') return [{title: 'Found', source_url: 'https://example.test/video'}];
+    return [];
+  };
+  const run = async value => {
+    scheduleUnifiedSuggestions({invoke}, {value});
+    await submitUnifiedInput({invoke}, value);
+    assert.equal(runtimeState.unifiedSuggestionBusy, false);
+  };
+  await run('provider blocked');
+  assert.equal(runtimeState.unifiedComponentError, 'El proveedor no permitió completar la búsqueda. Prueba con un enlace directo.');
+  assert.equal(searchState.cache.has('provider blocked|0|10'), false);
+  await run('provider timeout');
+  assert.equal(runtimeState.unifiedComponentError, 'La búsqueda tardó demasiado. Inténtalo de nuevo.');
+  await run('invalid response');
+  assert.match(runtimeState.unifiedComponentError, /no se pudo completar la búsqueda/i);
+  assert.equal(searchState.cache.has('invalid response|0|10'), false);
+  await run('valid empty results');
+  assert.equal(runtimeState.unifiedComponentError, '');
+  assert.equal(searchState.cache.has('valid empty results|0|10'), true);
+  await run('second page failed');
+  assert.equal(runtimeState.unifiedComponentError, '');
+  assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.title), ['Found']);
+});

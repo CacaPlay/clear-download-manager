@@ -98,7 +98,7 @@ export function unifiedSuggestionPanelMarkup(context, queryValue = context.unifi
       <span class="dm-suggestion-visual">${searchThumbnailMarkup(item, index)}${item.sourceUrl ? `<span class="dm-suggestion-play" data-dm-preview-suggestion="${escapeHtml(item.sourceUrl)}" role="button" tabindex="0" aria-label="Reproducir ${escapeHtml(item.title)}" title="Reproducir">${dmIcon('play', 20)}</span>` : ''}${item.duration ? `<small>${escapeHtml(item.duration)}</small>` : ''}</span>
       <span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.subtitle || (item.sourceUrl ? 'Vídeo encontrado' : 'Sugerencia de YouTube'))}</small></span>
       ${dmIcon('chevron', 18)}
-    </button>`).join('') : !context.unifiedComponentPrompt && !terminalProgress && !completedProgress && !context.unifiedComponentError && !context.unifiedSuggestionBusy ? `<div class="dm-suggestion-empty">${dmIcon('search', 24)}<span>Sigue escribiendo para buscar coincidencias.</span></div>` : ''}
+    </button>`).join('') : !context.unifiedComponentPrompt && !terminalProgress && !completedProgress && !context.unifiedComponentError && !context.unifiedSuggestionBusy ? `<div class="dm-suggestion-empty">${dmIcon('search', 24)}<span>${String(query).trim().length >= 2 ? 'No se encontraron coincidencias.' : 'Sigue escribiendo para buscar coincidencias.'}</span></div>` : ''}
     <footer><span>↑↓ para navegar · Enter para analizar</span><span>Ctrl + K enfoca el buscador</span></footer>
   </div>`;
 }

@@ -445,6 +445,12 @@ where
     let (binary, js_runtime) = media_search_tools(app)?;
     let mut command = background_command(binary);
     enable_js_runtime_path(&mut command, js_runtime.as_deref());
+    // The standalone Linux helper carries certifi; prefer the distribution's
+    // maintained trust store when present (certificate verification stays on).
+    #[cfg(target_os = "linux")]
+    if std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").is_file() {
+        command.arg("--compat-options").arg("no-certifi");
+    }
     let fast_suggestions = timeout <= Duration::from_secs(8);
     command
         .arg("--ignore-config")
@@ -490,8 +496,7 @@ where
     let entries = json
         .get("entries")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| "La búsqueda devolvió una respuesta sin lista de resultados".to_string())?;
     let mut results = entries
         .iter()
         .take(limit)
