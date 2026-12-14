@@ -415,6 +415,37 @@ function capturePayload(item, requestedWindowMode) {
   };
 }
 
+function isTorrentCapture(capture) {
+  if (String(capture.mime || '').split(';', 1)[0].trim().toLowerCase() === 'application/x-bittorrent') return true;
+  if (/\.torrent$/i.test(capture.filename.trim())) return true;
+  return [capture.finalUrl, capture.url].some((value) => {
+    try { return /\.torrent$/i.test(decodeURIComponent(new URL(value).pathname)); }
+    catch { return false; }
+  });
+}
+
+async function reviewBrowserTorrent(item, capture, bridge, paused) {
+  let response;
+  if ((!capture.danger || capture.danger === 'safe') && bridge.actions.includes('browser_torrent_review')) {
+    try { response = await cdmNative.reviewTorrent(capture); }
+    catch { /* The new route only opens a review, so fallback cannot create a second job. */ }
+  }
+  if (response?.ok === true && response.status === 'torrent_review_opened') {
+    try {
+      await downloadApiCall('cancel', item.id);
+      publish({ type: 'CAPTURE_ACCEPTED', item: capture, response });
+      return 'captured';
+    } catch {
+      response = { ok: false, error: 'El selector abrió en CDM, pero el navegador no pudo cancelar su copia del .torrent.' };
+    }
+  }
+  if (paused) {
+    try { await downloadApiCall('resume', item.id); } catch { /* Already resumed, finished or cancelled. */ }
+  }
+  publish({ type: 'CAPTURE_FALLBACK', item: capture, response });
+  return 'passthrough';
+}
+
 async function performCaptureDownload(item, options = {}) {
   if (shouldIgnoreDownload(item)) return 'passthrough';
   const key = captureDownloadKey(item);
@@ -427,8 +458,9 @@ async function performCaptureDownload(item, options = {}) {
     return 'passthrough';
   }
   // Check compatibility while the browser download is still running.
+  let bridge;
   try {
-    const bridge = await nativeHandshake();
+    bridge = await nativeHandshake();
     if (!bridge.actions.includes('browser_download_capture')) throw new Error('El puente instalado no admite transferir descargas.');
   } catch (error) {
     publish({type:'CAPTURE_FALLBACK',item:capture,response:{ok:false,error:String(error.message || error)}});
@@ -440,12 +472,13 @@ async function performCaptureDownload(item, options = {}) {
   try {
     // The filename-determination event runs before Chromium opens its save
     // dialog. Do not pause or poll there: that can stall filename resolution.
-    if (options.determiningFilename !== true) {
+    if (options.determiningFilename !== true && !isTorrentCapture(capture)) {
       await downloadApiCall('pause', item.id);
       paused = true;
       const refreshedItem = await refreshDownloadMetadata(item);
       capture = capturePayload(refreshedItem, requestedWindowMode);
     }
+    if (isTorrentCapture(capture)) return await reviewBrowserTorrent(item, capture, bridge, paused);
     publish({ type: 'CAPTURE_PENDING', item: capture });
     // A lost response is not a rejection. Resuming here could create two transfers.
     await chrome.storage.local.set({pendingCaptureReview: {downloadId:item.id, at:Date.now()}});

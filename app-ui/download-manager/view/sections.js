@@ -16,7 +16,7 @@ export function sectionTitle(section) {
     history: ['Historial', 'Trabajos completados, cancelados o con error.'],
     media: ['Multimedia', 'Vídeos, audio y playlists resueltos con yt-dlp.'],
     categories: ['Categorías', 'Organiza y filtra archivos por tipo.'],
-    scheduler: ['Programación', 'Inicia, pausa o cancela trabajos automáticamente.'],
+    scheduler: ['Programación', 'Inicia o pausa trabajos automáticamente.'],
     settings: ['Ajustes', 'Diseño, modo visual y colores del gestor.'],
     news: sectionLocale === 'en' ? ["What's new", 'Updates, information and support for Clear Download Manager.'] : ['Novedades', 'Actualizaciones, información y soporte de Clear Download Manager.']
   })[section] || ['Descargas', 'Gestor local de archivos y multimedia.'];
@@ -71,7 +71,8 @@ export function newsPanel(context = {}) {
     const id = `dm-semantic-${mode}`;
     return `<svg class="dm-news-semantic-icon" viewBox="0 0 1254 1254" aria-hidden="true"><defs><filter id="${id}" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="${matrix}" result="accentMask"/><feComponentTransfer in="accentMask" result="cleanAccentMask"><feFuncA type="linear" slope="1.35" intercept="-0.22"/></feComponentTransfer><feFlood style="flood-color:var(--dm-icon-accent)" result="accentColor"/><feComposite in="accentColor" in2="cleanAccentMask" operator="in"/></filter></defs><image href="${asset}" width="1254" height="1254" preserveAspectRatio="xMidYMid meet"/><image href="${asset}" width="1254" height="1254" preserveAspectRatio="xMidYMid meet" filter="url(#${id})"/></svg>`;
   };
-  const englishNews = String(context.locale?.() || context.locale || '').toLowerCase().startsWith('en');
+  const locale = typeof context.locale === 'function' ? context.locale() : context.locale;
+  const englishNews = String(locale || '').toLowerCase().startsWith('en');
   const actionsFor = (message) => {
     if (message.type === 'update') return context.updaterStatus?.storeManaged ? '' : `<button type="button" data-dm-news-action="open-update-modal">${t('update', 'Actualizar')}</button><button type="button" data-dm-news-action="open-news-details" data-news-id="${escapeHtml(message.id)}">${t('details', 'Más detalles')}</button>`;
     if (message.type === 'extension' && message.action?.type === 'open-url') return `<button type="button" data-dm-news-action="open-news-url" data-news-url="${escapeHtml(message.action.url || '')}">${escapeHtml(message.action.label || t('open', 'Abrir'))}</button>`;

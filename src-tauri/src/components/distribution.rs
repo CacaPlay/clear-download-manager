@@ -1,6 +1,4 @@
-#[cfg(test)]
-use super::RuntimeArtifact;
-use super::{Capability, ComponentId, ComponentPackageFile};
+use super::{Capability, ComponentId, ComponentPackageFile, RuntimeArtifact};
 use crate::tools::{
     manifest::reject_duplicate_keys,
     trust::{TrustError, TrustedKeys},
@@ -19,18 +17,64 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[path = "download_rate.rs"]
+mod download_rate;
+use download_rate::{DownloadRate, DOWNLOAD_REPORT_PERIOD};
 use url::Url;
 
 #[cfg(not(feature = "qa-component-manager"))]
 pub(crate) const COMPONENT_CATALOG_ENDPOINT: &str =
     "https://raw.githubusercontent.com/CacaPlay/clear-download-manager/main/distribution/components/component-catalog-v1.json";
+#[cfg(not(feature = "qa-component-manager"))]
+const LIBTORRENT_CATALOG_ENDPOINT: &str =
+    "https://raw.githubusercontent.com/CacaPlay/clear-download-manager/main/distribution/components/component-catalog-v2.json";
+
+pub(crate) fn active_catalog_endpoint() -> &'static str {
+    #[cfg(not(feature = "qa-component-manager"))]
+    if stable_libtorrent_enabled() {
+        return LIBTORRENT_CATALOG_ENDPOINT;
+    }
+    COMPONENT_CATALOG_ENDPOINT
+}
+
+pub(crate) fn stable_libtorrent_enabled() -> bool {
+    cfg!(all(
+        feature = "stable-libtorrent-component",
+        not(feature = "qa-component-manager")
+    )) && !crate::is_test_edition()
+}
+
+pub(crate) fn require_endpoint_catalog(
+    endpoint: &str,
+    catalog: &VerifiedComponentCatalog,
+) -> Result<(), CatalogValidationError> {
+    #[cfg(feature = "qa-component-manager")]
+    let expected = {
+        let _ = endpoint;
+        LEGACY_CATALOG_VERSION
+    };
+    #[cfg(not(feature = "qa-component-manager"))]
+    let expected = if endpoint == LIBTORRENT_CATALOG_ENDPOINT && stable_libtorrent_enabled() {
+        LIBTORRENT_CATALOG_VERSION
+    } else {
+        LEGACY_CATALOG_VERSION
+    };
+    if catalog.signed.payload.catalog_version != expected {
+        return Err(CatalogValidationError::InvalidSchema);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "qa-component-manager")]
 pub(crate) const COMPONENT_CATALOG_ENDPOINT: &str =
     "http://127.0.0.1:49301/component-catalog-v1.json";
 pub(crate) const ALLOW_LOOPBACK_HTTP: bool = cfg!(any(test, feature = "qa-component-manager"));
 
 const COMPONENT_CATALOG_SCHEMA: u32 = 2;
+const LEGACY_CATALOG_VERSION: &str = "1";
+const LIBTORRENT_CATALOG_VERSION: &str = "2";
 const MAX_CATALOG_BYTES: usize = 256 * 1024;
 const MAX_CATALOG_LIFETIME_SECONDS: i64 = 90 * 24 * 60 * 60;
 const MAX_CLOCK_SKEW_SECONDS: i64 = 5 * 60;
@@ -43,6 +87,9 @@ const RELEASE_REPOSITORY_PATH: &str = "/CacaPlay/clear-download-manager/releases
 const CATALOG_HOST: &str = "raw.githubusercontent.com";
 const CATALOG_PATH: &str =
     "/CacaPlay/clear-download-manager/main/distribution/components/component-catalog-v1.json";
+#[cfg(not(feature = "qa-component-manager"))]
+const LIBTORRENT_CATALOG_PATH: &str =
+    "/CacaPlay/clear-download-manager/main/distribution/components/component-catalog-v2.json";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -207,13 +254,18 @@ pub(crate) struct AssetDownloadRequest<'a> {
     pub(crate) allow_loopback_http: bool,
 }
 
+pub(crate) enum AssetDownloadUpdate {
+    Bytes(u64),
+    Sample { bytes: u64, bytes_per_second: f64 },
+}
+
 pub(crate) fn download_asset_to_path<F>(
     request: &AssetDownloadRequest<'_>,
     progress: F,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), AssetDownloadError>
 where
-    F: FnMut(u64),
+    F: FnMut(AssetDownloadUpdate),
 {
     if !package_url_allowed(
         request.url,
@@ -291,27 +343,43 @@ async fn download_asset_async<F>(
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), AssetDownloadError>
 where
-    F: FnMut(u64),
+    F: FnMut(AssetDownloadUpdate),
 {
     let client = build_package_client(request.allow_loopback_http)
         .map_err(|_| AssetDownloadError::Network)?;
-    let response_result = tokio::select! {
-        response = tokio::time::timeout(
-            PACKAGE_READ_TIMEOUT,
-            client
+    let mut total = 0_u64;
+    let mut rate = DownloadRate::new(Instant::now());
+    let tick = tokio::time::sleep(DOWNLOAD_REPORT_PERIOD);
+    let cancellation = wait_for_cancellation(cancelled);
+    let request_send = tokio::time::timeout(
+        PACKAGE_READ_TIMEOUT,
+        client
             .get(request.url)
             .header(USER_AGENT, "ClearDownloadManager/component-manager")
             .send(),
-        ) => response
-            .map_err(|_| AssetDownloadError::Network)?
-            .map_err(|error| {
-        if error.is_redirect() {
-            AssetDownloadError::RedirectRejected
-        } else {
-            AssetDownloadError::Network
+    );
+    tokio::pin!(tick, cancellation, request_send);
+    let response_result = loop {
+        tokio::select! {
+            biased;
+            _ = &mut cancellation => return Err(AssetDownloadError::Cancelled),
+            _ = &mut tick => {
+                progress(AssetDownloadUpdate::Sample {
+                    bytes: total,
+                    bytes_per_second: rate.sample(Instant::now(), total),
+                });
+                tick.as_mut().reset(tokio::time::Instant::now() + DOWNLOAD_REPORT_PERIOD);
+            }
+            response = &mut request_send => break response
+                .map_err(|_| AssetDownloadError::Network)?
+                .map_err(|error| {
+                    if error.is_redirect() {
+                        AssetDownloadError::RedirectRejected
+                    } else {
+                        AssetDownloadError::Network
+                    }
+                }),
         }
-        }),
-        _ = wait_for_cancellation(cancelled.clone()) => Err(AssetDownloadError::Cancelled),
     };
     let mut response = response_result?;
     if !response.status().is_success() {
@@ -339,15 +407,28 @@ where
         .open(&partial)
         .map_err(|_| AssetDownloadError::Filesystem)?;
     let mut digest = Sha256::new();
-    let mut total = 0_u64;
     loop {
-        let chunk_result = tokio::select! {
-            chunk = tokio::time::timeout(PACKAGE_READ_TIMEOUT, response.chunk()) => chunk
-                .map_err(|_| AssetDownloadError::Network)?
-                .map_err(|_| AssetDownloadError::Network),
-            _ = wait_for_cancellation(cancelled.clone()) => Err(AssetDownloadError::Cancelled),
+        let chunk = {
+            // Keep the same read timeout in flight across progress ticks.
+            let next_chunk = tokio::time::timeout(PACKAGE_READ_TIMEOUT, response.chunk());
+            tokio::pin!(next_chunk);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut cancellation => return Err(AssetDownloadError::Cancelled),
+                    _ = &mut tick => {
+                        progress(AssetDownloadUpdate::Sample {
+                            bytes: total,
+                            bytes_per_second: rate.sample(Instant::now(), total),
+                        });
+                        tick.as_mut().reset(tokio::time::Instant::now() + DOWNLOAD_REPORT_PERIOD);
+                    }
+                    chunk = &mut next_chunk => break chunk
+                        .map_err(|_| AssetDownloadError::Network)?
+                        .map_err(|_| AssetDownloadError::Network)?,
+                }
+            }
         };
-        let chunk = chunk_result?;
         let Some(chunk) = chunk else { break };
         total = total.saturating_add(chunk.len() as u64);
         if total > request.maximum_size {
@@ -360,7 +441,7 @@ where
         output
             .write_all(&chunk)
             .map_err(|_| AssetDownloadError::Filesystem)?;
-        progress(total);
+        progress(AssetDownloadUpdate::Bytes(total));
     }
     if total != request.expected_size {
         return Err(AssetDownloadError::SizeMismatch);
@@ -610,7 +691,6 @@ fn verify_component_catalog_internal(
         serde_json::from_slice(bytes).map_err(|_| CatalogValidationError::InvalidSchema)?;
     let payload = &signed.payload;
     if payload.schema_version != COMPONENT_CATALOG_SCHEMA
-        || payload.catalog_version != "1"
         || !is_safe_token(&payload.key_id, 64)
         || payload.sequence == 0
     {
@@ -649,6 +729,14 @@ pub(crate) fn validate_payload(
 ) -> Result<(), CatalogValidationError> {
     let app_version = Version::parse(env!("CARGO_PKG_VERSION"))
         .map_err(|_| CatalogValidationError::InvalidSchema)?;
+    if payload.schema_version != COMPONENT_CATALOG_SCHEMA {
+        return Err(CatalogValidationError::InvalidSchema);
+    }
+    let libtorrent = match payload.catalog_version.as_str() {
+        LEGACY_CATALOG_VERSION => false,
+        LIBTORRENT_CATALOG_VERSION => true,
+        _ => return Err(CatalogValidationError::InvalidSchema),
+    };
     let mut ids = HashSet::new();
     if payload.components.len() != 2 {
         return Err(CatalogValidationError::InvalidComponent);
@@ -677,9 +765,9 @@ pub(crate) fn validate_payload(
         ) {
             return Err(CatalogValidationError::InvalidPackageUrl);
         }
-        validate_files(component)?;
-        validate_sources(component, allow_loopback_http)?;
-        validate_notices(component)?;
+        validate_files(component, libtorrent)?;
+        validate_sources(component, allow_loopback_http, libtorrent)?;
+        validate_notices(component, libtorrent)?;
     }
     if !ids.contains(&ComponentId::MediaTools) || !ids.contains(&ComponentId::TorrentEngine) {
         return Err(CatalogValidationError::InvalidComponent);
@@ -702,14 +790,18 @@ pub(crate) fn validate_component_upgrade(
     }
 }
 
-fn validate_files(component: &CatalogComponent) -> Result<(), CatalogValidationError> {
-    let expected = component.id.artifacts();
+fn validate_files(
+    component: &CatalogComponent,
+    libtorrent: bool,
+) -> Result<(), CatalogValidationError> {
+    let expected = component.id.catalog_artifacts(libtorrent);
     if component.files.len() != expected.len() {
         return Err(CatalogValidationError::InvalidComponent);
     }
     let mut artifacts = HashSet::new();
     for (file, artifact) in component.files.iter().zip(expected) {
         if file.artifact != *artifact
+            || (*artifact == RuntimeArtifact::Libtorrent && Version::parse(&file.version).is_err())
             || !artifacts.insert(file.artifact)
             || file.name != artifact.filename()
             || !is_safe_token(&file.version, 64)
@@ -726,6 +818,7 @@ fn validate_files(component: &CatalogComponent) -> Result<(), CatalogValidationE
 fn validate_sources(
     component: &CatalogComponent,
     allow_loopback_http: bool,
+    libtorrent: bool,
 ) -> Result<(), CatalogValidationError> {
     let expected: &[(&str, &str, &str, &str)] = match component.id {
         ComponentId::MediaTools => &[
@@ -742,6 +835,7 @@ fn validate_sources(
                 "GPL-3.0-or-later",
             ),
         ],
+        ComponentId::TorrentEngine if libtorrent => &[],
         ComponentId::TorrentEngine => &[(
             "aria2",
             "02f2d0d8472b3c38c29b4dba8c75ebd5fdd2899a",
@@ -778,13 +872,21 @@ fn validate_sources(
     Ok(())
 }
 
-fn validate_notices(component: &CatalogComponent) -> Result<(), CatalogValidationError> {
+fn validate_notices(
+    component: &CatalogComponent,
+    libtorrent: bool,
+) -> Result<(), CatalogValidationError> {
     let expected = match component.id {
         ComponentId::MediaTools => &[
             ("yt-dlp", "GPL-3.0-or-later", "YT-DLP-NOTICE.txt"),
             ("ffmpeg", "GPL-3.0-or-later", "FFMPEG-NOTICE.txt"),
             ("deno", "MIT", "DENO-NOTICE.txt"),
         ][..],
+        ComponentId::TorrentEngine if libtorrent => &[(
+            "libtorrent",
+            "BSD-3-Clause",
+            "LIBTORRENT-THIRD-PARTY-NOTICES.txt",
+        )][..],
         ComponentId::TorrentEngine => &[("aria2", "GPL-2.0-or-later", "ARIA2-NOTICE.txt")][..],
     };
     if component.license_notices.len() != expected.len() {
@@ -881,7 +983,8 @@ fn catalog_url_allowed(url: &str, allow_loopback: bool) -> bool {
         let official = parsed.scheme() == "https"
             && parsed.host_str() == Some(CATALOG_HOST)
             && parsed.port().is_none()
-            && parsed.path() == CATALOG_PATH;
+            && (parsed.path() == CATALOG_PATH
+                || (stable_libtorrent_enabled() && parsed.path() == LIBTORRENT_CATALOG_PATH));
         let test_loopback = allow_loopback
             && parsed.scheme() == "http"
             && parsed.host_str() == Some("127.0.0.1")
@@ -1261,6 +1364,71 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "qa-component-manager"))]
+    #[test]
+    fn signed_libtorrent_catalog_has_separate_contract_without_changing_legacy() {
+        let legacy = signed_catalog();
+        assert!(verify_component_catalog(&bytes(legacy.clone()), &trust(), NOW, false).is_ok());
+        let mut next = legacy.clone();
+        next.payload.catalog_version = LIBTORRENT_CATALOG_VERSION.into();
+        assert_eq!(
+            verify_component_catalog(&bytes(next.clone()), &trust(), NOW, false).unwrap_err(),
+            CatalogValidationError::InvalidComponent
+        );
+        let torrent = &mut next.payload.components[1];
+        torrent.version = "2.1.3".into();
+        torrent.asset_name = component_asset_name(torrent.id, &torrent.version);
+        torrent.package_url = format!(
+            "https://github.com/CacaPlay/clear-download-manager/releases/download/{}/{}",
+            torrent.release_tag, torrent.asset_name
+        );
+        torrent.files = vec![file(RuntimeArtifact::Libtorrent, "2.1.3")];
+        torrent.corresponding_sources.clear();
+        torrent.license_notices = vec![LicenseNotice {
+            runtime_id: "libtorrent".into(),
+            spdx: "BSD-3-Clause".into(),
+            notice_file: "LIBTORRENT-THIRD-PARTY-NOTICES.txt".into(),
+            notice_sha256: "f".repeat(64),
+        }];
+        let verified = verify_component_catalog(&bytes(next.clone()), &trust(), NOW, false)
+            .expect("v2 must accept only the separately licensed libtorrent engine");
+        let torrent = verified.component(ComponentId::TorrentEngine).unwrap();
+        let pins = crate::components::RuntimePins::from_catalog_component(torrent).unwrap();
+        assert_eq!(pins.files_for(ComponentId::TorrentEngine), torrent.files);
+        assert!(pins.pin(RuntimeArtifact::Aria2).is_none());
+        assert_eq!(
+            require_endpoint_catalog(COMPONENT_CATALOG_ENDPOINT, &verified),
+            Err(CatalogValidationError::InvalidSchema)
+        );
+        assert_eq!(
+            active_catalog_endpoint(),
+            if stable_libtorrent_enabled() {
+                LIBTORRENT_CATALOG_ENDPOINT
+            } else {
+                COMPONENT_CATALOG_ENDPOINT
+            }
+        );
+        if stable_libtorrent_enabled() {
+            assert!(catalog_url_allowed(LIBTORRENT_CATALOG_ENDPOINT, false));
+            assert!(require_endpoint_catalog(LIBTORRENT_CATALOG_ENDPOINT, &verified).is_ok());
+        } else {
+            assert!(!catalog_url_allowed(LIBTORRENT_CATALOG_ENDPOINT, false));
+        }
+
+        let mut wrong_version = next.clone();
+        wrong_version.payload.catalog_version = LEGACY_CATALOG_VERSION.into();
+        assert_eq!(
+            verify_component_catalog(&bytes(wrong_version), &trust(), NOW, false).unwrap_err(),
+            CatalogValidationError::InvalidComponent
+        );
+        let mut missing_notice = next;
+        missing_notice.payload.components[1].license_notices.clear();
+        assert_eq!(
+            verify_component_catalog(&bytes(missing_notice), &trust(), NOW, false).unwrap_err(),
+            CatalogValidationError::InvalidComponent
+        );
+    }
+
     #[test]
     fn signed_component_files_are_the_runtime_pins_for_that_component_only() {
         let media = component(ComponentId::MediaTools);
@@ -1621,7 +1789,11 @@ mod tests {
         };
         download_asset_to_path(
             &request,
-            |received| progress.push(received),
+            |update| {
+                if let AssetDownloadUpdate::Bytes(bytes) = update {
+                    progress.push(bytes);
+                }
+            },
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
         .expect("valid local fixture transfer");
@@ -1756,8 +1928,8 @@ mod tests {
         let started = std::time::Instant::now();
         let result = download_asset_to_path(
             &request,
-            move |received| {
-                if received > 0 {
+            move |update| {
+                if matches!(update, AssetDownloadUpdate::Bytes(bytes) if bytes > 0) {
                     progress_token.store(true, std::sync::atomic::Ordering::Release);
                 }
             },
@@ -1768,6 +1940,67 @@ mod tests {
         assert!(!target.exists());
         assert!(!temp.path().join("fixture.cdmcomponent.part").exists());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn package_progress_samples_continue_without_new_chunks_and_stop_on_cancel() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (release_server, wait_for_release) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 2048];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\npart",
+                )
+                .unwrap();
+            let _ = wait_for_release.recv_timeout(Duration::from_secs(5));
+        });
+
+        let url = format!("http://{address}/fixture.cdmcomponent");
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("fixture.cdmcomponent");
+        let token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut samples = Vec::new();
+        let started = Instant::now();
+        let result = download_asset_to_path(
+            &AssetDownloadRequest {
+                url: &url,
+                release_tag: "v0.95.5",
+                asset_name: "fixture.cdmcomponent",
+                destination: &target,
+                expected_size: 16,
+                expected_sha256: &"0".repeat(64),
+                maximum_size: 1024,
+                allow_loopback_http: true,
+            },
+            |update| {
+                if let AssetDownloadUpdate::Sample {
+                    bytes,
+                    bytes_per_second,
+                } = update
+                {
+                    samples.push((started.elapsed(), bytes, bytes_per_second));
+                    if samples.len() == 2 {
+                        token.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                }
+            },
+            token.clone(),
+        );
+        release_server.send(()).ok();
+        server.join().unwrap();
+        assert_eq!(result, Err(AssetDownloadError::Cancelled));
+        assert_eq!(samples.len(), 2);
+        assert!(samples[0].0 >= Duration::from_millis(950));
+        assert!(samples[1].0 - samples[0].0 >= Duration::from_millis(950));
+        assert_eq!(samples[0].1, 4);
+        assert_eq!(samples[1].1, 4);
+        assert!(samples[0].2 > samples[1].2 && samples[1].2 > 0.0);
+        assert!(!target.exists());
+        assert!(!temp.path().join("fixture.cdmcomponent.part").exists());
     }
 
     #[test]

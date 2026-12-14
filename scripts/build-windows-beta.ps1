@@ -1,6 +1,9 @@
 param(
   [ValidateSet("nsis", "msi", "both")]
   [string]$Bundle = "nsis",
+  [switch]$TestInstaller,
+  [switch]$StableLibtorrent,
+  [switch]$UnsignedPreflight,
   [switch]$SkipMediaRuntime,
   [switch]$SkipTests,
   [switch]$SkipRustGate
@@ -8,13 +11,23 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
+if ($TestInstaller -and $StableLibtorrent) {
+  throw "Stable libtorrent cannot be enabled for an isolated Test installer."
+}
+if ($UnsignedPreflight -and (-not $StableLibtorrent -or $TestInstaller -or
+    $env:GITHUB_ACTIONS -ne "true" -or $env:RUNNER_ENVIRONMENT -ne "github-hosted" -or
+    $env:GITHUB_EVENT_NAME -ne "pull_request" -or $env:GITHUB_HEAD_REF -ne "release/cdm-1.1.0-preflight")) {
+  throw "Unsigned preflight is only for the stable libtorrent upgrade rehearsal on its isolated GitHub pull request."
+}
 $Root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "powershell-hash-compat.ps1")
 $Package = Get-Content (Join-Path $Root "package.json") -Raw | ConvertFrom-Json
 $Version = [string]$Package.version
 $ExtensionSourceManifest = Get-Content (Join-Path $Root "extension\manifest.json") -Raw | ConvertFrom-Json
 $ExtensionVersion = [string]$ExtensionSourceManifest.version
-$BuildId = "CDM-$Version-UI-BETA-20260910"
+$GitHubSha = [string]$env:GITHUB_SHA
+$BuildRevision = if ($GitHubSha -match '^[0-9a-fA-F]{7,40}$') { $GitHubSha.Substring(0, 7) } else { 'LOCAL' }
+$BuildId = if ($TestInstaller) { "CDM-$Version-TEST-$BuildRevision" } else { "CDM-$Version-UI-BETA-$BuildRevision" }
 $Output = Join-Path $Root "output\windows-beta"
 $CargoTargetFromConfig = $null
 $CargoConfigPath = Join-Path $Root ".cargo\config.toml"
@@ -196,17 +209,40 @@ Copy-Item -LiteralPath $ExtensionZip -Destination $ExtensionOutput -Force
 Write-Host "OK: synchronized extension package $($ExtensionManifest.version) ($ExtensionZipHash)." -ForegroundColor Green
 
 $BundleArgs = if ($Bundle -eq "both") { "nsis,msi" } else { $Bundle }
-Invoke-Native "npx.cmd" @("--no-install", "tauri", "build", "--bundles", $BundleArgs)
+$TauriBuildArgs = @("--no-install", "tauri", "build", "--bundles", $BundleArgs)
+if ($TestInstaller) {
+  $TestConfig = Join-Path $Root "src-tauri\tauri.test.conf.json"
+  if (-not (Test-Path -LiteralPath $TestConfig)) {
+    throw "The isolated test installer configuration is missing: $TestConfig"
+  }
+  $TauriBuildArgs += @("--config", $TestConfig)
+}
+if ($StableLibtorrent) {
+  $TauriBuildArgs += @("--features", "stable-libtorrent-component")
+}
+if ($UnsignedPreflight) {
+  $PreflightConfig = Join-Path $Root "src-tauri\tauri.stable-preflight.conf.json"
+  if (-not (Test-Path -LiteralPath $PreflightConfig -PathType Leaf)) {
+    throw "Unsigned stable preflight configuration is missing."
+  }
+  $TauriBuildArgs += @("--config", $PreflightConfig)
+}
+$PreviousTestEdition = $env:CDM_TEST_EDITION
+try {
+  $env:CDM_TEST_EDITION = if ($TestInstaller) { "1" } else { "0" }
+  Invoke-Native "npx.cmd" $TauriBuildArgs
+} finally {
+  $env:CDM_TEST_EDITION = $PreviousTestEdition
+}
 
 & (Join-Path $PSScriptRoot "report-windows-size.ps1")
 if ($LASTEXITCODE -ne 0 -or -not $?) { throw "The Windows size report could not be generated." }
 
 $RawExecutable = Join-Path $TauriTargetRoot "release\clear-download-manager.exe"
 if (Test-Path $RawExecutable) {
-  # A cold first launch can spend several seconds initializing WebView2 and
-  # registering the optional native extension host before SQLite is created.
+  # A cold first launch can spend several seconds initializing WebView2.
   # Keep the smoke deterministic without masking real startup failures.
-  & (Join-Path $PSScriptRoot "smoke-test-installed-beta.ps1") -Executable $RawExecutable -Seconds 20
+  & (Join-Path $PSScriptRoot "smoke-test-installed-beta.ps1") -Executable $RawExecutable -Seconds 20 -TestEdition:$TestInstaller
   if ($LASTEXITCODE -ne 0 -or -not $?) { throw "The freshly compiled executable failed the startup smoke test." }
 }
 else {
@@ -234,6 +270,8 @@ $Report = [ordered]@{
   version = $Version
   buildId = $BuildId
   bundle = $Bundle
+  unsignedPreflight = [bool]$UnsignedPreflight
+  componentCatalogVersion = if ($StableLibtorrent) { 2 } else { 1 }
   sourceDirectory = $Root
   rust = Get-NativeVersion "rustc"
   cargo = Get-NativeVersion "cargo"
@@ -264,14 +302,16 @@ $PreferredInstaller = $Copied | Where-Object Extension -eq '.exe' | Select-Objec
 if (-not $PreferredInstaller) { $PreferredInstaller = $Copied | Where-Object Extension -eq '.msi' | Select-Object -First 1 }
 if (-not $PreferredInstaller) { throw "No installable NSIS/MSI artifact is available after the build." }
 $InstallerKind = if ($PreferredInstaller.Extension -eq '.exe') { 'NSIS' } else { 'MSI' }
+$ExpectedWindowTitle = if ($TestInstaller) { 'Clear Download Manager Test' } else { 'Clear Download Manager' }
 @"
 INSTALL ONLY THIS FILE ($InstallerKind):
 $($PreferredInstaller.Name)
 
-Expected visible stamp inside the app:
-v$Version - $BuildId
+Expected window title: $ExpectedWindowTitle
+Expected version in Settings > Updates: v$Version
+Build ID in build-report.json: $BuildId
 
-If that stamp is absent, an older installer was opened.
+If the title or version differs, an older or different installation was opened.
 "@ | Set-Content (Join-Path $Output "INSTALL_THIS_BUILD.txt") -Encoding UTF8
 
 Write-Host "Clean beta generated in $Output" -ForegroundColor Green

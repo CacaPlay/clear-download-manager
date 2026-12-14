@@ -8,10 +8,10 @@ const rust = fs.readdirSync('src-tauri/src', { recursive: true })
   .sort((a, b) => (a === 'lib.rs' ? -1 : b === 'lib.rs' ? 1 : a.localeCompare(b)))
   .map((file) => fs.readFileSync(`src-tauri/src/${file}`, 'utf8'))
   .join('\n');
-const manager = read('app-ui/download-manager/index.js');
+const actions = read('app-ui/download-manager/actions.js');
 const dialogs = read('app-ui/download-manager/view/dialogs.js');
 const shared = read('app-ui/download-manager/view/shared.js');
-const styles = read('app-ui/download-manager/styles.css');
+const styles = read('app-ui/download-manager/styles/03-components.css');
 const failures = [];
 const checks = [];
 
@@ -36,17 +36,17 @@ check('La eliminación rechaza ParentDir', has(rust, 'std::path::Component::Pare
 check('La eliminación impide borrar la raíz administrada', has(rust, 'No se permite eliminar la carpeta administrada completa'));
 check('La eliminación rechaza enlaces simbólicos', has(rust, 'file_type().is_symlink()') && has(rust, 'No se seguirá un enlace simbólico'));
 check('La eliminación de carpetas no sigue enlaces internos', has(rust, 'fn remove_directory_tree_without_following_links'));
-check('La tarea activa se detiene antes de eliminar', /fn delete_download_job[\s\S]{0,1800}stop_job_internal\(id, false, &state\)[\s\S]{0,500}wait_for_job_idle/.test(rust));
+check('La tarea activa se detiene antes de eliminar', /fn delete_download_job[\s\S]{0,1800}stop_job_for_deletion\(id, &state\)[\s\S]{0,500}schedule_job_deletion_after_idle/.test(rust) && has(rust, "WHEN ?4=1 THEN 'deleting'"));
 check('El borrado de SQLite usa transacción y cascada', /fn delete_download_job[\s\S]{0,4200}\.transaction\(\)[\s\S]{0,1200}DELETE FROM jobs WHERE id=\?1/.test(rust));
 check('Una programación no arranca trabajos cancelados', has(rust, 'if affected == 0') && has(rust, 'ya está completada, cancelada o eliminada'));
-check('La cancelación programada desactiva ejecuciones futuras', /fn execute_scheduled_action[\s\S]{0,7600}UPDATE download_schedules SET enabled=0/.test(rust));
+check('La detención programada conserva los parciales', has(rust, '"pause" | "cancel" =>') && has(rust, "SET status='paused',cancel_cleanup=0"));
 check('El programador agrupa recursos sin exceder el límite de argumentos', has(rust, 'struct SchedulerRuntime') && /fn execute_scheduled_action\(\s*db_path: &Path,\s*runtime: &SchedulerRuntime,/.test(rust));
 check('Rust prueba la protección y eliminación administrada', ['managed_storage_validation_rejects_root_escape_and_parent_segments', 'managed_storage_removal_keeps_unrelated_files', 'completed_torrent_directory_is_not_reported_as_partial'].every((token) => has(rust, token)));
 check('Los comandos están registrados en Tauri', ['job_storage_preview,', 'emergency_stop_job,', 'delete_download_job,'].every((token) => has(rust, token)));
 check('La interfaz muestra rutas antes de borrar', has(dialogs, 'Archivo o carpeta final') && has(dialogs, 'Temporales relacionados') && has(dialogs, 'Raíz administrada'));
-check('Eliminar almacenamiento exige confirmación explícita', has(dialogs, 'data-dm-delete-storage-ack') && has(manager, "[data-dm-delete-storage-ack]") && has(manager, 'button.disabled = !event.currentTarget.checked'));
+check('Eliminar almacenamiento exige confirmación explícita', has(dialogs, 'data-dm-delete-storage-ack') && has(actions, "[data-dm-delete-storage-ack]") && has(actions, 'button.disabled = !event.currentTarget.checked'));
 check('La interfaz ofrece las dos eliminaciones reales', has(dialogs, 'Solo de Clear Download Manager') && has(dialogs, 'Clear Download Manager y almacenamiento'));
-check('La interfaz invoca los comandos nuevos', has(manager, "'job_storage_preview'") && has(manager, "'emergency_stop_job'") && has(manager, "'delete_download_job'"));
+check('La interfaz invoca los comandos nuevos', has(actions, "'job_storage_preview'") && has(actions, "'emergency_stop_job'") && has(actions, "'delete_download_job'"));
 check('Completadas no muestran detención de emergencia', has(shared, "const cancellableStatuses = new Set(['running', 'queued', 'paused', 'failed'])"));
 check('Todas las tareas normales permiten eliminar registro', has(shared, 'data-dm-delete-job'));
 check('El diálogo es responsive', has(styles, '.dm-delete-options') && has(styles, '@media(max-width:720px)'));

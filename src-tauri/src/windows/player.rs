@@ -11,8 +11,13 @@ pub(crate) async fn build_media_player_window(
     crate::subwindows::run_on_main_thread(app.clone(), move || {
         let (width, height, min_width, min_height) =
             crate::subwindows::remembered_window_size(&app, "player", 1470.0, 900.0, 880.0, 520.0);
+        let title = if crate::commands::settings::application_ui_locale(&app) == "es" {
+            "Reproductor · Clear Download Manager"
+        } else {
+            "Player · Clear Download Manager"
+        };
         let window = WebviewWindowBuilder::new(&app, "player", url)
-            .title("Reproductor · Clear Download Manager")
+            .title(title)
             .inner_size(width, height)
             .min_inner_size(min_width, min_height)
             .center()

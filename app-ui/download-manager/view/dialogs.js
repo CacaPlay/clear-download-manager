@@ -1,3 +1,6 @@
+import { httpRenewalLabels } from '../http-renewal.js';
+import { canReviewTorrentSource, currentTorrentPreview, displayTorrentSource, torrentFileCopy, torrentFileListMarkup } from './torrent-files.js';
+import { MAX_BATCH_TEXT } from '../batch-links.js';
 import { escapeHtml } from '../core/model.js';
 import { dmFileAsset, dmIcon, dmPlaylistLogo } from './icons.js';
 import { dialogShell, updateProgressMarkup } from './shared.js';
@@ -43,18 +46,35 @@ export function videoSearchDialog(state) {
   return dialogShell('video-search', 'Buscar vídeos', body);
 }
 
+export function batchLinksDialog(state) {
+  const reviewed = state.batchLinkReview;
+  const list = (reviewed?.links || []).map((url, index) => `<button type="button" class="dm-secondary-button" data-dm-batch-prepare="${index}" title="${escapeHtml(url)}">Preparar: ${escapeHtml(url.length > 90 ? url.slice(0, 90) + '…' : url)}</button>`).join('');
+  const summary = reviewed ? `<p role="status" data-dm-batch-status>${reviewed.links.length} listos para revisar · ${reviewed.duplicates} repetidos · ${reviewed.invalid} no válidos · ${reviewed.skipped} sobre el límite</p>` : '';
+  return dialogShell('batch-links', 'Revisar varios enlaces',
+    `<label>Un enlace HTTP o HTTPS por línea <textarea class="dm-input" rows="6" maxlength="${MAX_BATCH_TEXT}" data-dm-batch-text>${escapeHtml(state.batchLinkText || '')}</textarea></label><p>La revisión no descarga nada. Prepara cada enlace para elegir qué hacer con él.</p>${summary}${list ? `<div class="dm-modal-form">${list}</div>` : ''}`,
+    '<button type="button" data-dm-modal-close>Cerrar</button><button type="button" class="dm-primary-button" data-dm-batch-review>Revisar enlaces</button>');
+}
+
 export function torrentDialog(state) {
-  const source = escapeHtml(state.torrentSource || '');
+  const source = escapeHtml(state.browserTorrentLabel || displayTorrentSource(state.torrentSource));
+  const t = torrentFileCopy(state.locale);
+  const busy = Boolean(state.torrentBusy || state.torrentFilesBusy);
+  const disabled = busy ? ' disabled' : '';
+  const activePreview = currentTorrentPreview(state.torrentSource, state.torrentFilesPreview);
+  const canReview = canReviewTorrentSource(state.torrentSource);
+  const sourcePending = activePreview && !state.torrentSelectedFiles.size;
   const body = `<section class="dm-torrent-dialog">
-      <div class="dm-torrent-intro"><span>${dmIcon('magnet', 24)}</span><p>Pega un enlace magnet o selecciona un archivo .torrent para añadirlo.</p></div>
-      <label class="dm-torrent-source"><span>ENLACE MAGNET O ARCHIVO .TORRENT</span><div>${dmIcon('link')}<input id="dm-torrent-source" value="${source}" placeholder="Pega un enlace magnet aquí o elige un archivo .torrent…" autocomplete="off" spellcheck="false"><button type="button" class="dm-torrent-icon-action" data-dm-choose-torrent title="Elegir archivo torrent" aria-label="Elegir archivo torrent">${dmIcon('folder')}</button><button type="button" class="dm-torrent-icon-action" data-dm-paste-torrent title="Pegar enlace magnet" aria-label="Pegar enlace magnet">${dmIcon('clipboard')}</button></div></label>
+      <div class="dm-torrent-source"><label for="dm-torrent-source">${t.input}</label><div class="dm-torrent-source-controls"><div class="dm-torrent-source-field">${dmIcon('link', 17)}<input id="dm-torrent-source" value="${source}" placeholder="${t.placeholder}" autocomplete="off" spellcheck="false"${disabled}></div><button type="button" class="dm-torrent-icon-action" data-dm-choose-torrent title="${t.choose}" aria-label="${t.choose}"${disabled}>${dmIcon('folder', 19)}</button><button type="button" class="dm-torrent-icon-action" data-dm-paste-torrent title="${t.paste}" aria-label="${t.paste}"${disabled}>${dmIcon('clipboard', 19)}</button></div></div>
+      <div class="dm-torrent-file-toolbar" data-dm-torrent-file-toolbar${canReview && !activePreview ? '' : ' hidden'}><button type="button" data-dm-review-torrent-files${!canReview ? ' disabled' : disabled}>${state.torrentFilesBusy ? t.reviewing : t.review}</button></div>
+      <p data-dm-torrent-files-error role="alert"${state.torrentFilesError ? '' : ' hidden'}>${escapeHtml(state.torrentFilesError || '')}</p>
+      ${torrentFileListMarkup(state)}
     </section>`;
-  const footer = `<button data-dm-modal-close>Cancelar</button><button class="dm-primary-button" data-dm-queue-torrent ${state.torrentBusy ? 'disabled' : ''}>${state.torrentBusy ? 'Añadiendo…' : 'Añadir a la cola'}</button>`;
-  return dialogShell('torrent', 'Nueva descarga torrent', body, footer);
+  const footer = `<button type="button" data-dm-modal-close>${t.cancel}</button><button type="button" class="dm-primary-button" data-dm-queue-torrent ${busy || sourcePending || state.torrentSelectionStale ? 'disabled' : ''}>${state.torrentBusy ? (state.torrentAdoption ? t.reuseCopying : t.pending) : (state.torrentAdoption ? t.reuseAdd : t.add)}</button>`;
+  return dialogShell('torrent', t.title, body, footer);
 }
 
 export function cancelDialog(job) {
-  const body = `<div class="dm-cancel-copy">${dmIcon('shield', 38)}<strong>Cancelar “${escapeHtml(job?.title || 'esta descarga')}”</strong><p>Se detendrán de forma segura los procesos y reintentos pendientes. Elige qué hacer con los datos parciales.</p></div><div class="dm-cancel-options"><button data-dm-confirm-cancel="keep" data-job-id="${job?.id}"><span>${dmIcon('pause')}</span><strong>Cancelar y conservar</strong><small>Mantiene fragmentos y temporales para recuperación manual.</small></button><button class="is-danger" data-dm-confirm-cancel="delete" data-job-id="${job?.id}"><span>${dmIcon('trash')}</span><strong>Cancelar y limpiar</strong><small>Elimina únicamente los temporales administrados cuando el proceso termine.</small></button></div>`;
+  const body = `<div class="dm-cancel-copy">${dmIcon('shield', 38)}<strong>Cancelar “${escapeHtml(job?.title || 'esta descarga')}”</strong><p>Se detendrán de forma segura los procesos y reintentos pendientes. Elige qué hacer con los datos parciales.</p></div><div class="dm-cancel-options"><button data-dm-confirm-cancel="keep" data-job-id="${job?.id}"><span>${dmIcon('pause')}</span><strong>Pausar y conservar</strong><small>Puedes reanudar la descarga desde la lista.</small></button><button class="is-danger" data-dm-confirm-cancel="delete" data-job-id="${job?.id}"><span>${dmIcon('trash')}</span><strong>Cancelar y limpiar</strong><small>Elimina únicamente los temporales administrados cuando el proceso termine.</small></button></div>`;
   return dialogShell('cancel', 'Cancelar descarga', body, `<button data-dm-modal-close>Volver</button>`);
 }
 
@@ -163,8 +183,19 @@ export function feedbackDialog() {
 
 export function scheduleDialog(job) {
   const available = Boolean(job?.id);
-  const body = `<div class="dm-schedule-form"><p>${available ? `Programa una acción local para <strong>${escapeHtml(job.title)}</strong>.` : '<strong>Selecciona primero una descarga.</strong> La programación se vincula a un trabajo concreto para evitar tareas sin efecto.'}</p><label>Acción<select id="dm-schedule-action" ${available ? '' : 'disabled'}><option value="resume">Iniciar o reanudar</option><option value="pause">Pausar</option><option value="cancel">Cancelar</option></select></label><label>Fecha y hora<input id="dm-schedule-at" type="datetime-local" ${available ? '' : 'disabled'}></label><label class="dm-switch-row"><span>Repetir diariamente</span><input id="dm-schedule-repeat" type="checkbox" ${available ? '' : 'disabled'}></label></div>`;
+  const body = `<div class="dm-schedule-form"><p>${available ? `Programa una acción local para <strong>${escapeHtml(job.title)}</strong>.` : '<strong>Selecciona primero una descarga.</strong> La programación se vincula a un trabajo concreto para evitar tareas sin efecto.'}</p><label>Acción<select id="dm-schedule-action" ${available ? '' : 'disabled'}><option value="resume">Iniciar o reanudar</option><option value="pause">Pausar</option></select></label><label>Fecha y hora<input id="dm-schedule-at" type="datetime-local" ${available ? '' : 'disabled'}></label><label class="dm-switch-row"><span>Repetir diariamente</span><input id="dm-schedule-repeat" type="checkbox" ${available ? '' : 'disabled'}></label></div>`;
   return dialogShell('schedule', 'Programar tarea', body, `<button data-dm-modal-close>Cancelar</button><button class="dm-primary-button" data-dm-save-schedule data-job-id="${job?.id || ''}" ${available ? '' : 'disabled'}>Guardar tarea</button>`);
+}
+
+export function renewHttpDialog(job, locale) {
+  const copy = httpRenewalLabels(locale);
+  const body = `<form class="dm-rename-form" id="dm-http-renew" data-dm-http-renew-form="${job?.id || ''}">
+    <p>${copy.body}</p>
+    <label for="dm-http-replacement">${copy.url}</label>
+    <input id="dm-http-replacement" name="replacement" type="url" autocomplete="off" spellcheck="false" maxlength="8192" required>
+    <small role="status" data-dm-http-renew-status></small>
+  </form>`;
+  return dialogShell('http-renew', copy.title, body, `<button type="button" data-dm-modal-close>Cancelar</button><button type="submit" class="dm-primary-button" form="dm-http-renew" data-dm-http-renew-submit>${copy.submit}</button>`);
 }
 
 export function recoveryDialog(state, job) {

@@ -1,4 +1,4 @@
-# Clear Download Manager Extension 1.0.0
+# Clear Download Manager Extension
 
 Chromium extension for sending video, audio, playlists, images and links to
 Clear Download Manager 1.0.x. Public distribution is available from the
@@ -33,6 +33,13 @@ New installations start in **Automatic** mode. Capture ignores private windows,
 checks available capabilities and cancels a browser action only after CDM accepts
 it. If the result is uncertain, the extension asks for review instead of blindly
 resuming a possible duplicate transfer.
+
+For public HTTP(S) `.torrent` downloads, a compatible CDM with **Torrent Engine**
+opens **Torrents** and displays the verified file list before anything is queued.
+The browser copy is cancelled only after that list opens. If the component is
+missing, the bridge is older, or the server needs a browser login or returns
+an invalid manifest, the browser keeps the original download. No new host
+permissions or browser cookies are needed. Private downloads are not transferred.
 
 ## Development and validation
 

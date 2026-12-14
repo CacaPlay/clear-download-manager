@@ -4,6 +4,8 @@ export const runtimeState = {
   preferences: loadDownloadManagerPreferences(),
   locale: 'es',
   modal: '',
+  batchLinkText: '',
+  batchLinkReview: null,
   modalJobId: null,
   modalNewsId: '',
   modalNewsImage: '',
@@ -25,6 +27,12 @@ export const runtimeState = {
   deleteBusy: false,
   torrentSource: '',
   torrentBusy: false,
+  torrentFilesPreview: null,
+  torrentSelectedFiles: new Set(),
+  torrentFilesBusy: false,
+  torrentFilesError: '',
+  torrentSelectionStale: false,
+  torrentFilesRequest: 0,
   addMenuOpen: false,
   rowMenuJobId: null,
   rowMenuPosition: null,
@@ -74,10 +82,7 @@ export const searchState = {
   timer: 0,
   inFlight: false,
   queued: null,
-  cache: new Map(),
-  remoteQuery: '',
-  remoteResults: [],
-  remoteExpiresAt: 0
+  cache: new Map()
 };
 
 export const thumbnailState = {

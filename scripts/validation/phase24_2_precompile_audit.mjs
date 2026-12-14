@@ -58,7 +58,6 @@ const dmStyles = read('app-ui/download-manager/styles.css');
 
 const appLockBlock = cargoPackageBlock(cargoLock, 'clear-download-manager');
 const expectedAppVersion = packageJson.version;
-const expectedExtensionVersion = '1.0.0';
 const tauriLockBlock = cargoPackageBlock(cargoLock, 'tauri');
 const httpRangeLockBlock = cargoPackageBlock(cargoLock, 'http-range');
 
@@ -96,7 +95,8 @@ check('Gate nativo conserva fmt, check, test y Clippy estrictos', rustGate.inclu
   && rustGate.includes('"check", "--locked", "--all-targets"')
   && rustGate.includes('"test", "--locked", "--lib"')
   && rustGate.includes('"clippy", "--locked", "--all-targets", "--", "-D", "warnings"'));
-check('Extensión oficial e ID permanecen intactos', extensionManifest.version === expectedExtensionVersion
+check('Extensión oficial e ID permanecen intactos', /^\d+\.\d+\.\d+$/.test(extensionManifest.version)
+  && extensionManifest.version_name === extensionManifest.version
   && extensionConfig.chromiumExtensionIds?.[0] === 'aonppfnabjnicjjeoofkfjofolfibggp');
 check('No hay comando retirado y la columna SQLite histórica se conserva', !rust.includes('resolve_spotify_source') && rust.includes("ALTER TABLE playlist_items ADD COLUMN spotify_url TEXT NOT NULL DEFAULT ''"));
 check('Zen Sidebar continúa como único diseño', !fs.existsSync(path.join(root, 'app-ui/download-manager/view/command-center.js')));
@@ -108,10 +108,14 @@ check('La superficie visual actual conserva sus contratos protegidos',
   && read('app-ui/player/player.js').includes('togglePlayerFullscreen'));
 check('Preview online conserva formato combinado y validación de red pública', rust.includes('fn player_online_preview_snapshot')
   && rust.includes('best[ext=mp4][protocol^=http][vcodec!=none][acodec!=none]')
-  && rust.includes('ensure_public_network_resolution(&stream)'));
+  && rust.includes('ensure_public_network_resolution(url).is_ok()')
+  && rust.includes('parse_public_http_url(raw, "El flujo temporal no es válido")')
+  && rust.includes('.then(|| safe_stream(&first_string(primary, &["url"])))')
+  && rust.includes('quality.url = safe_stream(&quality.url)?.to_string()')
+  && rust.includes('quality.audio_url = safe_stream(&quality.audio_url)?.to_string()'));
 check('Reproductor mantiene autoplay e iconos reales', (main.includes('data-youtube-preview-player')
   || unified.includes('data-dm-open-player') || unified.includes('dm-player-trigger'))
-  && read('app-ui/player/player.js').includes('next.autoplay = true')
+  && /function prepareMedia\(next, src, poster = ''\) \{[\s\S]*?next\.src = src;[\s\S]*?next\.load\(\);\s*void startPlayback\(next, generation, \{ allowMutedFallback: false \}\);/.test(read('app-ui/player/player.js'))
   && read('app-ui/player/player.js').includes('await element.play()')
   && read('app-ui/player/player.js').includes('const ICONS =')
   && !read('app-ui/player/player.js').includes("'Ⅱ'"));

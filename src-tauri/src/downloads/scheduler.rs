@@ -1,8 +1,7 @@
 use crate::{
-    cleanup_managed_paths_when_idle, deduplicate_storage_paths, fail_torrent_job,
-    job_uses_legacy_removed_provider, kill_process_tree, legacy_removed_provider_error,
-    run_download_worker, run_media_worker, run_torrent_worker, terminate_external_processes,
-    wait_for_external_processes_idle, ExternalProcessRegistry, MediaRuntimePaths,
+    fail_torrent_job, job_uses_legacy_removed_provider, kill_process_tree,
+    legacy_removed_provider_error, run_download_worker, run_media_worker, run_torrent_worker,
+    terminate_external_processes, ExternalProcessRegistry, MediaRuntimePaths,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -108,8 +107,10 @@ pub(crate) struct SchedulerRuntime {
     pub(crate) external_processes: ExternalProcessRegistry,
     pub(crate) media_runtime: Arc<Mutex<Option<MediaRuntimePaths>>>,
     pub(crate) aria2_path: Arc<Mutex<Option<PathBuf>>>,
-    pub(crate) managed_root: PathBuf,
 }
+
+const PAUSE_SCHEDULED_JOB: &str =
+    "UPDATE jobs SET status='paused',cancel_cleanup=0,detail='Pausada por el programador',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('queued','running')";
 
 fn execute_scheduled_action(
     db_path: &Path,
@@ -120,30 +121,6 @@ fn execute_scheduled_action(
     let connection = Connection::open(db_path).map_err(|error| error.to_string())?;
     let is_media = scheduled_job_is_media(&connection, job_id);
     let is_torrent = scheduled_job_is_torrent(&connection, job_id);
-    let direct_temp = connection
-        .query_row(
-            "SELECT temp_path FROM download_jobs WHERE job_id=?1",
-            params![job_id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    let media_destination = connection
-        .query_row(
-            "SELECT destination_dir FROM media_jobs WHERE job_id=?1",
-            params![job_id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    let torrent_destination = connection
-        .query_row(
-            "SELECT destination_dir FROM torrent_jobs WHERE job_id=?1",
-            params![job_id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
     match action {
         "resume" => {
             if job_uses_legacy_removed_provider(&connection, job_id)? {
@@ -203,15 +180,12 @@ fn execute_scheduled_action(
                 );
             }
         }
-        "pause" => {
-            connection
-                .execute(
-                    "UPDATE jobs SET status='paused',detail='Pausada por el programador',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('queued','running')",
-                    params![job_id],
-                )
+        // Existing cancel schedules stop transfers, but never erase their partials.
+        "pause" | "cancel" => {
+            let affected = connection
+                .execute(PAUSE_SCHEDULED_JOB, params![job_id])
                 .map_err(|error| error.to_string())?;
-            drop(connection);
-            if is_media || is_torrent {
+            if affected != 0 && (is_media || is_torrent) {
                 if let Ok(active) = runtime.active_media_pids.lock() {
                     if let Some(pid) = active.get(&job_id).copied().filter(|pid| *pid > 0) {
                         kill_process_tree(pid);
@@ -219,80 +193,6 @@ fn execute_scheduled_action(
                 }
                 terminate_external_processes(&runtime.external_processes, job_id);
             }
-        }
-        "cancel" => {
-            connection
-                .execute(
-                    "UPDATE jobs SET status='cancelled',cancel_cleanup=1,detail='Cancelada por el programador',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status<>'completed'",
-                    params![job_id],
-                )
-                .map_err(|error| error.to_string())?;
-            connection
-                .execute(
-                    "UPDATE download_jobs SET speed_bps=0,eta_seconds=0,updated_at=CURRENT_TIMESTAMP WHERE job_id=?1",
-                    params![job_id],
-                )
-                .map_err(|error| error.to_string())?;
-            connection
-                .execute(
-                    "UPDATE media_jobs SET speed_bps=0,eta_seconds=0,updated_at=CURRENT_TIMESTAMP WHERE job_id=?1",
-                    params![job_id],
-                )
-                .map_err(|error| error.to_string())?;
-            connection
-                .execute(
-                    "UPDATE torrent_jobs SET speed_bps=0,eta_seconds=0,updated_at=CURRENT_TIMESTAMP WHERE job_id=?1",
-                    params![job_id],
-                )
-                .map_err(|error| error.to_string())?;
-            connection
-                .execute(
-                    "UPDATE playlist_items SET status='cancelled' WHERE job_id=?1 AND status<>'completed'",
-                    params![job_id],
-                )
-                .map_err(|error| error.to_string())?;
-            connection
-                .execute(
-                    "UPDATE download_schedules SET enabled=0,updated_at=CURRENT_TIMESTAMP WHERE job_id=?1 AND enabled=1",
-                    params![job_id],
-                )
-                .map_err(|error| error.to_string())?;
-            drop(connection);
-            if is_media || is_torrent {
-                if let Ok(active) = runtime.active_media_pids.lock() {
-                    if let Some(pid) = active.get(&job_id).copied().filter(|pid| *pid > 0) {
-                        kill_process_tree(pid);
-                    }
-                }
-                terminate_external_processes(&runtime.external_processes, job_id);
-            }
-            let _ = wait_for_external_processes_idle(
-                &runtime.external_processes,
-                job_id,
-                Duration::from_secs(15),
-            );
-            let mut partial_paths = Vec::new();
-            if let Some(path) = direct_temp.map(PathBuf::from) {
-                partial_paths.push((path, false));
-            }
-            if let Some(path) = torrent_destination.map(PathBuf::from) {
-                partial_paths.push((path, true));
-            } else if let Some(destination) = media_destination {
-                partial_paths.push((
-                    PathBuf::from(destination)
-                        .join(".cdm-work")
-                        .join(format!("job-{job_id}")),
-                    true,
-                ));
-            }
-            cleanup_managed_paths_when_idle(
-                job_id,
-                runtime.active_downloads.clone(),
-                runtime.active_media_pids.clone(),
-                runtime.external_processes.clone(),
-                runtime.managed_root.clone(),
-                deduplicate_storage_paths(partial_paths),
-            );
         }
         _ => return Err("Acción programada desconocida".into()),
     }

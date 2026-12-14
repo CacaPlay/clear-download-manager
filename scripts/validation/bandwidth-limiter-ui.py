@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import http.server
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -28,7 +29,7 @@ results: list[dict[str, object]] = []
 
 try:
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
+        browser = playwright.chromium.launch(headless=True, executable_path=os.environ.get("CDM_PW_BINARY"))
         for theme in ("dark", "light"):
             page = browser.new_page(viewport={"width": 1100, "height": 760})
             errors: list[str] = []
@@ -44,6 +45,10 @@ try:
             page.locator('[data-settings-category="downloads"]').click()
             page.wait_for_selector(".settings-bandwidth-section")
 
+            toggle = page.locator("[data-bandwidth-profile-toggle]").bounding_box()
+            field = page.locator("#bandwidth-limit-select").bounding_box()
+            if abs(toggle["y"] + toggle["height"]/2 - field["y"] - field["height"]/2) > 2 or toggle["x"] < field["x"] + field["width"] + 6:
+                errors.append("El botón rápido no está separado y alineado con el selector")
             selector = page.locator("#bandwidth-limit-select")
             selector.select_option("1000000")
             page.wait_for_timeout(80)

@@ -145,13 +145,16 @@ pub(crate) fn mark_http_finalizing(
     db_path: &Path,
     id: i64,
     lease: &HttpLease,
+    verified_bytes: u64,
 ) -> Result<(), String> {
     let connection = Connection::open(db_path).map_err(|error| error.to_string())?;
     configure_connection(&connection).map_err(|error| error.to_string())?;
+    let verified_bytes =
+        i64::try_from(verified_bytes).map_err(|_| "El archivo supera el tamaño admitido")?;
     let changed = connection
         .execute(
-            "UPDATE download_jobs SET finalization_state='finalizing',speed_bps=0,eta_seconds=NULL,updated_at=CURRENT_TIMESTAMP WHERE job_id=?1 AND ownership_generation=?2 AND ownership_token=?3",
-            params![id, lease.generation, lease.token],
+            "UPDATE download_jobs SET finalization_state='finalizing',downloaded_bytes=?4,total_bytes=?4,remote_size=?4,speed_bps=0,eta_seconds=NULL,updated_at=CURRENT_TIMESTAMP WHERE job_id=?1 AND ownership_generation=?2 AND ownership_token=?3 AND EXISTS (SELECT 1 FROM jobs WHERE id=?1 AND status='running')",
+            params![id, lease.generation, lease.token, verified_bytes],
         )
         .map_err(|error| error.to_string())?;
     if changed != 1 || !http_lease_is_current(&connection, id, lease)? {
@@ -198,7 +201,16 @@ pub(crate) fn strong_etag(response: &reqwest::blocking::Response) -> Option<Stri
         .get(ETAG)
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
-        .filter(|value| value.starts_with('"') && !value.starts_with("W/"))
+        .filter(|value| {
+            value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .is_some_and(|opaque| {
+                    opaque
+                        .bytes()
+                        .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
+                })
+        })
         .map(str::to_string)
 }
 
@@ -273,57 +285,84 @@ pub(crate) fn remote_download_probe(parsed: &Url) -> Result<RemoteDownloadProbe,
         .build()
         .map_err(|error| format!("No se pudo preparar la comprobación del archivo: {error}"))?;
 
+    probe_with_client(parsed, &client)
+}
+
+fn probe_with_client(parsed: &Url, client: &Client) -> Result<RemoteDownloadProbe, String> {
+    use super::response_classification::is_html_content_type_for_queue;
+
     let head = client
         .head(parsed.clone())
         .header("Accept", "*/*")
         .header("Accept-Encoding", "identity")
         .send();
+    let mut head_is_html = false;
     if let Ok(response) = head {
-        if response.status().is_success()
+        head_is_html = response_content_type(&response).is_some_and(is_html_content_type_for_queue);
+        if !head_is_html
+            && response.status().is_success()
             && (response.headers().contains_key(CONTENT_TYPE)
+                || response.headers().contains_key(CONTENT_DISPOSITION)
                 || response.headers().contains_key(CONTENT_LENGTH)
                 || response.headers().contains_key(CONTENT_RANGE))
         {
-            return remote_download_probe_from_response(response);
+            return remote_download_probe_from_response(response, false);
         }
     }
 
-    let ranged = client
-        .get(parsed.clone())
-        .header("Accept", "*/*")
-        .header("Accept-Encoding", "identity")
-        .header(RANGE, "bytes=0-0")
-        .send();
-    if let Ok(response) = ranged {
-        if response.status().is_success()
-            && (response.headers().contains_key(CONTENT_TYPE)
-                || response.headers().contains_key(CONTENT_LENGTH)
-                || response.headers().contains_key(CONTENT_RANGE))
-        {
-            return remote_download_probe_from_response(response);
+    // A successful HEAD that reports HTML is not authoritative: some hosts
+    // send the download only on a normal GET. Skip RANGE in that case so an
+    // interstitial returned only to HEAD/range cannot block a valid file.
+    if !head_is_html {
+        let ranged = client
+            .get(parsed.clone())
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity")
+            .header(RANGE, "bytes=0-2047")
+            .send();
+        if let Ok(response) = ranged {
+            if response.status().is_success()
+                && (response.status() == StatusCode::OK
+                    || response_content_range(&response).is_some_and(|range| range.start == 0))
+            {
+                let probe = remote_download_probe_from_response(response, true);
+                if let Ok(probe) = probe {
+                    if !probe
+                        .content_type
+                        .as_deref()
+                        .is_some_and(is_html_content_type_for_queue)
+                        && (probe.content_type.is_some()
+                            || probe.content_disposition.is_some()
+                            || probe.content_length.is_some())
+                    {
+                        return Ok(probe);
+                    }
+                }
+            }
         }
     }
-
-    // Some document/object stores reject HEAD and byte-range probes with 400,
-    // while a normal GET is a valid download.  Read headers only and drop the
-    // body; this does not persist or consume the file in the application.
     let response = client
         .get(parsed.clone())
         .header("Accept", "*/*")
         .header("Accept-Encoding", "identity")
         .send()
         .map_err(|error| format!("No se pudo inspeccionar el archivo remoto: {error}"))?;
-    if response.status().is_success() {
-        return remote_download_probe_from_response(response);
+    if matches!(response.status().as_u16(), 401 | 403 | 404 | 410) {
+        return Err(format!("http_probe_status:{}", response.status().as_u16()));
     }
-    Err(format!(
-        "El servidor respondió {} al inspeccionar el archivo",
-        response.status()
-    ))
+    remote_download_probe_from_response(response, true)
+}
+
+fn response_content_type(response: &reqwest::blocking::Response) -> Option<&str> {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
 }
 
 fn remote_download_probe_from_response(
-    response: reqwest::blocking::Response,
+    mut response: reqwest::blocking::Response,
+    inspect_prefix: bool,
 ) -> Result<RemoteDownloadProbe, String> {
     if !response.status().is_success() {
         return Err(format!(
@@ -340,24 +379,53 @@ fn remote_download_probe_from_response(
         .get(CONTENT_DISPOSITION)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let content_length = response
-        .headers()
-        .get(CONTENT_RANGE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit('/').next())
-        .and_then(|value| value.parse::<u64>().ok())
-        .or_else(|| response.content_length());
+    let mut content_type = response_content_type(&response).map(str::to_string);
+    let content_length = remote_probe_content_length(
+        response.status() == StatusCode::PARTIAL_CONTENT,
+        response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok()),
+        response
+            .headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()),
+    );
+    // Read at most 2 KiB from GET. Ignore read errors here: the worker
+    // verifies the actual response and complete artifact again.
+    if inspect_prefix
+        && !content_type
+            .as_deref()
+            .is_some_and(super::response_classification::is_html_content_type_for_queue)
+        && (response.status() != StatusCode::PARTIAL_CONTENT
+            || response_content_range(&response).is_some_and(|range| range.start == 0))
+    {
+        let mut prefix = Vec::with_capacity(2048);
+        let _ = response.by_ref().take(2048).read_to_end(&mut prefix);
+        if bytes_look_like_html(&prefix) {
+            content_type = Some("text/html".into());
+        }
+    }
     Ok(RemoteDownloadProbe {
         final_url,
         content_disposition,
         content_type,
         content_length,
     })
+}
+
+fn remote_probe_content_length(
+    partial: bool,
+    content_range: Option<&str>,
+    content_length: Option<&str>,
+) -> Option<u64> {
+    if partial {
+        // A range request's Content-Length describes only the returned slice.
+        content_range.and_then(parse_content_range)?.total
+    } else {
+        // The header also works for HEAD, where there is no response body.
+        content_length?.parse().ok()
+    }
 }
 
 fn sanitize_http_diagnostic(message: &str) -> String {
@@ -431,6 +499,8 @@ pub(crate) fn http_failure_detail(message: &str) -> &'static str {
         || lower.contains("504")
     {
         "Servidor No Disponible · vuelve a intentarlo en unos momentos"
+    } else if lower.contains("http_resume_") || lower.contains("http 416") {
+        "No se pudo confirmar el mismo archivo · parcial conservado"
     } else if lower.contains("html") || lower.contains("página web") {
         "Enlace no descargable · el servidor devolvió una página web en vez del archivo"
     } else {
@@ -464,7 +534,10 @@ pub(crate) fn fail_job(db_path: &Path, id: i64, message: &str) {
     }
 }
 
-fn verify_http_final_artifact(destination: &Path, expected_size: u64) -> Result<u64, String> {
+pub(crate) fn verify_http_final_artifact(
+    destination: &Path,
+    expected_size: u64,
+) -> Result<u64, String> {
     let metadata = fs::metadata(destination)
         .map_err(|error| format!("No existe el archivo final verificable: {error}"))?;
     if !metadata.is_file() {
@@ -492,24 +565,33 @@ fn verify_http_final_artifact(destination: &Path, expected_size: u64) -> Result<
     Ok(final_size)
 }
 
-fn load_http_finalization_record(
-    db_path: &Path,
-    id: i64,
-) -> Option<(String, PathBuf, PathBuf, Option<i64>, i64)> {
+struct HttpFinalizationRecord {
+    status: String,
+    destination: PathBuf,
+    temp_path: PathBuf,
+    total: Option<i64>,
+    downloaded: i64,
+    phase: String,
+    fingerprint: String,
+}
+
+fn load_http_finalization_record(db_path: &Path, id: i64) -> Option<HttpFinalizationRecord> {
     Connection::open(db_path).ok().and_then(|connection| {
         let _ = configure_connection(&connection);
         connection
             .query_row(
-                "SELECT jobs.status,download_jobs.destination,download_jobs.temp_path,download_jobs.total_bytes,download_jobs.downloaded_bytes FROM jobs JOIN download_jobs ON download_jobs.job_id=jobs.id WHERE jobs.id=?1",
+                "SELECT jobs.status,download_jobs.destination,download_jobs.temp_path,download_jobs.total_bytes,download_jobs.downloaded_bytes,download_jobs.finalization_state,download_jobs.representation_fingerprint FROM jobs JOIN download_jobs ON download_jobs.job_id=jobs.id WHERE jobs.id=?1",
                 params![id],
                 |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        PathBuf::from(row.get::<_, String>(1)?),
-                        PathBuf::from(row.get::<_, String>(2)?),
-                        row.get::<_, Option<i64>>(3)?,
-                        row.get::<_, i64>(4)?,
-                    ))
+                    Ok(HttpFinalizationRecord {
+                        status: row.get(0)?,
+                        destination: PathBuf::from(row.get::<_, String>(1)?),
+                        temp_path: PathBuf::from(row.get::<_, String>(2)?),
+                        total: row.get(3)?,
+                        downloaded: row.get(4)?,
+                        phase: row.get(5)?,
+                        fingerprint: row.get(6)?,
+                    })
                 },
             )
             .ok()
@@ -676,12 +758,25 @@ pub(crate) fn finalize_http_job_owned(
 }
 
 pub(crate) fn complete_verified_http_job(db_path: &Path, id: i64) -> bool {
-    let Some((status, destination, temp_path, total, downloaded)) =
-        load_http_finalization_record(db_path, id)
+    let Some(HttpFinalizationRecord {
+        status,
+        destination,
+        temp_path,
+        total,
+        downloaded,
+        phase,
+        fingerprint,
+    }) = load_http_finalization_record(db_path, id)
     else {
         return false;
     };
     if matches!(status.as_str(), "paused" | "cancelled" | "deleting") || temp_path.exists() {
+        return false;
+    }
+    if fingerprint.starts_with("http-durable-v2:")
+        && status != "completed"
+        && (phase != "finalizing" || total != Some(downloaded) || downloaded <= 0)
+    {
         return false;
     }
     let expected_size = total.filter(|value| *value > 0).unwrap_or(0) as u64;
@@ -843,24 +938,9 @@ pub(super) fn response_content_range(
         .and_then(parse_content_range)
 }
 
-pub(crate) fn response_is_unexpected_html(
-    response: &reqwest::blocking::Response,
-    destination: &Path,
-) -> bool {
-    let extension = destination
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if matches!(extension.as_str(), "html" | "htm" | "xhtml") {
-        return false;
-    }
-    response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.to_ascii_lowercase().contains("text/html"))
-        .unwrap_or(false)
+pub(crate) fn response_is_unexpected_html(response: &reqwest::blocking::Response) -> bool {
+    response_content_type(response)
+        .is_some_and(super::response_classification::is_html_content_type_for_queue)
 }
 
 pub(crate) fn should_try_curl_fallback(error: &str) -> bool {
@@ -912,6 +992,165 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn direct_probe_confirms_html_with_get_and_detects_disguised_html() {
+        // A local fixture handles a public-looking hostname; production URL
+        // checks and DNS resolver are not relaxed.
+        use reqwest::blocking::Client;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+        use std::time::Duration;
+        use url::Url;
+
+        fn check(replies: &[(&str, &str, &str)], expected_type: Option<&str>, error: Option<&str>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
+            let address = listener.local_addr().unwrap();
+            let replies: Vec<_> = replies
+                .iter()
+                .map(|(method, headers, body)| {
+                    (method.to_string(), headers.to_string(), body.to_string())
+                })
+                .collect();
+            let fixture = thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                for (method, headers, body) in replies {
+                    let started = std::time::Instant::now();
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    && started.elapsed() < Duration::from_secs(3) =>
+                            {
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(e) => panic!("missing {method} request: {e}"),
+                        }
+                    };
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut request = Vec::new();
+                    let mut byte = [0];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    let request = String::from_utf8(request).unwrap();
+                    let actual_method = request.split_whitespace().next().unwrap();
+                    assert_eq!(actual_method, method.split_whitespace().next().unwrap());
+                    assert_eq!(
+                        request.to_ascii_lowercase().contains("\r\nrange:"),
+                        method.ends_with("range")
+                    );
+                    write!(stream, "HTTP/1.1 {headers}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            let url = Url::parse(&format!(
+                "http://files.example.test:{}/asset.zip",
+                address.port()
+            ))
+            .unwrap();
+            let client = Client::builder()
+                .no_proxy()
+                .resolve("files.example.test", address)
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap();
+            let result = super::probe_with_client(&url, &client);
+            fixture.join().unwrap();
+            if let Some(marker) = error {
+                assert_eq!(result.unwrap_err(), marker);
+            } else {
+                assert_eq!(result.unwrap().content_type.as_deref(), expected_type);
+            }
+        }
+
+        check(
+            &[
+                ("HEAD", "200 OK\r\nContent-Type: text/html", ""),
+                (
+                    "GET",
+                    "200 OK\r\nContent-Type: application/zip",
+                    "PK\x03\x04zip",
+                ),
+            ],
+            Some("application/zip"),
+            None,
+        );
+        check(
+            &[
+                ("HEAD", "200 OK\r\nContent-Type: text/html", ""),
+                (
+                    "GET",
+                    "200 OK\r\nContent-Type: application/octet-stream",
+                    "<!DOCTYPE html><html>Login</html>",
+                ),
+            ],
+            Some("text/html"),
+            None,
+        );
+        check(
+            &[
+                ("HEAD", "405 Method Not Allowed", ""),
+                (
+                    "GET range",
+                    "200 OK\r\nContent-Type: application/xhtml+xml",
+                    "<html>Sign in</html>",
+                ),
+                (
+                    "GET",
+                    "200 OK\r\nContent-Type: application/zip",
+                    "PK\x03\x04zip",
+                ),
+            ],
+            Some("application/zip"),
+            None,
+        );
+        check(
+            &[
+                ("HEAD", "200 OK\r\nContent-Type: text/html", ""),
+                ("GET", "403 Forbidden", ""),
+            ],
+            None,
+            Some("http_probe_status:403"),
+        );
+        check(&[
+            ("HEAD", "405 Method Not Allowed", ""),
+            ("GET range", "206 Partial Content\r\nContent-Type: application/zip\r\nContent-Range: bytes 0-6/5000", "PK\x03\x04zip"),
+        ], Some("application/zip"), None);
+        check(
+            &[("HEAD", "200 OK\r\nContent-Type: application/zip", "")],
+            Some("application/zip"),
+            None,
+        );
+    }
+
+    #[test]
+    fn remote_probe_never_uses_partial_body_as_full_size() {
+        use super::remote_probe_content_length;
+
+        assert_eq!(
+            remote_probe_content_length(true, Some("bytes 0-0/12345"), Some("1")),
+            Some(12345)
+        );
+        assert_eq!(
+            remote_probe_content_length(true, Some("bytes 0-0/*"), Some("1")),
+            None
+        );
+        assert_eq!(
+            remote_probe_content_length(true, Some("malformed/12345"), Some("1")),
+            None
+        );
+        assert_eq!(remote_probe_content_length(true, None, Some("1")), None);
+        assert_eq!(
+            remote_probe_content_length(false, None, Some("128")),
+            Some(128)
+        );
+        assert_eq!(remote_probe_content_length(false, None, None), None);
+    }
+
+    #[test]
     fn sanitized_http_diagnostic_redacts_query_strings() {
         let diagnostic = sanitize_http_diagnostic(
             "HTTP 403 https://cdn.example.test/file?token=secret&expires=123",
@@ -942,6 +1181,41 @@ mod tests {
         fs::write(&path, b"").expect("write empty artifact");
         assert!(verify_http_final_artifact(&path, 0).is_err());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn durable_finalization_only_recovers_an_open_rename_journal() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("cdm-http-journal-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let db = root.join("state.sqlite");
+        let complete = root.join("asset.zip");
+        let partial = root.join("asset.zip.part");
+        fs::write(&complete, b"verified-seven").unwrap();
+        let conn = Connection::open(&db).unwrap();
+        migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO jobs(id,title,status) VALUES(1,'fixture','queued')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO download_jobs(job_id,url,destination,temp_path,total_bytes,downloaded_bytes,representation_fingerprint) VALUES(1,'https://example.test/asset.zip',?1,?2,14,14,'http-durable-v2:fixture')",
+            params![complete.to_str().unwrap(), partial.to_str().unwrap()],
+        ).unwrap();
+        assert!(!complete_verified_http_job(&db, 1));
+        conn.execute(
+            "UPDATE download_jobs SET finalization_state='finalizing' WHERE job_id=1",
+            [],
+        )
+        .unwrap();
+        assert!(complete_verified_http_job(&db, 1));
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

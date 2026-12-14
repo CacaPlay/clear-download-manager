@@ -17,9 +17,10 @@ function mustMatch(source, pattern, message) {
 }
 
 test('navbar renders the user-supplied icon family through an accessible nav-icon helper', async () => {
-  const [icons, sidebar] = await Promise.all([
+  const [icons, sidebar, componentCss] = await Promise.all([
     readFile(iconsPath, 'utf8'),
-    readFile(sidebarPath, 'utf8')
+    readFile(sidebarPath, 'utf8'),
+    readFile(path.join(root, 'app-ui/download-manager/styles/03-components.css'), 'utf8')
   ]);
   mustMatch(icons, /export function dmNavIcon\(/, 'icons.js must expose dmNavIcon');
   mustMatch(icons, /class="dm-nav-icon"[^>]*data-nav-icon=/, 'the icon wrapper needs its semantic icon key');
@@ -27,8 +28,9 @@ test('navbar renders the user-supplied icon family through an accessible nav-ico
   mustMatch(icons, /aria-hidden="true"/, 'decorative navbar artwork must be hidden from assistive technology');
   mustMatch(icons, /data-nav-accent="true"/, 'two-tone nav icons must mark when their accent layer exists');
   mustMatch(sidebar, /dmNavIcon\(/, 'the sidebar must render the supplied icon family');
-  mustMatch(sidebar, /id === activeSection \? ' style="appearance:none!important;background:transparent!important;background-color:transparent!important;background-image:none!important"'/, 'the selected button must not retain the browser default button face');
-  for (const name of ['downloads', 'components', 'news', 'settings', 'sun', 'moon']) {
+  mustMatch(componentCss, /\.dm-zen-nav nav button\.is-active\s*\{[^}]*appearance:\s*none\s*!important/, 'the selected button must not retain the browser default button face');
+  mustMatch(sidebar, /dmNavIcon\(id\) \|\| dmIcon\(icon\)/, 'mapped primary sections must use their own navbar artwork');
+  for (const name of ['components', 'news', 'settings', 'sun', 'moon']) {
     mustMatch(sidebar, new RegExp(`dmNavIcon\\(['"]${name}['"]\\)`), `sidebar must render ${name}`);
   }
 });
@@ -66,10 +68,9 @@ test('navbar icon masks use the selected accent without tinting their fixed surf
   mustMatch(css, /nav button\.is-active\s*\{[^}]*appearance:\s*none\s*!important/, 'the compact active surface must replace the browser default button face');
   mustMatch(css, /> footer button:is\(:hover,\s*\.is-active\)::after\s*\{[\s\S]{0,180}inset:\s*8px[\s\S]{0,180}background:\s*var\(--dm-surface-2\)/, 'News and utility navigation hover/selection must share the inset surface');
   mustMatch(css, /\.dm-zen-nav nav button\s*>\s*\*[\s\S]{0,280}z-index:\s*3\s*!important/, 'hover surfaces must stay behind all non-selected navigation icons');
-  mustMatch(css, /#app \.dm-host\.dm-host \.dm-zen-nav nav button\.is-active::before\s*\{[\s\S]{0,140}left:\s*8px\s*!important[\s\S]{0,100}top:\s*8px\s*!important[\s\S]{0,80}width:\s*20px\s*!important[\s\S]{0,80}height:\s*56px\s*!important[\s\S]{0,220}border-top:\s*2px solid var\(--dm-accent\)\s*!important[\s\S]{0,180}border-bottom:\s*2px solid var\(--dm-accent\)\s*!important[\s\S]{0,160}border-radius:\s*12px 0 0 12px\s*!important/, 'the selected marker must curve around the inset surface corners');
-  mustMatch(css, /#app \.dm-host\.dm-host\.dm-host \.dm-zen-nav > footer button\.is-active::before\s*\{[\s\S]{0,140}left:\s*8px\s*!important[\s\S]{0,100}top:\s*8px\s*!important[\s\S]{0,80}width:\s*20px\s*!important[\s\S]{0,80}height:\s*56px\s*!important[\s\S]{0,220}border-top:\s*2px solid var\(--dm-accent\)\s*!important[\s\S]{0,180}border-bottom:\s*2px solid var\(--dm-accent\)\s*!important[\s\S]{0,160}border-radius:\s*12px 0 0 12px\s*!important/, 'the selected News/utility marker must match the downloads/components curved corner marker');
-  assert.equal((css.match(/mask-composite:\s*intersect\s*!important/g) || []).length, 2, 'both selected markers must taper toward their upper and lower ends');
-  assert.ok((css.match(/drop-shadow\(0 0 1px color-mix\(in srgb, var\(--dm-accent\) 45%, transparent\)\)/g) || []).length >= 2, 'selected marker glow should remain faint');
+  assert.doesNotMatch(css, /\.dm-zen-nav[^\n]*button\.is-active::before/, 'selected navigation must not paint a side rail');
+  mustMatch(css, /button\.is-active::after\s*\{\s*background:\s*var\(--dm-surface-3\)/, 'selection fill should be different from hover');
+  mustMatch(css, /\.dm-zen-nav\s+:is\(nav,footer\) button:focus-visible\s*\{\s*outline:\s*2px solid var\(--dm-text\)/, 'both navigation groups need the same keyboard outline');
   assert.ok(icons.includes('export function dmNavIcon(name, size = 28)'), 'navbar icons should be slightly larger than before');
   mustMatch(responsiveCss, /\.dm-host\[data-dm-theme="light"\]\s*\{\s*--dm-progress-number:\s*#465d73/, 'light-mode progress numbers must use a soft slate rather than near-black');
   for (const name of ['downloads', 'components', 'news', 'settings', 'sun', 'moon']) {

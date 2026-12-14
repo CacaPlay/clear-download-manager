@@ -10,6 +10,7 @@ const lock = read('src-tauri/Cargo.lock').replace(/\r\n/g, '\n');
 const main = read('app-ui/main.js');
 const manifest = JSON.parse(read('extension/manifest.json'));
 const extensionCompatibility = JSON.parse(read('extension/app-compat.json'));
+const windowsBuild = read('scripts/build-windows-beta.ps1');
 const version = packageJson.version;
 const errors = [];
 const semver = (value) => String(value || '').split('.').map((part) => Number(part));
@@ -25,7 +26,10 @@ if (tauri.version !== version) errors.push(`tauri.conf.json usa ${tauri.version}
 if (!cargo.includes(`version = "${version}"`)) errors.push('Cargo.toml no coincide');
 if (!lock.includes(`name = "clear-download-manager"\nversion = "${version}"`)) errors.push('Cargo.lock no coincide');
 if (!main.includes(`const APP_VERSION = '${version}'`)) errors.push('APP_VERSION no coincide');
-if (!main.includes(`CDM-${version}-`)) errors.push('BUILD_ID no coincide');
+if (!windowsBuild.includes('"CDM-$Version-TEST-$BuildRevision"')
+  || !windowsBuild.includes('"CDM-$Version-UI-BETA-$BuildRevision"')) {
+  errors.push('Los Build ID de Windows no usan la versión actual');
+}
 if (!/^\d+\.\d+\.\d+$/.test(manifest.version)) errors.push(`manifest de extensión no usa SemVer: ${manifest.version}`);
 if (Object.prototype.hasOwnProperty.call(manifest, 'minimumAppVersion') || Object.prototype.hasOwnProperty.call(manifest, 'maximumTestedAppVersion')) {
   errors.push('manifest de extensión contiene claves de compatibilidad no admitidas por Chrome');

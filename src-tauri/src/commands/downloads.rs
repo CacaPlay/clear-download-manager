@@ -73,8 +73,9 @@ pub(crate) fn desktop_settings(
 pub(crate) async fn choose_download_directory(
     app: AppHandle,
     state: State<'_, LocalState>,
+    scope: Option<String>,
 ) -> Result<Option<String>, String> {
-    crate::downloads::choose_download_directory(app, state).await
+    crate::downloads::choose_download_directory(app, state, scope.as_deref()).await
 }
 
 #[tauri::command]
@@ -126,6 +127,31 @@ pub(crate) async fn accept_browser_download_capture(
     state: State<'_, LocalState>,
 ) -> Result<Value, String> {
     crate::downloads::accept_browser_download_capture(request_id, capture, app, state).await
+}
+
+#[tauri::command]
+pub(crate) async fn renew_http_download_link(
+    id: i64,
+    replacement: String,
+    app: AppHandle,
+    state: State<'_, LocalState>,
+) -> Result<(), String> {
+    let db_path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::downloads::renew_http_download_link(&db_path, id, &replacement)
+    })
+    .await
+    .map_err(|_| "http_renew_busy".to_string())??;
+    crate::downloads::resume_download_worker_when_idle(
+        state.db_path.clone(),
+        state.active_downloads.clone(),
+        id,
+    );
+    let _ = app.emit(
+        "download-state-changed",
+        serde_json::json!({ "job_id": id, "status": "queued" }),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -220,6 +246,11 @@ pub(crate) fn choose_local_file(
 #[tauri::command]
 pub(crate) fn open_local_file(path: String, app: AppHandle) -> Result<(), String> {
     crate::downloads::open_local_file(path, app)
+}
+
+#[tauri::command]
+pub(crate) fn open_local_video_with_windows(path: String, app: AppHandle) -> Result<(), String> {
+    crate::downloads::open_local_video_with_windows(path, app)
 }
 
 #[tauri::command]

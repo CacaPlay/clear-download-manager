@@ -51,6 +51,19 @@ pub(crate) fn player_preview_audio_entry(value: &Value) -> Option<&Value> {
     })
 }
 
+fn browser_media_protocol(value: &Value) -> bool {
+    let protocol = first_string(value, &["protocol"]);
+    matches!(protocol.as_str(), "" | "http" | "https")
+        && value.get("has_drm").and_then(Value::as_bool) != Some(true)
+}
+
+fn known_preview_codec(value: &Value, key: &str) -> bool {
+    !matches!(
+        first_string(value, &[key]).as_str(),
+        "" | "none" | "unknown"
+    )
+}
+
 fn player_preview_progressive_score(value: &Value) -> (u32, u8, u8, i64) {
     let height = value
         .get("height")
@@ -80,8 +93,9 @@ pub(crate) fn player_preview_progressive_entry(value: &Value) -> Option<&Value> 
                     let ext = first_string(entry, &["ext", "container"]);
                     !url.is_empty()
                         && matches!(ext.as_str(), "mp4" | "webm")
-                        && first_string(entry, &["vcodec"]) != "none"
-                        && first_string(entry, &["acodec"]) != "none"
+                        && known_preview_codec(entry, "vcodec")
+                        && known_preview_codec(entry, "acodec")
+                        && browser_media_protocol(entry)
                         && Url::parse(&url)
                             .map(|parsed| matches!(parsed.scheme(), "http" | "https"))
                             .unwrap_or(false)
@@ -140,8 +154,9 @@ fn player_preview_low_progressive_entry(value: &Value) -> Option<&Value> {
                     let ext = first_string(entry, &["ext", "container"]);
                     !url.is_empty()
                         && matches!(ext.as_str(), "mp4" | "webm")
-                        && first_string(entry, &["vcodec"]) != "none"
-                        && first_string(entry, &["acodec"]) != "none"
+                        && known_preview_codec(entry, "vcodec")
+                        && known_preview_codec(entry, "acodec")
+                        && browser_media_protocol(entry)
                         && Url::parse(&url)
                             .map(|parsed| matches!(parsed.scheme(), "http" | "https"))
                             .unwrap_or(false)
@@ -186,6 +201,7 @@ pub(crate) fn player_preview_qualities(
                 || height.is_none()
                 || video_codec.is_empty()
                 || video_codec == "none"
+                || !browser_media_protocol(entry)
                 || !Url::parse(&url)
                     .map(|parsed| matches!(parsed.scheme(), "http" | "https"))
                     .unwrap_or(false)
@@ -395,41 +411,58 @@ pub(crate) fn build_player_online_preview_snapshot(
     parsed: Url,
     json: Value,
 ) -> Result<PlayerOnlinePreviewSnapshot, String> {
-    let selected = player_preview_selected_entry(&json);
-    let stream_url = first_string(selected, &["url"]);
-    if stream_url.is_empty() {
-        return Err("La fuente no expuso un flujo directo reproducible".into());
-    }
-    let stream = parse_public_http_url(&stream_url, "El flujo temporal no es válido")?;
-    ensure_public_network_resolution(&stream)?;
+    build_preview_with_public_hosts(parsed, json, |url| {
+        ensure_public_network_resolution(url).is_ok()
+    })
+}
 
-    let audio_stream = player_preview_audio_entry(&json)
-        .map(|entry| first_string(entry, &["url"]))
-        .filter(|url| !url.is_empty())
-        .map(|url| parse_public_http_url(&url, "El flujo de audio temporal no es válido"))
-        .transpose()?;
-    if let Some(audio_stream) = &audio_stream {
-        ensure_public_network_resolution(audio_stream)?;
-    }
+fn build_preview_with_public_hosts(
+    parsed: Url,
+    json: Value,
+    mut public_host: impl FnMut(&Url) -> bool,
+) -> Result<PlayerOnlinePreviewSnapshot, String> {
+    let primary = player_preview_selected_entry(&json);
+    let mut checked_origins = HashMap::new();
+    let mut safe_stream = |raw: &str| {
+        let parsed = parse_public_http_url(raw, "El flujo temporal no es válido").ok()?;
+        let key = (
+            parsed.host_str()?.to_owned(),
+            parsed.port_or_known_default()?,
+        );
+        let public = *checked_origins
+            .entry(key)
+            .or_insert_with(|| public_host(&parsed));
+        public.then_some(parsed)
+    };
 
+    let audio_entry =
+        player_preview_audio_entry(&json).filter(|entry| browser_media_protocol(entry));
+    let mut audio_stream =
+        audio_entry.and_then(|entry| safe_stream(&first_string(entry, &["url"])));
     let progressive = player_preview_progressive_entry(&json);
-    let progressive_stream = progressive
-        .map(|entry| first_string(entry, &["url"]))
-        .filter(|url| !url.is_empty())
-        .map(|url| parse_public_http_url(&url, "El flujo progresivo temporal no es válido"))
-        .transpose()?;
-    if let Some(progressive_stream) = &progressive_stream {
-        ensure_public_network_resolution(progressive_stream)?;
-    }
-
+    let progressive_stream =
+        progressive.and_then(|entry| safe_stream(&first_string(entry, &["url"])));
     let low_progressive = player_preview_low_progressive_entry(&json);
-    let low_progressive_stream = low_progressive
-        .map(|entry| first_string(entry, &["url"]))
-        .filter(|url| !url.is_empty())
-        .map(|url| parse_public_http_url(&url, "El flujo progresivo seguro no es válido"))
-        .transpose()?;
-    if let Some(low_progressive_stream) = &low_progressive_stream {
-        ensure_public_network_resolution(low_progressive_stream)?;
+    let low_progressive_stream =
+        low_progressive.and_then(|entry| safe_stream(&first_string(entry, &["url"])));
+
+    // An unusable optional candidate must not discard otherwise playable
+    // modes. Fall back to a validated, multiplexed stream if the preferred
+    // pair cannot be used without its missing or blocked audio URL.
+    let mut selected = primary;
+    let mut stream = browser_media_protocol(primary)
+        .then(|| safe_stream(&first_string(primary, &["url"])))
+        .flatten()
+        .filter(|_| first_string(primary, &["acodec"]) != "none" || audio_stream.is_some());
+    if stream.is_none() {
+        audio_stream = None;
+        if let Some((entry, valid)) = progressive
+            .zip(progressive_stream.as_ref())
+            .or_else(|| low_progressive.zip(low_progressive_stream.as_ref()))
+        {
+            selected = entry;
+            stream = Some(valid.clone());
+        }
     }
 
     let fallback_audio_url = audio_stream
@@ -439,27 +472,20 @@ pub(crate) fn build_player_online_preview_snapshot(
     let qualities = player_preview_qualities(&json, &fallback_audio_url)
         .into_iter()
         .filter_map(|mut quality| {
-            let parsed_video =
-                parse_public_http_url(&quality.url, "El flujo de calidad temporal no es valido")
-                    .ok()?;
-            if ensure_public_network_resolution(&parsed_video).is_err() {
-                return None;
-            }
-            quality.url = parsed_video.to_string();
-            if !quality.audio_url.is_empty() {
-                let parsed_audio = parse_public_http_url(
-                    &quality.audio_url,
-                    "El flujo de audio de calidad no es valido",
-                )
-                .ok()?;
-                if ensure_public_network_resolution(&parsed_audio).is_err() {
-                    return None;
-                }
-                quality.audio_url = parsed_audio.to_string();
+            quality.url = safe_stream(&quality.url)?.to_string();
+            if !quality.has_audio {
+                quality.audio_url = safe_stream(&quality.audio_url)?.to_string();
             }
             Some(quality)
         })
         .collect::<Vec<_>>();
+    let stream = stream
+        .or_else(|| {
+            qualities
+                .first()
+                .and_then(|quality| Url::parse(&quality.url).ok())
+        })
+        .ok_or_else(|| "La fuente no expuso un flujo directo reproducible".to_string())?;
 
     let width = selected
         .get("width")
@@ -484,12 +510,21 @@ pub(crate) fn build_player_online_preview_snapshot(
         },
         stream_url: stream.to_string(),
         qualities,
-        audio_stream_url: audio_stream.map(|url| url.to_string()).unwrap_or_default(),
+        audio_stream_url: audio_stream
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
         width,
         height,
         max_height,
         quality_limited: player_preview_quality_limited(height, max_height),
-        technical: player_preview_technical(&json),
+        technical: if std::ptr::eq(selected, primary)
+            && (audio_entry.is_none() || audio_stream.is_some())
+        {
+            player_preview_technical(&json)
+        } else {
+            player_preview_technical_for_entries(&json, selected, selected)
+        },
         progressive_stream_url: progressive_stream
             .as_ref()
             .map(ToString::to_string)
@@ -538,4 +573,47 @@ pub(crate) fn player_online_preview_snapshot_with_operation(
     let normalized = normalize_tiktok_source_url(parsed);
     let resolved = resolver::resolve_preview(validated, app, operation)?;
     build_player_online_preview_snapshot(normalized, resolved.json)
+}
+
+#[cfg(test)]
+mod browser_preview_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rejected_optional_track_keeps_valid_public_native_alternative() {
+        let json = json!({
+            "id":"synthetic", "title":"Synthetic",
+            "requested_formats":[
+              {"url":"https://media.example.test/only.mp4","vcodec":"avc1","acodec":"none","protocol":"https"},
+              {"url":"https://missing.example.test/audio.m4a","vcodec":"none","acodec":"mp4a","protocol":"https"}
+            ],
+            "formats":[
+              {"url":"https://media.example.test/good.mp4","format_id":"good","protocol":"https","ext":"mp4","width":640,"height":360,"vcodec":"avc1","acodec":"mp4a"},
+              {"url":"https://media.example.test/list.m3u8","format_id":"manifest","protocol":"m3u8_native","ext":"mp4","height":1080,"vcodec":"avc1","acodec":"mp4a"}
+            ]
+        });
+        let mut consulted = Vec::new();
+        let snapshot = build_preview_with_public_hosts(
+            Url::parse("https://example.test/video").unwrap(),
+            json,
+            |url| {
+                let host = url.host_str().unwrap().to_string();
+                consulted.push(host.clone());
+                host != "missing.example.test"
+            },
+        )
+        .unwrap();
+        assert_eq!(snapshot.stream_url, "https://media.example.test/good.mp4");
+        assert_eq!(snapshot.width, Some(640));
+        assert!(snapshot.audio_stream_url.is_empty());
+        assert_eq!(snapshot.qualities.len(), 1);
+        assert_eq!(
+            consulted
+                .iter()
+                .filter(|host| *host == "media.example.test")
+                .count(),
+            1
+        );
+    }
 }

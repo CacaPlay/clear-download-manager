@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { videoChoices, constrainedVideoSelector } from '../../app-ui/modules/media/output-options.js';
 import { configureMedia, preferredVideoFormat } from '../../app-ui/modules/media/index.js';
 import { preferredExtensionMediaFormat } from '../../app-ui/modules/extension/index.js';
 
@@ -23,7 +24,13 @@ for (const quality of ['144p', '480p', '720p', '1080p']) {
   assert.match(selector, new RegExp(`height<=${quality.replace('p', '')}`));
   assert.doesNotMatch(selector, /bestvideo\+bestaudio\/best$/);
 }
-assert.match(subwindow, /VIDEO_QUALITY_VALUES = new Set\(\['best'.*'144'\]\)/s);
+const reported = [{ output_mode: 'video_mp4', height: 720, frame_rate: 60 }, { output_mode: 'video_mkv', height: 2160, frame_rate: 30 }];
+assert.deepEqual(videoChoices(reported, 'video_mp4').map(({ height }) => height), [720]);
+assert.deepEqual(videoChoices([], 'video_mp4'), []);
+const exactSelector = constrainedVideoSelector('video_mp4', '720', '60', { exactHeight: true });
+assert.equal((exactSelector.match(/\[height=720\]/g) || []).length, 2);
+assert.equal((exactSelector.match(/\[fps>=59\]\[fps<=61\]/g) || []).length, 2);
+assert.match(subwindow, /videoChoices\(state\.analysis\?\.video_choices, state\.outputMode\)/);
 assert.match(subwindow, /height<=\$\{quality\}/);
 assert.match(subwindow, /selectorHasUnsafeBestFallback/);
 assert.match(subwindow, /state\.videoQuality !== 'best' && selectorHasUnsafeBestFallback/);

@@ -1,5 +1,9 @@
+import { LOCAL_VIDEO_PLAYERS, loadLocalVideoPlayerPreference } from '../media/local-video-player.js';
+import { bandwidthProfileTarget, bandwidthStorage } from './bandwidth-profile.js';
 import { DEFAULT_ICON_COLOR, DEFAULT_ICON_COLOR_MODE } from '../appearance/tokens.js';
 import { iconVariantForColor } from '../appearance/index.js';
+import { resolveLocale } from '../i18n/index.js';
+import { translateRuntimeText } from '../i18n/runtime.js';
 
 let settingsContext = {};
 let appState = {};
@@ -18,6 +22,18 @@ const automaticScalePercent = (...args) => contextValue('automaticScalePercent',
 const downloadDirectoryLabel = (...args) => contextValue('downloadDirectoryLabel', () => '')(...args);
 const locale = () => contextValue('locale', () => 'system')();
 const tr = (key, ...args) => contextValue('translate', (name) => name)(key, ...args);
+const runtimeCopy = (value) => translateRuntimeText(value, resolveLocale(locale()));
+const componentPhaseLabels = Object.freeze({
+  preparing: 'Preparando descarga',
+  download: 'Descargando',
+  verify: 'Verificando integridad',
+  install: 'Preparando instalación',
+  activate: 'Activando componente',
+  done: 'Instalado',
+  error: 'No se pudo completar',
+  cancelled: 'Descarga cancelada'
+});
+
 
 function formatComponentBytes(value) {
   if (!Number.isSafeInteger(value) || value < 0) return '';
@@ -44,26 +60,16 @@ export function patchComponentDownloadProgress(root, componentId, operation = {}
   if (!progress || !metrics || !status || !phaseLabel) return false;
 
   const phase = String(operation.phase || '');
-  const phaseLabels = {
-    preparing: 'Preparando descarga',
-    download: 'Descargando',
-    verify: 'Verificando integridad',
-    install: 'Preparando instalación',
-    activate: 'Activando componente',
-    done: 'Instalado',
-    error: 'No se pudo completar',
-    cancelled: 'Descarga cancelada'
-  };
   const active = ['preparing', 'download', 'verify', 'install', 'activate'].includes(phase);
   const installed = phase === 'done' || ['installed', 'corrupted'].includes(row.dataset?.componentState);
-  phaseLabel.textContent = phaseLabels[phase] || 'Status unavailable';
+  phaseLabel.textContent = runtimeCopy(componentPhaseLabels[phase] || 'Estado no disponible');
   status.dataset.statusTone = phase === 'done' || (!active && installed) ? 'ok'
     : phase === 'error' ? 'error'
       : phase === 'cancelled' ? 'warn' : 'info';
   progress.hidden = !active;
   metrics.hidden = phase !== 'download';
   if (error) {
-    error.textContent = String(operation.error || 'Error de instalación');
+    error.textContent = runtimeCopy(operation.error || 'Error de instalación');
     error.hidden = phase !== 'error';
   }
   if (cancelButton) cancelButton.hidden = phase !== 'download';
@@ -81,7 +87,7 @@ export function patchComponentDownloadProgress(root, componentId, operation = {}
 
   const downloaded = formatComponentBytes(operation.bytesDownloaded);
   const total = formatComponentBytes(operation.totalBytes);
-  const speed = Number.isFinite(operation.bytesPerSecond) && operation.bytesPerSecond > 0
+  const speed = Number.isFinite(operation.bytesPerSecond) && operation.bytesPerSecond >= 0
     ? ` · ${formatComponentBytes(Math.round(operation.bytesPerSecond))}/s` : '';
   metrics.textContent = `${downloaded || '—'}${total ? ` / ${total}` : ''}${ratio === null ? '' : ` · ${ratio}%`}${speed}`;
   return true;
@@ -135,7 +141,7 @@ function range(id, label, value, min, max) {
 }
 
 function selectControl(id, field, label, value, options) {
-  return `<label class="settings-control"><span><b>${label}</b></span><select id="${id}" data-appearance-field="${field}">${options.map(([option, text]) => `<option value="${option}" ${selected(value, option)}>${text}</option>`).join('')}</select></label>`;
+  return `<label class="settings-control"><span><b>${label}</b></span><select id="${id}"${field ? ` data-appearance-field="${field}"` : ''}>${options.map(([option, text]) => `<option value="${option}" ${selected(value, option)}>${text}</option>`).join('')}</select></label>`;
 }
 
 function numericStepper(id, label, value, min, max) {
@@ -202,7 +208,11 @@ function downloadsPage() {
   const unit = appState.bandwidthEditorMode === 'custom'
     ? appState.bandwidthCustomUnit === 'KB' ? 'KB' : 'MB'
     : storedCustomUnit;
-  const bandwidth = `<section class="settings-section settings-bandwidth-section">${sectionHeading('Velocidad')}<label class="settings-control"><span><b>Limitar velocidad de descarga</b></span><select id="bandwidth-limit-select" aria-label="Límite máximo por descarga">${limitOptions.map(([value, label]) => `<option value="${value}" ${selected(selectedValue, value)}>${label}</option>`).join('')}</select></label>${customVisible ? `<div class="settings-bandwidth-custom"><label><span>Velocidad personalizada</span><input id="bandwidth-custom-value" type="number" min="1" step="1" inputmode="numeric" value="${escapeHtml(custom)}"></label><label><span>Unidad</span><select id="bandwidth-custom-unit"><option value="KB" ${selected(unit, 'KB')}>KB/s</option><option value="MB" ${selected(unit, 'MB')}>MB/s</option></select></label><button type="button" class="save-bandwidth-custom">Guardar</button></div>` : ''}</section>`;
+  const bandwidthQuickTarget = bandwidthProfileTarget(appState.bandwidthSettings, bandwidthStorage());
+  const restoreBytes = bandwidthQuickTarget.bytesPerSecond || 0;
+  const restoreLimit = restoreBytes % 1_000_000 === 0 ? `${restoreBytes / 1_000_000} MB/s` : `${restoreBytes / 1_000} KB/s`;
+  const bandwidthQuickLabel = bandwidthQuickTarget.mode === 'limited' ? `Limitar a ${restoreLimit}` : 'Quitar límite';
+  const bandwidth = `<section class="settings-section settings-bandwidth-section">${sectionHeading('Velocidad')}<div class="settings-bandwidth-limit-row"><label class="settings-control"><span><b>Máximo por descarga</b><small>Se aplicará a descargas nuevas y reanudadas.</small></span><select id="bandwidth-limit-select" aria-label="Límite máximo por descarga">${limitOptions.map(([value, label]) => `<option value="${value}" ${selected(selectedValue, value)}>${label}</option>`).join('')}</select></label><div class="settings-inline-actions"><button type="button" data-bandwidth-profile-toggle>${escapeHtml(bandwidthQuickLabel)}</button></div></div>${customVisible ? `<div class="settings-bandwidth-custom"><label><span>Velocidad personalizada</span><input id="bandwidth-custom-value" type="number" min="1" step="1" inputmode="numeric" value="${escapeHtml(custom)}"></label><label><span>Unidad</span><select id="bandwidth-custom-unit"><option value="KB" ${selected(unit, 'KB')}>KB/s</option><option value="MB" ${selected(unit, 'MB')}>MB/s</option></select></label><button type="button" class="save-bandwidth-custom">Guardar</button></div>` : ''}</section>`;
   const concurrency = `<section class="settings-section settings-concurrency-section">${sectionHeading('Descargas simultáneas')}${numericStepper('http-concurrency-input', 'HTTP', httpConcurrency, 1, 8)}${numericStepper('multimedia-concurrency-input', 'Multimedia', multimediaConcurrency, 1, 4)}</section>`;
   const behavior = appState.downloadBehaviorSettings || {};
   const behaviorSettings = `<section class="settings-section settings-section-download-behavior">${sectionHeading(tr('Comportamiento de descargas'))}${downloadBehaviorToggle('createCategoryFolders', 'Crear subcarpetas por categoría', behavior.createCategoryFolders !== false)}${downloadBehaviorToggle('useOriginalFileNames', 'Usar nombres de archivo originales', behavior.useOriginalFileNames !== false)}${downloadBehaviorToggle('askForDownloadLocation', 'Preguntar dónde guardar', behavior.askForDownloadLocation === true)}${downloadBehaviorToggle('resumeInterruptedDownloads', 'Reanudar descargas interrumpidas', behavior.resumeInterruptedDownloads !== false)}</section>`;
@@ -213,7 +223,10 @@ function multimediaPage() {
   const session = appState.mediaSessionSettings?.useBraveCookies ? 'Cookies de Brave activadas' : 'Sin cookies del navegador';
   const ytdlp = appState.mediaRuntimeStatus?.yt_dlp;
   const ffmpeg = appState.mediaRuntimeStatus?.ffmpeg;
-  return `<div class="settings-page settings-page-multimedia">${pageIntro('Multimedia', 'Motores y preferencias')}<section class="settings-section">${sectionHeading('Disponibilidad')}${statusRow('Sesión', session)} ${statusRow('yt-dlp', ytdlp ? 'Disponible' : 'No detectado', ytdlp ? 'ok' : 'warn')} ${statusRow('FFmpeg', ffmpeg ? 'Disponible' : 'No detectado', ffmpeg ? 'ok' : 'warn')} ${statusRow('Calidad preferida', escapeHtml(appState.selectedVideoQuality || 'Mejor disponible'))}</section><section class="settings-section settings-section-compact">${sectionHeading('Compatibilidad')}<div class="settings-callout">Las políticas multimedia y el reproductor se conservan sin cambios.</div></section></div>`;
+  const preference = appState.selectedVideoQuality;
+  const height = String(preference || '').match(/^(\d+)p?$/)?.[1];
+  const visibleQuality = height ? `${height}p` : 'Mejor disponible';
+  return `<div class="settings-page settings-page-multimedia">${pageIntro('Multimedia', 'Motores y preferencias')}<section class="settings-section">${sectionHeading('Disponibilidad')}${statusRow('Sesión', session)} ${statusRow('yt-dlp', ytdlp ? 'Disponible' : 'No detectado', ytdlp ? 'ok' : 'warn')} ${statusRow('FFmpeg', ffmpeg ? 'Disponible' : 'No detectado', ffmpeg ? 'ok' : 'warn')} ${statusRow('Calidad preferida', escapeHtml(visibleQuality))}</section><section class="settings-section settings-section-compact">${sectionHeading(tr('localVideoPlayback'))}${selectControl('local-video-player-select', '', tr('localVideoPlayerLabel'), loadLocalVideoPlayerPreference(), LOCAL_VIDEO_PLAYERS.map(([value, key]) => [value, tr(key)]))}</section></div>`;
 }
 
 function progressColorRow(id, label, value) {
@@ -266,16 +279,6 @@ function componentManagerSection() {
     installing: tr('Instalando'),
     error: tr('Falló la instalación')
   };
-  const phaseLabels = {
-    preparing: 'Preparando descarga',
-    download: 'Descargando',
-    verify: 'Verificando integridad',
-    install: 'Preparando instalación',
-    activate: 'Activando componente',
-    done: 'Instalado',
-    error: 'No se pudo completar',
-    cancelled: 'Descarga cancelada'
-  };
   const rows = ['media-tools', 'torrent-engine'].map((id) => {
     const component = components.find((item) => item.id === id) || { id, state: 'missing' };
     const operation = appState.componentOperations?.[id];
@@ -285,7 +288,8 @@ function componentManagerSection() {
     const version = component.version ? ` · v${escapeHtml(component.version)}` : '';
     const activeOperation = ['preparing', 'download', 'verify', 'install', 'activate'].includes(phase);
     const installHidden = activeOperation || ['installed', 'downloading', 'verifying', 'installing'].includes(state);
-    const installAction = `<button type="button" class="settings-component-action" data-component-action="install" data-component-id="${id}"${installHidden ? ' hidden' : ''}>${state === 'corrupted' ? tr('Reparar') : state === 'update-available' ? tr('Actualizar') : tr('Descargar e instalar')}</button>`;
+    const localTestPackage = Number.isSafeInteger(component.localTestPackageBytes) && component.localTestPackageBytes > 0;
+    const installAction = `<button type="button" class="settings-component-action" data-component-action="install"${localTestPackage ? ' data-component-local-package' : ''} data-component-id="${id}"${installHidden ? ' hidden' : ''}>${localTestPackage ? runtimeCopy('Instalar paquete Test') : state === 'corrupted' ? tr('Reparar') : state === 'update-available' ? tr('Actualizar') : tr('Descargar e instalar')}</button>`;
     const verifyHidden = !['installed', 'corrupted'].includes(state);
     const verifyAction = `<button type="button" class="settings-component-action" data-component-action="verify" data-component-id="${id}"${verifyHidden ? ' hidden' : ''}>${tr('Verificar')}</button>`;
     const reclaimable = Number.isSafeInteger(component.reclaimableBytes) && component.reclaimableBytes >= 0
@@ -296,13 +300,13 @@ function componentManagerSection() {
       ? Math.round(operation.progressRatio * 100) : null;
     const downloaded = formatComponentBytes(operation?.bytesDownloaded);
     const total = formatComponentBytes(operation?.totalBytes);
-    const speed = Number.isFinite(operation?.bytesPerSecond) && operation.bytesPerSecond > 0
+    const speed = Number.isFinite(operation?.bytesPerSecond) && operation.bytesPerSecond >= 0
       ? ` · ${formatComponentBytes(Math.round(operation.bytesPerSecond))}/s` : '';
-    const phaseText = phaseLabels[phase] || stateLabels[state] || 'Status unavailable';
+    const phaseText = runtimeCopy(componentPhaseLabels[phase] || stateLabels[state] || 'Estado no disponible');
     const metrics = `<small class="settings-component-metrics" data-component-metrics="${id}"${phase === 'download' ? '' : ' hidden'}>${downloaded || '—'}${total ? ` / ${total}` : ''}${ratio === null ? '' : ` · ${ratio}%`}${speed}</small>`;
     const progressMarkup = `<progress class="settings-component-progress" data-component-progress="${id}" max="100"${ratio === null ? '' : ` value="${ratio}"`}${activeOperation ? '' : ' hidden'} aria-label="Progreso de ${labels[id]}"></progress>${metrics}<small class="settings-component-error" data-component-error="${id}"${phase === 'error' ? '' : ' hidden'}>${escapeHtml(operation?.error || 'Error de instalación')}</small>`;
     const cancelAction = `<button type="button" class="settings-component-action" data-component-action="cancel" data-component-id="${id}"${phase === 'download' ? '' : ' hidden'}>${tr('Cancelar')}</button>`;
-    const available = component.availableVersion && component.availableVersion !== component.version
+    const available = localTestPackage ? ` · ${formatComponentBytes(component.localTestPackageBytes)}` : component.availableVersion && component.availableVersion !== component.version
       ? ` · ${tr('Disponible')} v${escapeHtml(component.availableVersion)}`
       : '';
     return `<article class="settings-component-row" data-component-row="${id}" data-component-state="${state}"><div><strong>${labels[id]}</strong><span data-component-status="${id}" data-status-tone="${tone}"><span data-component-phase="${id}">${phaseText}</span>${version}${available}</span>${progressMarkup}</div><div class="settings-inline-actions">${cancelAction}${installAction}${verifyAction}${removeAction}</div></article>`;
@@ -341,7 +345,7 @@ function updatesPage() {
     { name: 'yt-dlp', version: compactVersion(media.yt_dlp_version) || '—', ...installed(media.yt_dlp) },
     { name: 'FFmpeg', version: compactVersion(media.ffmpeg_version) || '—', ...installed(media.ffmpeg) },
     { name: 'FFprobe', version: compactVersion(media.ffprobe_version) || '—', ...installed(media.ffprobe) },
-    { name: 'aria2c', version: compactVersion(runtime.aria2_version) || '—', ...installed(runtime.aria2_available) }
+    { name: runtime.torrent_engine === 'libtorrent' ? 'libtorrent' : 'aria2c', version: compactVersion(runtime.aria2_version) || '—', ...installed(runtime.aria2_available) }
   ];
   const runtimeTable = `<div class="settings-runtime-table-wrap"><table class="settings-runtime-table"><thead><tr><th scope="col">${tr('Nombre')}</th><th scope="col">${tr('Versión')}</th><th scope="col">${tr('Estado')}</th></tr></thead><tbody>${runtimeRows.map((row) => `<tr><th scope="row">${row.name}</th><td>${escapeHtml(row.version)}</td><td><span class="settings-runtime-status" data-status-tone="${row.tone}">${row.label}</span></td></tr>`).join('')}</tbody></table></div>`;
   const repositoryButton = (toolId, label) => `<button type="button" class="settings-tool-repo" data-settings-tool-repo="${toolId}" title="${tr('Abrir repositorio')}">${icon('link', 15)}<span>${label}</span></button>`;

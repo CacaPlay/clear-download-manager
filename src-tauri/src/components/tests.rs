@@ -1,19 +1,18 @@
 use super::*;
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
+    net::TcpListener,
     path::{Path, PathBuf},
+    thread,
 };
 #[cfg(windows)]
 use std::{
-    io::Read,
-    net::TcpListener,
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    thread,
     time::{Duration, Instant},
 };
 use tempfile::tempdir;
@@ -767,6 +766,30 @@ fn component_status_starts_missing_and_capabilities_fail_closed() {
 }
 
 #[test]
+fn media_search_tools_resolve_from_one_verified_component_snapshot() {
+    let temp = tempdir().expect("temp dir");
+    let (manager, pins) = manager_in(temp.path());
+    let package = make_package(temp.path(), ComponentId::MediaTools, "1.0.0", &pins);
+    let installed = manager
+        .install_component_from_package(&package)
+        .expect("install MediaTools fixture");
+    let directory = installed.directory.expect("installed component directory");
+
+    let (yt_dlp, deno) = manager
+        .resolve_media_search_tools()
+        .expect("resolve search runtimes together");
+    assert_eq!(yt_dlp, directory.join("yt-dlp.exe"));
+    assert_eq!(deno, Some(directory.join("deno.exe")));
+
+    fs::write(directory.join("ffmpeg.exe"), b"corrupted sibling")
+        .expect("tamper a sibling runtime");
+    assert!(matches!(
+        manager.resolve_media_search_tools(),
+        Err(ComponentError::Corrupted(ComponentId::MediaTools))
+    ));
+}
+
+#[test]
 fn component_install_cancel_is_accepted_only_during_download() {
     let operation = ComponentOperationControl::new();
     assert!(!operation.request_cancel().unwrap());
@@ -896,22 +919,39 @@ fn signed_remote_component_catalog_downloads_verifies_installs_and_activates_ato
 
     assert_eq!(installed.state, ComponentState::Installed);
     assert_eq!(installed.version.as_deref(), Some("1.0.0"));
+    assert_eq!(progress[0].phase, ComponentInstallPhase::Preparing);
+    assert_eq!(progress[0].total_bytes, None);
+    assert_eq!(progress[0].progress_ratio, None);
+    assert_eq!(progress[1].phase, ComponentInstallPhase::Download);
+    let total = progress[1].total_bytes.expect("signed package size");
+    assert!(total > 0);
+    // Initial progress is immediate. Periodic download samples are optional for
+    // this fast fixture; the separate stalled-body test verifies their cadence.
+    let verify_index = progress
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, event)| event.phase != ComponentInstallPhase::Download)
+        .map(|(index, _)| index)
+        .expect("download entered verification");
+    assert!(progress[1..verify_index]
+        .iter()
+        .all(|event| event.total_bytes == Some(total) && event.bytes_downloaded <= total));
     assert_eq!(
-        progress.iter().map(|event| event.phase).collect::<Vec<_>>(),
+        progress[verify_index..]
+            .iter()
+            .map(|event| event.phase)
+            .collect::<Vec<_>>(),
         [
-            ComponentInstallPhase::Preparing,
-            ComponentInstallPhase::Download,
-            ComponentInstallPhase::Download,
             ComponentInstallPhase::Verify,
             ComponentInstallPhase::Install,
             ComponentInstallPhase::Activate,
             ComponentInstallPhase::Done,
         ]
     );
-    assert_eq!(progress[0].total_bytes, None);
-    assert_eq!(progress[0].progress_ratio, None);
-    assert!(progress[1].total_bytes.is_some_and(|total| total > 0));
-    assert_eq!(progress[2].progress_ratio, Some(1.0));
+    assert_eq!(progress[verify_index].bytes_downloaded, total);
+    assert_eq!(progress[verify_index].total_bytes, Some(total));
+    assert_eq!(progress[verify_index].progress_ratio, Some(1.0));
     assert_eq!(
         fs::read(
             manager
@@ -1695,4 +1735,55 @@ fn staging_entries(root: &Path) -> usize {
     fs::read_dir(root.join(".staging"))
         .map(|entries| entries.count())
         .unwrap_or(0)
+}
+
+#[test]
+fn optional_test_engine_replaces_aria_pin_and_rejects_old_package() {
+    let legacy = fixture_pins();
+    let old = package_manifest(ComponentId::TorrentEngine, "1.0.0", &legacy);
+    let mut next = legacy;
+    let digest = format!("{:x}", Sha256::digest(b"fixture"));
+    next.set_test_torrent_pin(&digest, "7")
+        .expect("compile-time pin");
+    let expected = next.files_for(ComponentId::TorrentEngine);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].artifact, RuntimeArtifact::Libtorrent);
+    assert_eq!(expected[0].name, "cdm-torrent-engine.exe");
+    assert_eq!(expected[0].size, 7);
+    assert!(validate_manifest(&old, &next).is_err());
+    assert!(next.set_test_torrent_pin("bad", "7").is_err());
+    assert!(next.set_test_torrent_pin(&digest, "0").is_err());
+}
+
+#[cfg(all(
+    feature = "stable-libtorrent-component",
+    not(feature = "qa-component-manager")
+))]
+#[test]
+fn stable_libtorrent_refuses_to_run_existing_aria2_without_deleting_it() {
+    let temp = tempdir().expect("temp dir");
+    let (manager, pins) = manager_in(temp.path());
+    let manifest = package_manifest(ComponentId::TorrentEngine, "1.0.0", &pins);
+    let package_path = temp.path().join("legacy.zip");
+    write_package(&package_path, &manifest, &[]);
+
+    assert!(matches!(
+        manager.validate_package(&package_path),
+        Err(ComponentError::InvalidPackage(_))
+    ));
+
+    // Simulate the pointer and verified files already written by public CDM.
+    let package = manager
+        .validate_package_with_pins(&package_path, &pins)
+        .unwrap();
+    manager
+        .install_validated_package(package, &pins, None, None, None)
+        .unwrap();
+    let status = manager.component_status(ComponentId::TorrentEngine);
+    assert_eq!(status.state, ComponentState::Missing);
+    assert!(manager.resolve_capability(Capability::Bittorrent).is_err());
+    assert_eq!(
+        fs::read(status.directory.unwrap().join("aria2c.exe")).unwrap(),
+        fixture_bytes("aria2c.exe")
+    );
 }

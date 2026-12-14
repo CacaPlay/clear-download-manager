@@ -67,7 +67,8 @@ export const COMMAND_NAV_ITEMS = Object.freeze([
 ]);
 
 export const ZEN_NAV_ITEMS = Object.freeze([
-  ['downloads', 'Descargas', 'download']
+  ['downloads', 'Descargas', 'download'],
+  ['torrents', 'Torrents', 'magnet']
 ]);
 
 export const ENGINE_ITEMS = Object.freeze([

@@ -24,6 +24,7 @@
   --sp-text-scale: var(--text-scale, 1);
   --sp-root-font-size: var(--effective-font-size, 16px);
 }
+:root[data-theme="light"] { --sp-accent: var(--accent-detail); }
 html[data-motion-mode="off"] *, html[data-motion-mode="reduced"] * { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 html[data-motion-mode="system"][data-reduced-motion="true"] * { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 html[data-radius="sharp"] { --radius-control: 2px; }

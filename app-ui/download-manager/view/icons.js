@@ -79,6 +79,7 @@ const unknownIconNames = new Set();
 export const dmIconNames = Object.freeze(Object.keys(ICON_PATHS));
 const NAV_ICON_ASSETS = Object.freeze({
   downloads: { base: 'downloads-base.webp', accent: 'downloads-accent.webp' },
+  torrents: { base: 'torrents-base.svg', accent: 'torrents-accent.svg' },
   components: { base: 'components-base.webp', accent: 'components-accent.webp' },
   news: { base: 'news-base.webp' },
   settings: { base: 'settings-base.webp' },

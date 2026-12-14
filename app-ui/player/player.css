@@ -1221,7 +1221,7 @@ html:fullscreen .player-media-wrap::before{
 .player-volume-popover{
   position:absolute!important;
   z-index:1!important;
-  left:47px!important;
+  left:calc(100% + 8px)!important;
   top:50%!important;
   display:flex!important;
   align-items:center!important;
@@ -1239,6 +1239,12 @@ html:fullscreen .player-media-wrap::before{
   backdrop-filter:blur(26px) saturate(135%)!important;
   transition:width .16s ease,opacity .12s ease,visibility .12s step-end,padding .16s ease!important;
 }
+/* The clear gutter separates both surfaces without breaking pointer travel. */
+.player-volume-popover::before{
+  content:"";
+  position:absolute;
+  inset:0 100% 0 -9px;
+}
 .player-volume-controls:hover .player-volume-popover,
 .player-volume-controls:focus-within .player-volume-popover,
 .player-volume-controls.is-volume-open .player-volume-popover{
@@ -1250,8 +1256,9 @@ html:fullscreen .player-media-wrap::before{
   visibility:visible!important;
   pointer-events:auto!important;
 }
-.player-volume-controls .player-volume{
+.player-volume-controls .player-volume-popover > .player-volume{
   position:static!important;
+  transform:none!important;
   display:block!important;
   width:100%!important;
   min-width:0!important;
@@ -1305,76 +1312,21 @@ html:fullscreen .player-youtube{
   margin-inline:auto!important;
 }
 
-/* CMP local-player contract. Keep local media letterboxed and use the same
-   compact hover/focus volume popover as the standalone player. */
-.player-shell[data-player-source="local"] .player-media-wrap,
-.player-shell[data-player-source="playlist"] .player-media-wrap{
+/* A grid item's automatic track can grow to the video's intrinsic aspect
+   ratio even with height:100%, producing a much taller box than the stage.
+   Anchor local playback to the viewport-sized wrapper before object-fit runs. */
+.player-shell:is([data-player-source="local"],[data-player-source="playlist"]) .player-media-wrap{
   cursor:pointer!important;
+  background:#000!important;
 }
-.player-shell[data-player-source="local"] .player-media,
-.player-shell[data-player-source="playlist"] .player-media{
+.player-shell:is([data-player-source="local"],[data-player-source="playlist"]) .player-media-wrap > .player-video{
+  position:absolute!important;
+  inset:0!important;
   object-fit:contain!important;
   object-position:center center!important;
   max-width:100%!important;
   max-height:100%!important;
-}
-.player-shell[data-player-source="local"] .player-volume-controls,
-.player-shell[data-player-source="playlist"] .player-volume-controls{
-  position:relative!important;
-  z-index:70!important;
-  width:52px!important;
-  min-width:52px!important;
-  height:52px!important;
-  padding:0!important;
-  gap:0!important;
-  overflow:visible!important;
-}
-.player-shell[data-player-source="local"] .player-volume-popover,
-.player-shell[data-player-source="playlist"] .player-volume-popover{
-  position:absolute!important;
-  z-index:1!important;
-  left:47px!important;
-  top:50%!important;
-  display:flex!important;
-  align-items:center!important;
-  width:0!important;
-  height:52px!important;
-  padding:0!important;
-  border:1px solid transparent!important;
-  border-radius:16px!important;
-  opacity:0!important;
-  visibility:hidden!important;
-  pointer-events:none!important;
-  transform:translateY(-50%)!important;
-  background:rgba(8,14,22,.38)!important;
-  box-shadow:0 18px 52px rgba(0,0,0,.32),inset 0 1px rgba(255,255,255,.08)!important;
-  backdrop-filter:blur(26px) saturate(135%)!important;
-  transition:width .16s ease,opacity .12s ease,visibility .12s step-end,padding .16s ease!important;
-}
-.player-shell[data-player-source="local"] .player-volume-controls:hover .player-volume-popover,
-.player-shell[data-player-source="local"] .player-volume-controls:focus-within .player-volume-popover,
-.player-shell[data-player-source="local"] .player-volume-controls.is-volume-open .player-volume-popover,
-.player-shell[data-player-source="playlist"] .player-volume-controls:hover .player-volume-popover,
-.player-shell[data-player-source="playlist"] .player-volume-controls:focus-within .player-volume-popover,
-.player-shell[data-player-source="playlist"] .player-volume-controls.is-volume-open .player-volume-popover{
-  z-index:1!important;
-  width:min(220px,24vw)!important;
-  padding:0 14px!important;
-  border-color:rgba(255,255,255,.16)!important;
-  opacity:1!important;
-  visibility:visible!important;
-  pointer-events:auto!important;
-}
-.player-shell[data-player-source="local"] .player-volume-controls .player-volume,
-.player-shell[data-player-source="playlist"] .player-volume-controls .player-volume{
-  position:static!important;
-  display:block!important;
-  width:100%!important;
-  min-width:0!important;
-  height:14px!important;
-  margin:0!important;
-  opacity:1!important;
-  pointer-events:auto!important;
+  background:#000!important;
 }
 
 /* WebView-only entry. Keep the shell hidden until the first painted

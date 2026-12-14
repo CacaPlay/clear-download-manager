@@ -5,6 +5,7 @@ param(
   [Parameter(Mandatory = $true)][string]$OutputDirectory,
   [Parameter(Mandatory = $true)][string]$YtDlpSourceArchive,
   [string]$RuntimeDirectory = 'src-tauri/resources/bin',
+  [switch]$SourceEvidenceOnly,
   [ValidatePattern('^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$')][string]$MediaToolsVersion = '1.0.0',
   [ValidatePattern('^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$')][string]$TorrentEngineVersion = '1.0.0'
 )
@@ -64,6 +65,7 @@ function Copy-VerifiedAsset([string]$SourcePath, [string]$AssetName, [UInt64]$Ex
 $sourceManifest = Get-Content -LiteralPath $sourceManifestPath -Raw | ConvertFrom-Json
 $packageOutput = Join-Path $env:TEMP ("cdm-component-package-stage-{0}" -f [guid]::NewGuid().ToString('N'))
 try {
+  if (-not $SourceEvidenceOnly) {
   [System.IO.Directory]::CreateDirectory($packageOutput) | Out-Null
   $packageBuild = @(& (Join-Path $PSScriptRoot 'package-release-components.ps1') -OutputDirectory $packageOutput -RuntimeDirectory $runtimeRoot -MediaToolsVersion $MediaToolsVersion -TorrentEngineVersion $TorrentEngineVersion)
 if ($packageBuild.Count -ne 2) { throw 'Expected exact media-tools and torrent-engine package build results.' }
@@ -91,6 +93,8 @@ foreach ($name in @("media-tools-$MediaToolsVersion.cdmcomponent", "torrent-engi
   if (Test-Path -LiteralPath $target) { throw "Duplicate package release asset: $name" }
   Copy-Item -LiteralPath $file.FullName -Destination $target
 }
+
+  }
 
 $requiredSourceAssets = @{}
 $sourceMappings = @{
@@ -154,6 +158,8 @@ foreach ($runtimeId in @('aria2','ffmpeg','yt-dlp','deno')) {
     noticeSha256 = Get-Sha256 $target
   }
 }
+
+if ($SourceEvidenceOnly) { return }
 
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 foreach ($record in @($packageRecords.Values)) {

@@ -19,6 +19,7 @@ const rustResolver = read('src-tauri/src/media/resolver.rs');
 const rustExtraction = read('src-tauri/src/media/extraction.rs');
 const rustPreview = read('src-tauri/src/media/preview.rs');
 const rustSearch = read('src-tauri/src/media/search.rs');
+const rustComponents = read('src-tauri/src/components.rs');
 const rustLib = read('src-tauri/src/lib.rs');
 
 assert.match(manager, /return \[\];\s*\n}\s*\n\s*function normalizeUnifiedSuggestions/);
@@ -26,11 +27,13 @@ assert.doesNotMatch(manager, /Buscando coincidencias reales/);
 assert.match(manager, /search_video_suggestions_page/);
 assert.match(manager, /invokeSuggestionSearch\(context, query\.trim\(\), requestId, 10, 0\)/);
 assert.match(manager, /invokeSuggestionSearch\(context, query\.trim\(\), requestId, 10, 10\)/);
+assert.ok(manager.indexOf('runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(results, query)') < manager.indexOf('const second = await invokeSuggestionSearch(context, query.trim(), requestId, 10, 10)'));
 assert.match(manager, /search_media_by_title_page/);
 assert.match(manager, /const searchPage = offset => invokeWithOptionalComponent\([\s\S]*?search_media_by_title_page[\s\S]*?\{ query, limit: 15, offset \}/);
 assert.match(manager, /await searchPage\(0\)/);
 assert.match(manager, /await searchPage\(15\)/);
 assert.match(unified, /suggestions\.slice\(0, 20\)/);
+assert.match(unified, /context\.unifiedSuggestionBusy && !componentProgress && !suggestions\.length/);
 
 const mergeRealResults = (first, second, limit) => {
   const seen = new Set();
@@ -82,7 +85,14 @@ assert.match(managerLive, /bindDownloadManagerThumbnailFallbacks\(patchedArea\)/
 
 assert.match(rustLib, /search_video_suggestions_page/);
 assert.match(rustLib, /search_media_by_title_page/);
+assert.match(rustSearch, /media_search_tools\(app\)\?/);
+assert.doesNotMatch(rustSearch, /resolver_binary\(app\)/);
+assert.match(rustLib, /fn media_search_tools\(app: &AppHandle\)[\s\S]*?CDM_MEDIA_E2E_RUNTIME_DIR[\s\S]*?resolve_media_search_tools\(\)/);
+assert.match(rustLib, /enable_js_runtime_path/);
+assert.match(rustComponents, /fn resolve_media_search_tools\([\s\S]*?verify_directory\(id, &directory, &manifest, &pins\)/);
+assert.match(rustComponents, /Capability::MediaExtraction/);
+assert.match(rustComponents, /Capability::JsRuntime/);
 assert.match(rustSearch, /--playlist-start/);
 assert.match(rustSearch, /ytsearch\{search_end\}/);
 
-console.log('PASS: functional optimization contracts; real incremental result planning, generic adaptive quality, native YouTube fallback, and thumbnail lifecycle');
+console.log('PASS: functional optimization contracts; progressive predictive search, generic adaptive quality, native YouTube fallback, and thumbnail lifecycle');

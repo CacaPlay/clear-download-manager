@@ -14,6 +14,7 @@ permissions: {}
 
 env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+  CDM_RELEASE_REQUIRE_V2: ${{ startsWith(github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name, 'v1.0.') && '0' || '1' }}
 
 jobs:
   validate-release-ref:
@@ -45,6 +46,17 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         shell: pwsh
         run: |
+          if ($env:CDM_RELEASE_REQUIRE_V2 -eq '1') {
+            $tagCatalog = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:RELEASE_TAG/distribution/components/component-catalog-v2.json"
+            $liveCatalog = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/main/distribution/components/component-catalog-v2.json"
+            $tagPath = Join-Path $env:RUNNER_TEMP 'cdm-tag-v2.json'
+            $livePath = Join-Path $env:RUNNER_TEMP 'cdm-live-v2.json'
+            Invoke-WebRequest -Uri $tagCatalog -TimeoutSec 20 -OutFile $tagPath
+            Invoke-WebRequest -Uri $liveCatalog -TimeoutSec 20 -OutFile $livePath
+            if ((Get-Item -LiteralPath $tagPath).Length -le 0 -or (Get-FileHash -LiteralPath $tagPath).Hash -cne (Get-FileHash -LiteralPath $livePath).Hash) {
+              throw 'Signed v2 must be deployed on main and referenced by the exact tag.'
+            }
+          }
           $encodedTag = [Uri]::EscapeDataString($env:RELEASE_TAG)
           $releasePath = "repos/$($env:REPOSITORY)/releases/tags/$encodedTag"
           $result = gh api $releasePath 2>&1
@@ -232,6 +244,13 @@ jobs:
               -not [StringComparer]::OrdinalIgnoreCase.Equals($releaseRepository, $env:GITHUB_REPOSITORY)) {
             throw 'The updater release repository must match GITHUB_REPOSITORY.'
           }
+      - name: Verify deployed v2 catalog before signing the Windows app
+        if: env.CDM_RELEASE_REQUIRE_V2 == '1'
+        shell: pwsh
+        run: |
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'Web assets failed before production verification.' }
+          ./tools/torrent-engine/fetch-published-v2.ps1 -OutputDirectory output/published-torrent-v2
       - name: Build and sign the Windows package once
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_TAURI_SIGNING_PRIVATE_KEY }}
@@ -258,6 +277,7 @@ jobs:
             throw "The yt-dlp corresponding-source artifact failed its exact size/hash check (bytes=$($ytDlpSources[0].Length), sha256=$ytDlpSourceSha256)."
           }
       - name: Assemble exact optional component packages and release evidence
+        if: env.CDM_RELEASE_REQUIRE_V2 == '0'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -273,6 +293,7 @@ jobs:
           ./scripts/assemble-component-release-assets.ps1 -ReleaseTag $env:RELEASE_TAG -Sequence ([UInt64]$env:GITHUB_RUN_NUMBER) -KeyId 'component-catalog-2026-01' -OutputDirectory 'output/component-release-assets' -YtDlpSourceArchive $ytDlpSources[0].FullName
           ./scripts/validation/inspect-component-packages.ps1 -PackageDirectory 'output/component-release-assets' -RuntimeManifestPath 'src-tauri/resources/bin/runtime-manifest.json'
       - name: Sign inline Component Manager catalog
+        if: env.CDM_RELEASE_REQUIRE_V2 == '0'
         env:
           RELEASE_COMPONENT_CATALOG_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_COMPONENT_CATALOG_SIGNING_PRIVATE_KEY }}
         shell: pwsh
@@ -283,6 +304,7 @@ jobs:
           cargo run --manifest-path src-tauri/Cargo.toml --locked --quiet --features maintainer-tooling --example component-catalog-tool -- sign --input 'output/component-release-assets/component-catalog-payload.json' --output 'output/component-release-assets/component-catalog-v1.json'
           if ($LASTEXITCODE -ne 0) { throw 'Inline Component Manager catalog signing failed.' }
       - name: Verify catalog with the production public key embedded in Core
+        if: env.CDM_RELEASE_REQUIRE_V2 == '0'
         shell: pwsh
         run: |
           cargo run --manifest-path src-tauri/Cargo.toml --locked --quiet --features maintainer-tooling --example component-catalog-tool -- verify-production --input 'output/component-release-assets/component-catalog-v1.json'
@@ -293,6 +315,16 @@ jobs:
           Get-ChildItem output/component-release-assets -File | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path 'output/update-release' $_.Name)
           }
+      - name: Preserve corresponding-source evidence without bundling optional runtimes
+        if: env.CDM_RELEASE_REQUIRE_V2 == '1'
+        shell: pwsh
+        run: |
+          $source = Get-Item -LiteralPath 'output/update-release/yt-dlp-2026.08.19-win64-corresponding-source.tar.xz'
+          ./scripts/assemble-component-release-assets.ps1 -SourceEvidenceOnly -ReleaseTag $env:RELEASE_TAG -Sequence ([UInt64]$env:GITHUB_RUN_NUMBER) -KeyId 'component-catalog-2026-01' -OutputDirectory 'output/release-license-evidence' -YtDlpSourceArchive $source.FullName
+          Get-ChildItem -LiteralPath 'output/release-license-evidence' -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path 'output/update-release' $_.Name)
+          }
+          if (Get-ChildItem -LiteralPath 'output/update-release' -Filter '*.cdmcomponent') { throw 'The app release must not publish optional packages.' }
       - name: Generate and verify SHA256SUMS for the exact release artifact
         shell: pwsh
         run: |
@@ -302,7 +334,7 @@ jobs:
           })
           if ($checksumLines.Count -eq 0) { throw 'The final release package contains no files.' }
           $checksumLines | Set-Content -LiteralPath $checksumPath -Encoding ASCII
-          node scripts/validation/verify-release-artifact.mjs --directory output/update-release
+          node scripts/validation/verify-release-artifact.mjs --directory output/update-release --stable-tag "$env:RELEASE_TAG"
           if ($LASTEXITCODE -ne 0) { throw 'The final release artifact failed its checksum inventory.' }
       - name: Upload immutable signed release artifact
         id: release_artifact
@@ -336,8 +368,9 @@ jobs:
           artifact-ids: ${{ needs.package-sign.outputs.release_artifact_id }}
           path: output/update-release
       - name: Verify the downloaded artifact inventory and SHA-256 values
-        run: node scripts/validation/verify-release-artifact.mjs --directory output/update-release
+        run: node scripts/validation/verify-release-artifact.mjs --directory output/update-release --stable-tag "$env:RELEASE_TAG"
       - name: Verify exact component assets, source links, notices, and inline signature
+        if: env.CDM_RELEASE_REQUIRE_V2 == '0'
         shell: pwsh
         run: |
           $componentCatalogPath = 'output/update-release/component-catalog-v1.json'
@@ -360,6 +393,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The downloaded component release assets failed validation.' }
           cargo run --manifest-path src-tauri/Cargo.toml --locked --quiet --features maintainer-tooling --example component-catalog-tool -- verify-production --input $componentCatalogPath
           if ($LASTEXITCODE -ne 0) { throw 'The downloaded catalog signature did not verify against Core production trust.' }
+      - name: Independently verify the effective production v2 installation source
+        if: env.CDM_RELEASE_REQUIRE_V2 == '1'
+        shell: pwsh
+        run: |
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'Web assets failed before production verification.' }
+          ./tools/torrent-engine/fetch-published-v2.ps1 -OutputDirectory output/published-torrent-v2
       - name: Prepare pinned SAFE LEAN MSYS2 toolchain
         shell: pwsh
         run: ./scripts/prepare-safe-lean-toolchain.ps1
@@ -379,7 +419,11 @@ jobs:
           $inspection = Join-Path $PWD 'output/binary-package-inspection'
           New-Item -ItemType Directory -Force -Path $inspection | Out-Null
           Expand-Archive -LiteralPath $packages[0].FullName -DestinationPath $inspection -Force
-          npm run check:binary-release -- --source-archive $sourceArchives[0].FullName --package $packages[0].FullName --inspection-dir $inspection --release-assets-dir output/update-release --component-assets-dir output/component-assets-verify --component-packages-dir output/update-release
+          if ($env:CDM_RELEASE_REQUIRE_V2 -eq '1') {
+            npm run check:binary-release -- --source-archive $sourceArchives[0].FullName --package $packages[0].FullName --inspection-dir $inspection --release-assets-dir output/update-release --component-assets-dir output/published-torrent-v2 --stable-v2
+          } else {
+            npm run check:binary-release -- --source-archive $sourceArchives[0].FullName --package $packages[0].FullName --inspection-dir $inspection --release-assets-dir output/update-release --component-assets-dir output/component-assets-verify --component-packages-dir output/update-release
+          }
           if ($LASTEXITCODE -ne 0) { throw 'The final binary release gate did not pass; publication is blocked.' }
 
   publish:
@@ -406,7 +450,7 @@ jobs:
           artifact-ids: ${{ needs.package-sign.outputs.release_artifact_id }}
           path: output/update-release
       - name: Recheck SHA256SUMS.txt inventory before publication
-        run: node scripts/validation/verify-release-artifact.mjs --directory output/update-release
+        run: node scripts/validation/verify-release-artifact.mjs --directory output/update-release --stable-tag "$env:RELEASE_TAG"
       - name: Publish the already verified files without rebuilding or resigning
         env:
           GH_TOKEN: ${{ github.token }}
@@ -430,11 +474,27 @@ jobs:
       - name: Verify updater endpoint
         shell: pwsh
         run: |
-          $releaseTag = [Uri]::EscapeDataString($env:RELEASE_TAG)
-          $latestUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$releaseTag/latest.json"
-          $latest = Invoke-RestMethod -Uri $latestUrl -Headers @{ 'User-Agent' = 'Clear-Download-Manager-Release-Gate' }
-          $platform = $latest.platforms.'windows-x86_64'
-          if ([string]::IsNullOrWhiteSpace($platform.url)) { throw 'latest.json does not contain the Windows updater URL.' }
+          $latestUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          $expected = Get-Content output/update-release/latest.json -Raw | ConvertFrom-Json
+          $expectedPlatform = $expected.platforms.'windows-x86_64'
+          $headers = @{ 'User-Agent' = 'Clear-Download-Manager-Release-Gate'; 'Cache-Control' = 'no-cache' }
+          $platform = $null
+          for ($attempt = 1; $attempt -le 6; $attempt++) {
+            try {
+              $latest = Invoke-RestMethod -Uri $latestUrl -Headers $headers -TimeoutSec 15
+              $candidate = $latest.platforms.'windows-x86_64'
+              if ($latest.version -ceq $expected.version -and $candidate.url -ceq $expectedPlatform.url -and $candidate.signature -ceq $expectedPlatform.signature) {
+                $platform = $candidate
+                break
+              }
+            } catch {
+              Write-Host "Public updater check $attempt failed: $($_.Exception.Message)"
+            }
+            if ($attempt -lt 6) { Start-Sleep -Seconds 5 }
+          }
+          if ($null -eq $platform) {
+            throw 'The public updater endpoint did not return the exact manifest verified before publication.'
+          }
           $asset = Invoke-WebRequest -Uri $platform.url -Method Head -MaximumRedirection 5 -Headers @{ 'User-Agent' = 'Clear-Download-Manager-Release-Gate' }
           if ($asset.StatusCode -lt 200 -or $asset.StatusCode -ge 400) { throw "The updater artifact returned HTTP $($asset.StatusCode)." }
           Write-Host 'OK: latest.json and its Windows updater artifact respond correctly.' -ForegroundColor Green

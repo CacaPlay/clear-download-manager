@@ -67,7 +67,7 @@ export function renderInlineOptionalComponentPrompt(info, { accepted = false } =
   const purpose = escapeHtml(info?.purpose || 'Descarga y procesamiento de medios');
   const size = formatBytes(info?.packageBytes);
   return `<section class="optional-component-inline-prompt" aria-labelledby="optional-component-inline-title">
-    <div class="optional-component-inline-copy"><span>COMPLEMENTO NECESARIO</span><h2 id="optional-component-inline-title">Se necesita ${label}</h2><p>${purpose}${size ? ` · Descarga aproximada: ${size}` : ''}.</p></div>
+    <div class="optional-component-inline-copy"><span>COMPLEMENTO NECESARIO</span><h2 id="optional-component-inline-title">Se necesita ${label}</h2><p>${purpose}${size ? ` · ${info?.localTestPackage ? 'Paquete Test' : 'Descarga aproximada'}: ${size}` : ''}.</p></div>
     ${accepted ? '<div class="optional-component-inline-status" role="status">Solicitud aceptada. Esperando el estado del componente.</div>' : '<div class="optional-component-inline-actions"><button type="button" class="primary" data-action="install-optional-component">Descargar e instalar</button><button type="button" data-action="dismiss-optional-component">Cancelar</button></div>'}
   </section>`;
 }
@@ -134,10 +134,10 @@ export function renderOptionalComponentProgress(progress = {}) {
       : `${formatProgressBytes(downloaded)} descargados`;
   const roundedSpeed = typeof progress?.bytesPerSecond === 'number'
     && Number.isFinite(progress.bytesPerSecond)
-    && progress.bytesPerSecond > 0
+    && progress.bytesPerSecond >= 0
     ? Math.round(progress.bytesPerSecond)
     : null;
-  const speedText = Number.isSafeInteger(roundedSpeed) && roundedSpeed > 0
+  const speedText = Number.isSafeInteger(roundedSpeed) && roundedSpeed >= 0
     ? `${formatProgressBytes(roundedSpeed)}/s`
     : '';
   const percentText = showBar ? `${Math.round(ratio * 100)}%` : '';
@@ -171,7 +171,7 @@ function promptWithDialog(info) {
   const description = document.createElement('p');
   description.id = 'optional-component-description';
   const size = formatBytes(info.packageBytes);
-  description.textContent = `${info.purpose}${size ? ` · Descarga aproximada: ${size}` : ''}.`;
+  description.textContent = `${info.purpose}${size ? ` · ${info?.localTestPackage ? 'Paquete Test' : 'Descarga aproximada'}: ${size}` : ''}.`;
   const actions = document.createElement('div');
   actions.className = 'optional-component-dialog-actions';
   const cancel = document.createElement('button');
@@ -179,7 +179,7 @@ function promptWithDialog(info) {
   cancel.textContent = 'Cancelar';
   const install = document.createElement('button');
   install.type = 'button';
-  install.textContent = 'Descargar e instalar';
+  install.textContent = info.localTestPackage ? 'Instalar paquete Test' : 'Descargar e instalar';
   install.className = 'primary';
   actions.append(cancel, install);
   dialog.append(title, description, actions);
@@ -231,6 +231,7 @@ export async function invokeWithOptionalComponent(invoke, command, args, options
       ...required,
       componentId: info?.componentId || required.id,
       purpose: info?.purpose || required.purpose,
+      localTestPackage: info?.localTestPackage === true,
       packageBytes: Number.isSafeInteger(info?.packageBytes) && info.packageBytes > 0 ? info.packageBytes : undefined
     };
     await options.beforePrompt?.(promptInfo);
@@ -255,7 +256,12 @@ export async function invokeWithOptionalComponent(invoke, command, args, options
           options.onProgress?.({ ...payload });
         });
       }
-      await invoke('install_component_from_catalog', { id: required.id });
+      if (promptInfo.localTestPackage) {
+        const installed = await invoke('install_component_from_package', { id: required.id });
+        if (!installed) throw terminalFlowError('Instalación cancelada.');
+      } else {
+        await invoke('install_component_from_catalog', { id: required.id });
+      }
     } catch (installError) {
       console.error(`Optional component installation failed (${required.id}).`, installError);
       throw terminalFlowError(`No se pudo verificar o instalar ${required.label}. Inténtalo desde Ajustes > Complementos.`);

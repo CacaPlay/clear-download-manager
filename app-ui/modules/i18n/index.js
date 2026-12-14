@@ -1,10 +1,16 @@
 const LOCALE_KEY = 'clear-download-manager/locale-v1';
-const SYSTEM_LOCALE_KEY = 'clear-download-manager/system-locale-v1';
+const SYSTEM_LOCALE_KEY = 'clear-download-manager/system-locale-v2';
 export const SUPPORTED_LOCALES = Object.freeze(['system', 'es', 'en']);
 let nativeSystemLocale = '';
 
 const MESSAGES = Object.freeze({
   es: {
+    localVideoPlayback: 'Reproducción local', localVideoPlayerLabel: 'Reproductor de vídeos descargados',
+    localVideoPlayerAsk: 'Preguntar al abrir', localVideoPlayerBuiltIn: 'Reproductor integrado', localVideoPlayerWindows: 'Reproductor predeterminado de Windows',
+    localVideoPlayerWindowsSelfAssociation: 'Windows usa Clear Download Manager para este formato. Elige otro reproductor en Configuración de Windows → Aplicaciones → Aplicaciones predeterminadas.',
+    localVideoPlayerWindowsMissingFile: 'El archivo de vídeo ya no está disponible.',
+    localVideoPlayerWindowsOpenFailed: 'Windows no pudo abrir el archivo con su reproductor predeterminado.',
+    localVideoPlayerDialog: 'Abrir vídeo descargado', localVideoPlayerNote: 'Puedes cambiar tu elección en Ajustes → Multimedia.', localVideoPlayerCancel: 'Cancelar',
     settings: 'Ajustes', themeToggle: 'Cambiar tema', unreadNews: 'Hay novedades sin leer',
     news: 'Novedades', newsDescription: 'Actualizaciones, información y soporte de Clear Download Manager.', back: 'Volver al gestor',
     all: 'Todas', updates: 'Actualizaciones', extension: 'Extensión', history: 'Historial', dismissNews: 'Quitar de novedades',
@@ -33,6 +39,12 @@ const MESSAGES = Object.freeze({
     'Seleccionar descargas': 'Seleccionar descargas', 'Seleccionar': 'Seleccionar'
   },
   en: {
+    localVideoPlayback: 'Local playback', localVideoPlayerLabel: 'Downloaded video player',
+    localVideoPlayerAsk: 'Ask when opening', localVideoPlayerBuiltIn: 'Built-in player', localVideoPlayerWindows: 'Windows default player',
+    localVideoPlayerWindowsSelfAssociation: 'Windows uses Clear Download Manager for this format. Choose another player in Windows Settings → Apps → Default apps.',
+    localVideoPlayerWindowsMissingFile: 'The video file is no longer available.',
+    localVideoPlayerWindowsOpenFailed: 'Windows could not open the file with its default player.',
+    localVideoPlayerDialog: 'Open downloaded video', localVideoPlayerNote: 'You can change your choice in Settings → Multimedia.', localVideoPlayerCancel: 'Cancel',
     settings: 'Settings', themeToggle: 'Change theme', unreadNews: 'Unread updates',
     news: "What's new", newsDescription: 'Updates, information and support for Clear Download Manager.', back: 'Back to manager',
     all: 'All', updates: 'Updates', extension: 'Extension', history: 'History', dismissNews: 'Dismiss',
@@ -72,10 +84,8 @@ export function normalizeLocale(value) {
 }
 
 export function localeFromLanguageTags(values) {
-  const candidates = (Array.isArray(values) ? values : [values])
-    .map((value) => String(value || '').trim().toLowerCase());
-  const preferred = candidates.find((value) => /^(?:es|en)(?:[-_]|$)/.test(value));
-  return preferred?.startsWith('es') ? 'es' : preferred?.startsWith('en') ? 'en' : '';
+  const primary = String((Array.isArray(values) ? values[0] : values) || '').trim().toLowerCase();
+  return /^(?:es|en)(?:[-_]|$)/.test(primary) ? primary.slice(0, 2) : '';
 }
 
 export function setSystemLocale(values) {
@@ -96,10 +106,7 @@ export function detectSystemLocale() {
     if (nativeSystemLocale) return nativeSystemLocale;
     const native = localStorage.getItem(SYSTEM_LOCALE_KEY);
     if (native === 'es' || native === 'en') return native;
-    const candidates = Array.isArray(navigator.languages) && navigator.languages.length
-      ? navigator.languages
-      : [navigator.language];
-    return localeFromLanguageTags(candidates) || 'en';
+    return localeFromLanguageTags(navigator.language || navigator.languages?.[0]) || 'en';
   } catch { return 'en'; }
 }
 

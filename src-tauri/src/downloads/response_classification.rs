@@ -24,8 +24,8 @@ pub(crate) fn is_supported_media_host(url: &Url) -> bool {
 }
 
 pub(crate) fn is_html_content_type_for_queue(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    lower.contains("text/html") || lower.contains("application/xhtml")
+    let mime = value.split(';').next().unwrap_or_default().trim();
+    mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
 }
 
 #[cfg(test)]
@@ -54,5 +54,9 @@ mod tests {
         assert!(is_html_content_type_for_queue("application/xhtml+xml"));
         assert!(!is_html_content_type_for_queue("application/octet-stream"));
         assert!(!is_html_content_type_for_queue("video/mp4"));
+        assert!(!is_html_content_type_for_queue(
+            "text/plain; note=text/html"
+        ));
+        assert!(is_html_content_type_for_queue(" Text/HTML ; charset=UTF-8"));
     }
 }

@@ -153,7 +153,7 @@ export function normalizePreferences(value = {}) {
   const hex = /^#[0-9a-f]{6}$/i;
   const layout = 'zen-sidebar';
   const theme = ['dark', 'light', 'system'].includes(value.theme) ? value.theme : 'dark';
-  const validSections = new Set(['downloads', 'queue', 'history', 'categories', 'scheduler', 'running', 'completed', 'settings', 'news']);
+  const validSections = new Set(['downloads', 'queue', 'history', 'categories', 'scheduler', 'running', 'completed', 'settings', 'news', 'torrents']);
   const section = validSections.has(String(value.section || '')) ? String(value.section) : 'downloads';
   return {
     ...DEFAULT_DOWNLOAD_MANAGER_PREFERENCES,
@@ -254,7 +254,18 @@ export function kindFromExtension(extension = '') {
 }
 
 export function effectiveJobKind(job = {}) {
-  return kindFromExtension(jobFileExtension(job)) || String(job.kind || 'file').toLowerCase();
+  const declaredKind = String(job.kind || 'file').toLowerCase();
+  // A torrent can contain an ordinary file. Its extension is presentation
+  // metadata, not a reason to move the job into the normal download queue.
+  return declaredKind === 'torrent' ? declaredKind : kindFromExtension(jobFileExtension(job)) || declaredKind;
+}
+
+export function isCompletedLocalVideo(job = {}) {
+  if (job?.status !== 'completed' || ['playlist', 'torrent'].includes(job.kind)) return false;
+  const path = String(job.destination || '');
+  // Classify the actual absolute file path, not untrusted source metadata or an online URL.
+  const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase();
+  return /^(?:[a-z]:[\\/]|\\\\|\/(?!\/))/i.test(path) && videoExtensions.has(extension);
 }
 
 export function isPlayableJob(job = {}) {
@@ -488,6 +499,14 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
     if (status === 'queued' && liveEvidence) status = 'running';
     const stage = String(job.stage || status);
     const processing = status === 'running' && ['Combinando video y audio', 'Convirtiendo', 'Validando', 'Preparando', 'Procesando', 'Finalizando'].includes(stage);
+    const rawProcessingProgress = job.processing_progress ?? job.processingProgress;
+    const processingProgress = stage === 'Validando'
+      && rawProcessingProgress !== null
+      && rawProcessingProgress !== undefined
+      && Number.isFinite(Number(rawProcessingProgress))
+      ? clampNumber(rawProcessingProgress, 0, 99.9)
+      : null;
+    const reportedFinalSize = Number(job.final_size ?? job.finalSize ?? 0);
     const progress = status === 'completed'
       ? 100
       : total && !totalBytesEstimated
@@ -495,6 +514,7 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
         : reportedProgress;
     const hasUsefulProgress = Number.isFinite(Number(job.progress)) && Number(job.progress) > 0;
     const indeterminate = status === 'running'
+      && processingProgress === null
       && !hasUsefulProgress
       && (processing || Boolean(job.indeterminate) || (total == null && !progressEstimated));
     const rawExtension = jobFileExtension(job);
@@ -507,12 +527,15 @@ export function normalizeJobs(snapshot = {}, pendingJobs = []) {
       detail: String(job.detail || ''),
       status,
       progress,
+      processingProgress,
       downloadedBytes: exactDownloaded,
       totalBytes: total,
       totalBytesEstimated,
       progressEstimated,
-      finalSize: status === 'completed' && !totalBytesEstimated
-        ? (Number(job.final_size ?? job.finalSize ?? total ?? 0) || 0) || null
+      finalSize: status === 'completed'
+        ? Number.isFinite(reportedFinalSize) && reportedFinalSize > 0
+          ? Math.floor(reportedFinalSize)
+          : !totalBytesEstimated ? total : null
         : null,
       progressEstimated: progressEstimated || (totalBytesEstimated && status !== 'completed' && !indeterminate),
       indeterminate,
@@ -579,14 +602,20 @@ export function filteredJobs(jobs, preferences) {
   });
 }
 
+export function regularDownloadJobs(jobs) {
+  return jobs.filter(job => job.kind !== 'torrent');
+}
+
 export function jobsForSection(jobs, preferences, section = preferences.section) {
   const terminal = new Set(['completed', 'failed', 'cancelled']);
-  let scoped = jobs;
+  if (section === 'torrents') return jobs.filter((job) => job.kind === 'torrent');
+  const downloads = regularDownloadJobs(jobs);
+  let scoped = downloads;
   if (section === 'news') scoped = [];
-  else if (section === 'queue') scoped = jobs.filter((job) => ['queued', 'paused'].includes(job.status));
-  else if (section === 'running') scoped = jobs.filter((job) => job.status === 'running');
-  else if (section === 'completed') scoped = jobs.filter((job) => job.status === 'completed');
-  else if (section === 'history') scoped = jobs.filter((job) => terminal.has(job.status));
+  else if (section === 'queue') scoped = downloads.filter((job) => ['queued', 'paused'].includes(job.status));
+  else if (section === 'running') scoped = downloads.filter((job) => job.status === 'running');
+  else if (section === 'completed') scoped = downloads.filter((job) => job.status === 'completed');
+  else if (section === 'history') scoped = downloads.filter((job) => terminal.has(job.status));
   const ignoreStatusFilter = ['news', 'queue', 'running', 'completed', 'history'].includes(section);
   return sortDownloadJobs(
     filteredJobs(scoped, ignoreStatusFilter ? { ...preferences, filter: 'all' } : preferences),
@@ -606,7 +635,7 @@ export function longListVirtualizationPolicy(section, count) {
 }
 
 export function sectionForLayout(preferences) {
-  const sections = new Set(['downloads', 'queue', 'running', 'completed', 'history', 'categories', 'scheduler', 'settings', 'news']);
+  const sections = new Set(['downloads', 'queue', 'running', 'completed', 'history', 'categories', 'scheduler', 'settings', 'news', 'torrents']);
   return sections.has(preferences.section) ? preferences.section : 'downloads';
 }
 

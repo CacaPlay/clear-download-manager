@@ -133,7 +133,13 @@ fn writable_config_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn effective_config(app: &AppHandle) -> UpdaterFileConfig {
-    let bundled = bundled_config();
+    let mut bundled = bundled_config();
+    if crate::is_test_edition() {
+        bundled.enabled = false;
+        bundled.endpoint.clear();
+        bundled.repository.clear();
+        return bundled;
+    }
     let Some(path) = writable_config_path(app) else {
         return bundled;
     };

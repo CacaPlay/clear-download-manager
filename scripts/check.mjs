@@ -14,7 +14,7 @@ const required = [
   'src-tauri/src/update_manager.rs', 'src-tauri/src/store_update_manager.rs', 'src-tauri/src/extension_bridge.rs',
   'scripts/validation/native-host-handshake.mjs', 'scripts/build-store-msix.ps1',
   'scripts/validation/assets-brand-minimization.mjs', 'docs/ASSET-MARKS-AUDIT.md',
-  'src-tauri/capabilities/main-capability.json', 'src-tauri/windows/hooks.nsh', 'src-tauri/resources/bin/.gitkeep',
+  'src-tauri/capabilities/main-capability.json', 'src-tauri/windows/hooks.nsh', 'src-tauri/resources/bin/runtime-manifest.json',
   'src-tauri/resources/licenses/README.txt', 'src-tauri/resources/updater/updater-config.json',
   'src-tauri/resources/extension/extension-config.json', 'evidence/official-public-key.json',
   'extension/README.md', 'extension/manifest.json', 'extension/app-compat.json', 'extension/service-worker.js', 'extension/sidepanel.html', 'extension/sidepanel.js', 'extension/sidepanel.css', 'extension/thumbnail-service.js', 'extension/content/detector.js', 'extension/icons/icon16.png', 'extension/icons/icon32.png', 'extension/icons/icon48.png', 'extension/icons/icon128.png', 'extension/native-host/Cargo.toml', 'extension/native-host/Cargo.lock', 'extension/native-host/src/main.rs', 'extension/native-host/chromium-host.template.json', 'extension/native-host/firefox-host.template.json',

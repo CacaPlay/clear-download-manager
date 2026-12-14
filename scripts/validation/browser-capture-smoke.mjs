@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
+import { resetHandshake } from '../../extension/sdk/cdm-native-client.js';
 
 const listeners = new Map();
 const register = (name) => ({ addListener(handler) { listeners.set(name, handler); } });
@@ -7,6 +8,9 @@ const calls = [];
 const searchAttempts = new Map();
 const settledCaptures = new Set();
 let nativeStatus = 'accepted';
+let torrentStatus = 'torrent_review_opened';
+let supportsTorrent = true;
+const torrentRequests = [];
 
 async function waitFor(predicate, description) {
   const deadline = Date.now() + 3000;
@@ -32,8 +36,11 @@ globalThis.chrome = {
       const response = message.action === 'ping'
         ? { ok: true, host: 'lat.cacaplay.cleardownloadmanager', protocolVersion: 1, hostVersion: '0.45.4', desktopAppVersion: '0.95.0' }
         : message.action === 'capabilities'
-          ? { ok: true, protocolVersion: 1, actions: ['ping', 'capabilities', 'browser_download_capture', 'get_status'], sourceTypes: ['direct_file', 'generic_url'] }
-          : { ok: ['accepted', 'review_opened'].includes(nativeStatus), status: nativeStatus };
+          ? { ok: true, protocolVersion: 1, actions: ['ping', 'capabilities', 'browser_download_capture', 'get_status', ...(supportsTorrent ? ['browser_torrent_review'] : [])], sourceTypes: ['direct_file', 'generic_url'] }
+          : message.action === 'browser_torrent_review'
+            ? { ok: torrentStatus === 'torrent_review_opened', status: torrentStatus }
+            : { ok: ['accepted', 'review_opened'].includes(nativeStatus), status: nativeStatus };
+      if (message.action === 'browser_torrent_review') torrentRequests.push(message.payload);
       const responseDelay = message.action === 'browser_download_capture' && message.payload?.downloadId === 10 ? 180 : 0;
       setTimeout(() => {
         if (message.action === 'browser_download_capture') settledCaptures.add(message.payload?.downloadId);
@@ -55,6 +62,10 @@ globalThis.chrome = {
       const attempt = (searchAttempts.get(id) || 0) + 1;
       searchAttempts.set(id, attempt);
       const pdf = id === 11;
+      if (id === 15) {
+        callback([{ id, url: 'https://example.com/get?id=17', finalUrl: 'https://example.com/get?id=17', filename: 'sample.torrent', mime: 'application/octet-stream', state: 'in_progress' }]);
+        return;
+      }
       if (id === 10 && attempt === 1) {
         callback([{ id, url: 'https://example.com/file.zip', finalUrl: '', filename: 'Unconfirmed 7788.crdownload', mime: '', state: 'in_progress' }]);
         return;
@@ -95,3 +106,25 @@ await waitFor(() => settledCaptures.has(11) && calls.includes('pause:11'), 'unce
 assert.deepEqual(calls, ['pause:10', 'cancel:10', 'cancel:12', 'pause:11']);
 
 console.log('OK: captura HTTP temprana abre revisión, cancela la copia aceptada y conserva la pausa ante resultado incierto.');
+
+const torrent = { id: 14, url: 'https://example.com/get?id=14', filename: 'sample.torrent', state: 'in_progress', startTime: 'torrent' };
+let resolved = 0;
+assert.equal(determining(torrent, () => { resolved += 1; }), true);
+await waitFor(() => resolved === 1 && calls.includes('cancel:14'), 'torrent selector acknowledgement');
+assert.equal(torrentRequests[0].windowMode, 'foreground');
+assert.equal(settledCaptures.has(14), false, 'a torrent must not open the generic HTTP path');
+
+torrentStatus = 'unsupported';
+await created({ ...torrent, id: 15, filename: '' });
+await waitFor(() => calls.includes('resume:15'), 'safe fallback after late content-disposition filename');
+assert.equal(calls.includes('cancel:15'), false);
+assert.equal(torrentRequests[1].filename, 'sample.torrent');
+assert.equal(settledCaptures.has(15), false);
+
+supportsTorrent = false;
+resetHandshake();
+await new Promise((resolve) => determining({ ...torrent, id: 16 }, resolve));
+assert.equal(calls.includes('cancel:16'), false);
+assert.equal(settledCaptures.has(16), false, 'old hosts must not receive a .torrent as an HTTP download');
+assert.equal(torrentRequests.length, 2);
+console.log('OK: torrent review bypasses generic downloads and cancels only with explicit acknowledgement; fallback preserves browser download.');

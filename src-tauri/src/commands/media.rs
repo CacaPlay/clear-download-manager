@@ -313,10 +313,11 @@ pub(crate) fn queue_playlist_selection(
     playlist_title: String,
     items: Vec<PlaylistSelectionInput>,
     format: String,
+    folder_name: Option<String>,
     app: AppHandle,
     state: State<'_, LocalState>,
 ) -> Result<PlaylistQueueReceipt, String> {
-    crate::media::queue_playlist_selection(playlist_title, items, format, app, state)
+    crate::media::queue_playlist_selection(playlist_title, items, format, folder_name, app, state)
 }
 
 #[tauri::command]

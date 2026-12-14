@@ -88,7 +88,7 @@ html[data-theme-transitioning="true"]::view-transition-new(root) {
   to { clip-path: circle(0 at var(--motion-theme-x, 50vw) var(--motion-theme-y, 50vh)); }
 }
 /* Determinate fill authority: this existing data path is preserved exactly. */
-.dm-host .dm-item-progress .dm-progress i {
+.dm-host :is(.dm-item-progress, .dm-torrent-progress) .dm-progress i {
   width: 100% !important;
   transform: scaleX(var(--dm-progress-ratio, 1));
   transform-origin: left center;
@@ -96,11 +96,22 @@ html[data-theme-transitioning="true"]::view-transition-new(root) {
   transition-duration: var(--dm-progress-duration, var(--motion-progress-duration));
   transition-timing-function: linear;
 }
-.dm-host .dm-download-item[data-dm-state="completed"] .dm-item-progress .dm-progress i { transition-duration: 120ms; }
+.dm-host .dm-download-item[data-dm-state="completed"] .dm-item-progress .dm-progress i,
+.dm-host .dm-torrent-queue tr:is([data-state="completed"], [data-state="seeding"]) .dm-torrent-progress .dm-progress i { transition-duration: 120ms; }
 .dm-host .dm-progress.is-indeterminate i { width: 28% !important; transform-origin: left center; }
+html:is([data-motion-mode="reduced"], [data-motion-mode="off"], [data-motion-mode="system"][data-reduced-motion="true"]) .dm-host :is(.dm-item-progress, .dm-torrent-progress) .dm-progress i {
+  animation: none !important;
+  transition-duration: 0s !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion-mode="on"]) .dm-host :is(.dm-item-progress, .dm-torrent-progress) .dm-progress i {
+    animation: none !important;
+    transition-duration: 0s !important;
+  }
+}
 
-/* Local navbar activation: each target remains a 72×72 hitbox. The selected
-   component mirrors Novedades: local surface plus a thin accent rail. */
+
+/* Keep navigation targets stable; the download manager paints their selection surfaces. */
 .dm-zen-nav > nav > button {
   position: relative;
   isolation: isolate;
@@ -117,33 +128,11 @@ html[data-theme-transitioning="true"]::view-transition-new(root) {
   overflow: visible !important;
   color: var(--dm-muted) !important;
 }
-.dm-zen-nav > nav > button::before {
-  content: "";
-  position: absolute;
-  z-index: 2;
-  left: 0;
-  top: 16%;
-  width: 3px;
-  height: 68%;
-  border-radius: 999px;
-  background: var(--dm-accent);
-  opacity: 0;
-  transform: scaleY(.7);
-  transform-origin: center;
-  transition-property: opacity, transform;
-  transition-duration: var(--motion-nav-duration);
-  transition-timing-function: var(--motion-ease-signature);
-}
-.dm-zen-nav > nav > button.is-active {
-  color: var(--dm-accent-detail) !important;
-  background: var(--dm-surface-2) !important;
-}
+.dm-zen-nav > nav > button.is-active { color: var(--dm-accent-detail) !important; }
 #app .dm-host.dm-host .dm-zen-nav nav button.is-active {
   border-radius: 13.824px !important;
-  background: var(--dm-surface-2) !important;
   overflow: visible !important;
 }
-.dm-zen-nav > nav > button.is-active::before { opacity: 1; transform: scaleY(1); }
 .dm-zen-nav > nav > button > .dm-icon,
 .dm-zen-nav > nav > button > svg {
   position: relative;

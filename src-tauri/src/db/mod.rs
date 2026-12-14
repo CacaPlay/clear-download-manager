@@ -103,6 +103,7 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         );
         CREATE TABLE IF NOT EXISTS torrent_jobs (
             job_id INTEGER PRIMARY KEY,
+            engine_id TEXT NOT NULL DEFAULT 'aria2' CHECK(engine_id IN ('aria2','libtorrent')),
             source TEXT NOT NULL,
             source_kind TEXT NOT NULL,
             destination_dir TEXT NOT NULL,
@@ -114,6 +115,29 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS torrent_file_selections (
+            job_id INTEGER PRIMARY KEY,
+            metadata BLOB NOT NULL CHECK(length(metadata) BETWEEN 1 AND 4194304),
+            fingerprint TEXT NOT NULL CHECK(length(fingerprint) = 64),
+            selected_indexes TEXT NOT NULL CHECK(length(selected_indexes) BETWEEN 3 AND 5001),
+            FOREIGN KEY(job_id) REFERENCES torrent_jobs(job_id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS torrent_file_priorities (
+            job_id INTEGER NOT NULL,
+            file_index INTEGER NOT NULL CHECK(file_index > 0),
+            priority INTEGER NOT NULL CHECK(priority IN (1, 7)),
+            PRIMARY KEY(job_id, file_index),
+            FOREIGN KEY(job_id) REFERENCES torrent_file_selections(job_id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS torrent_transfer_limits (
+            job_id INTEGER PRIMARY KEY,
+            max_peers INTEGER CHECK(max_peers BETWEEN 1 AND 256),
+            upload_bytes_per_second INTEGER CHECK(upload_bytes_per_second BETWEEN 1024 AND 1073741824 AND upload_bytes_per_second % 1024 = 0),
+            download_bytes_per_second INTEGER CHECK(download_bytes_per_second BETWEEN 1024 AND 1073741824 AND download_bytes_per_second % 1024 = 0),
+            seed_minutes INTEGER CHECK(seed_minutes BETWEEN 1 AND 1440),
+            seed_started_at INTEGER CHECK(seed_started_at >= 0),
+            FOREIGN KEY(job_id) REFERENCES torrent_jobs(job_id) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS recent_files (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -244,18 +268,25 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             "Interrumpida · reanudación automática desactivada",
         )
     };
-    connection.execute(
+    let recovery = connection.unchecked_transaction()?;
+    recovery.execute(
+        "UPDATE torrent_jobs SET speed_bps=0,eta_seconds=NULL
+         WHERE job_id IN (SELECT id FROM jobs WHERE status='running')",
+        [],
+    )?;
+    recovery.execute(
         "UPDATE jobs SET status=?1,detail=?2 WHERE status='running'",
         rusqlite::params![recovered_status, recovered_detail],
     )?;
-    connection.execute(
+    recovery.execute(
         "UPDATE playlist_items SET status=?1 WHERE status='running'",
         rusqlite::params![recovered_status],
     )?;
-    connection.execute(
+    recovery.execute(
         "UPDATE playlist_batches SET status=?1,updated_at=CURRENT_TIMESTAMP WHERE status='running'",
         rusqlite::params![recovered_status],
     )?;
+    recovery.commit()?;
     apply_additive_migrations(connection, &[
         "ALTER TABLE playlist_items ADD COLUMN source_url TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE playlist_items ADD COLUMN title TEXT NOT NULL DEFAULT ''",
@@ -304,6 +335,10 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE media_jobs ADD COLUMN disc_number INTEGER",
         "ALTER TABLE media_jobs ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE media_jobs ADD COLUMN artist TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE torrent_jobs ADD COLUMN engine_id TEXT NOT NULL DEFAULT 'aria2' CHECK(engine_id IN ('aria2','libtorrent'))",
+        "ALTER TABLE torrent_transfer_limits ADD COLUMN download_bytes_per_second INTEGER CHECK(download_bytes_per_second BETWEEN 1024 AND 1073741824 AND download_bytes_per_second % 1024 = 0)",
+        "ALTER TABLE torrent_transfer_limits ADD COLUMN seed_minutes INTEGER CHECK(seed_minutes BETWEEN 1 AND 1440)",
+        "ALTER TABLE torrent_transfer_limits ADD COLUMN seed_started_at INTEGER CHECK(seed_started_at >= 0)",
         "ALTER TABLE jobs ADD COLUMN cancel_cleanup INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE jobs ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('high','normal','low'))",
         "ALTER TABLE playlist_batches ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('high','normal','low'))",

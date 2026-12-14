@@ -18,6 +18,7 @@ const inspectionRoot = value('--inspection-dir') ? path.resolve(value('--inspect
 const releaseAssetsDir = value('--release-assets-dir') ? path.resolve(value('--release-assets-dir')) : '';
 const componentAssetsDir = value('--component-assets-dir') ? path.resolve(value('--component-assets-dir')) : '';
 const componentPackagesDir = value('--component-packages-dir') ? path.resolve(value('--component-packages-dir')) : '';
+const stableV2 = args.includes('--stable-v2');
 const checks = [];
 const failures = [];
 const pending = [];
@@ -104,11 +105,23 @@ if (releaseAssetsDir && fs.existsSync(releaseAssetsDir)) {
     failures.push('exact component release assets: supply --component-assets-dir with the isolated component assets directory.');
     checks.push({ label: 'exact component release assets and inline catalog links', status: 'FAIL' });
     console.error('FAIL: exact component release assets require --component-assets-dir to point to the isolated component assets directory.');
+  } else if (stableV2) {
+    const result = spawnSync('python', [
+      'tools/torrent-engine/verify-stable-release-assets.py', componentAssetsDir,
+      'distribution/components/component-catalog-v1.json',
+      '--tag', 'components-49185119083-1', '--minimum-cdm-version', '1.1.0',
+    ], { cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+    if (result.status !== 0) failures.push('published v2 component inventory: ' + (result.stderr || result.error || 'validation failed'));
+    if (fs.readdirSync(releaseAssetsDir).some(name => /\.cdmcomponent$|component-catalog-v1\.json$/i.test(name))) {
+      failures.push('stable app release must not publish legacy component packages/catalog.');
+    }
   } else {
     run('exact component release assets and inline catalog links', 'scripts/validation/component-release-assets.mjs', ['--directory', componentAssetsDir]);
   }
   if (productionComponentKey && componentAssetsDir && fs.existsSync(componentAssetsDir) && fs.statSync(componentAssetsDir).isDirectory()) {
-    const catalogPath = path.join(componentAssetsDir, 'component-catalog-v1.json');
+    const catalogPath = stableV2
+      ? path.join(componentAssetsDir, 'component-catalog-v2.json')
+      : path.join(componentAssetsDir, 'component-catalog-v1.json');
     const result = spawnSync('cargo', [
       'run', '--manifest-path', 'src-tauri/Cargo.toml', '--locked', '--quiet',
       '--features', 'maintainer-tooling', '--example', 'component-catalog-tool', '--',
@@ -125,11 +138,11 @@ if (releaseAssetsDir && fs.existsSync(releaseAssetsDir)) {
   }
 }
 
-if (!componentPackagesDir || !fs.existsSync(componentPackagesDir) || !fs.statSync(componentPackagesDir).isDirectory()) {
+if (!stableV2 && (!componentPackagesDir || !fs.existsSync(componentPackagesDir) || !fs.statSync(componentPackagesDir).isDirectory())) {
   pending.push('optional component package inspection');
   checks.push({ label: 'optional component package inspection', status: 'PENDING' });
   console.log('PENDING: optional component package inspection (supply --component-packages-dir with both exact packages)');
-} else {
+} else if (!stableV2) {
   const result = spawnSync('powershell.exe', [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
     path.join(root, 'scripts/validation/inspect-component-packages.ps1'),

@@ -80,6 +80,26 @@ test('free-text unified search omits the prompt when no missing component is rep
   assert.doesNotMatch(markup, /Se necesita MediaTools/);
 });
 
+test('unified search shows the first results while its request is still active', () => {
+  const markup = unifiedSuggestionPanelMarkup({
+    unifiedQuery: 'rubius',
+    unifiedFocused: true,
+    unifiedSuggestionBusy: true,
+    unifiedSuggestions: [{ title: 'Rubius jugando', subtitle: 'YouTube', sourceUrl: 'https://www.youtube.com/watch?v=abcdefghijk' }],
+    unifiedComponentPrompt: null
+  }, 'rubius');
+  assert.match(markup, /Rubius jugando/);
+  assert.doesNotMatch(markup, /dm-suggestion-skeletons/);
+});
+
+test('unified search displays its first page before awaiting the second remote page', async () => {
+  const source = await readFile(path.join(repositoryRoot, 'app-ui/download-manager/search.js'), 'utf8');
+  const firstPageDisplay = source.indexOf('runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(results, query)');
+  const secondPageRequest = source.indexOf('const second = await invokeSuggestionSearch(context, query.trim(), requestId, 10, 10)');
+  assert.ok(firstPageDisplay >= 0);
+  assert.ok(secondPageRequest > firstPageDisplay, 'the first results must be painted before the second page is requested');
+});
+
 test('primary free-text suggestion requests use capability-aware install and retry', async () => {
   const source = await readFile(path.join(repositoryRoot, 'app-ui/download-manager/search.js'), 'utf8');
   assert.match(source, /invokeWithOptionalComponent\([\s\S]*?search_video_suggestions_page/);
@@ -573,4 +593,26 @@ test('extension media download routes missing MediaTools to Settings without a p
     globalThis.confirm = originalConfirm;
     restoreWindow();
   }
+});
+
+test('pinned Torrent Engine Test opens the local importer instead of fetching the old signed engine', async () => {
+  let queued = false;
+  const calls = [];
+  const invoke = async (cmd, args) => {
+    calls.push(cmd);
+    if (cmd === 'queue_torrent_download') {
+      if (queued) return { job_id: 3 };
+      throw torrentMissing;
+    }
+    if (cmd === 'component_prompt_info') return { ...promptInfo('torrent-engine', 'bittorrent', false, 1234), localTestPackage: true };
+    if (cmd === 'install_component_from_package' && args.id === 'torrent-engine') {
+      queued = true;
+      return { state: 'installed' };
+    }
+    throw new Error('unexpected command');
+  };
+  assert.deepEqual(await invokeWithOptionalComponent(invoke, 'queue_torrent_download', {}, {
+    promptInstall: (info) => info.localTestPackage === true && info.packageBytes === 1234,
+  }), { job_id: 3 });
+  assert.deepEqual(calls, ['queue_torrent_download', 'component_prompt_info', 'install_component_from_package', 'queue_torrent_download']);
 });

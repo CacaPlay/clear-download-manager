@@ -71,17 +71,6 @@ pub(crate) struct HotChaosController {
     seed: u64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::opt_in_flag;
-
-    #[test]
-    fn cdm_flag_value_takes_precedence_over_legacy_alias() {
-        assert!(!opt_in_flag(Some("0".into()), Some("1".into())));
-        assert!(opt_in_flag(None, Some("1".into())));
-    }
-}
-
 impl HotChaosController {
     pub(crate) fn new() -> Self {
         let seed = SystemTime::now()
@@ -182,5 +171,16 @@ fn resume_process(pid: u32) -> bool {
         let status = NtResumeProcess(handle);
         let _ = CloseHandle(handle);
         status >= 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opt_in_flag;
+
+    #[test]
+    fn cdm_flag_value_takes_precedence_over_legacy_alias() {
+        assert!(!opt_in_flag(Some("0".into()), Some("1".into())));
+        assert!(opt_in_flag(None, Some("1".into())));
     }
 }

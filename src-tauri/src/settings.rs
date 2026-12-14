@@ -125,7 +125,14 @@ impl PreparationWindowSettings {
     pub(crate) fn validate(mut self) -> Self {
         if !matches!(
             self.media_output_mode.trim(),
-            "video_mp4" | "video_webm" | "audio_best" | "audio_mp3" | "audio_m4a"
+            "video_mp4"
+                | "video_webm"
+                | "video_mkv"
+                | "audio_best"
+                | "audio_mp3"
+                | "audio_m4a"
+                | "audio_opus"
+                | "audio_flac"
         ) {
             self.media_output_mode = default_media_output_mode();
         } else {

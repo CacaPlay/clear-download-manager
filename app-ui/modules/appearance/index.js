@@ -24,7 +24,7 @@ const TEXT_SCALE_MIN = 80;
 const TEXT_SCALE_MAX = 120;
 const LEGACY_MIGRATION_SCALE_OFFSET = 25;
 const LEGACY_MIGRATION_TEXT_OFFSET = 20;
-const AUTO_SCALE_EXPONENT = 0.50;
+const AUTO_SCALE_EXPONENT = 0.16;
 
 let appearanceContext = {
   previewAccent: '',
@@ -172,20 +172,36 @@ export function colorContrast(first, second) {
   const b = colorLuminance(second);
   return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
 }
+export const LIGHT_CONTROL_BORDER = '#778699';
+export const LIGHT_MUTED_TEXT = '#526174';
+
+// Retain the selected hue for decoration. The separate light-theme foreground
+// must also work on accent-tinted selected states, not only white cards.
+export function readableLightAccent(accent) {
+  const background = blendColor('#e4eaf1', accent, .22);
+  const isReadable = (color) => colorContrast(color, '#e4eaf1') >= 4.65
+    && colorContrast(color, background) >= 4.65;
+  if (isReadable(accent)) return accent;
+  let low = 0;
+  let high = 1;
+  for (let steps = 0; steps < 9; steps += 1) {
+    const mid = (low + high) / 2;
+    if (isReadable(blendColor(accent, '#07111d', mid))) high = mid;
+    else low = mid;
+  }
+  return blendColor(accent, '#07111d', high);
+}
+
 export function accentPresentation(accent, theme = 'dark') {
-  const luminance = colorLuminance(accent);
   const ink = colorContrast(accent, '#07111d') >= colorContrast(accent, '#ffffff') ? '#07111d' : '#ffffff';
-  const detail = theme === 'light' && luminance > .34
-    ? blendColor(accent, '#07111d', .58)
-    : theme === 'dark' && luminance < .12
-      ? blendColor(accent, '#ffffff', .46)
-      : accent;
+  if (theme === 'light') return { ink: '#ffffff', detail: readableLightAccent(accent) };
+  const detail = colorLuminance(accent) < .12 ? blendColor(accent, '#ffffff', .46) : accent;
   return { ink, detail };
 }
 export function resolveAppearanceTheme(appearance = defaultAppearance) {
   const themeMode = appearance.themeMode || appearance.theme;
   if (themeMode !== 'system') return themeMode === 'light' ? 'light' : 'dark';
-  return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  return window.matchMedia?.('(prefers-color-scheme: light)')?.matches ? 'light' : 'dark';
 }
 export function displayedScalePercent(scale) { return clamp(Math.round(Number(scale ?? 100) / 5) * 5, UI_SCALE_MIN, UI_SCALE_MAX); }
 export function internalScalePercent(scale) { return displayedScalePercent(scale); }
@@ -256,7 +272,7 @@ export function loadStoredAppearance() {
       && String(raw.iconColor).toLowerCase() !== PREVIOUS_DEFAULT_ICON_COLOR;
     raw = {
       ...raw,
-      theme: ['dark', 'light', 'system'].includes(inheritedTheme) ? inheritedTheme : 'dark',
+      theme: ['dark', 'light', 'system'].includes(inheritedTheme) ? inheritedTheme : defaultAppearance.theme,
        scale: clamp(Number(raw.scale ?? 125) - LEGACY_MIGRATION_SCALE_OFFSET, UI_SCALE_MIN, UI_SCALE_MAX),
        textScale: clamp(Number(raw.textScale ?? 120) - LEGACY_MIGRATION_TEXT_OFFSET, TEXT_SCALE_MIN, TEXT_SCALE_MAX),
       motionMode: raw.motion === false ? 'off' : 'system',
@@ -287,7 +303,7 @@ export function automaticScalePercent() {
   const viewportHeight = Number(window.innerHeight) || Number(document.documentElement.clientHeight) || Number(window.visualViewport?.height) || 0;
   const logicalViewportArea = Math.max(1, viewportWidth * viewportHeight);
   const rawScale = 100 * (logicalViewportArea / (1920 * 1080)) ** AUTO_SCALE_EXPONENT;
-  return clamp(Math.round(rawScale / 5) * 5, 90, 130);
+  return clamp(Math.round(rawScale / 5) * 5, 90, 110);
 }
 export function effectiveInterfaceRatio(displayedScale, baseRatio = 1) {
   const requestedRatio = Number(displayedScale) / 100;
@@ -316,9 +332,17 @@ export function applyAccentVariables(root, appearance) {
   root.style.setProperty('--accent', effectiveAccent);
   root.style.setProperty('--accent-strong', accentVisual.detail);
   root.style.setProperty('--accent-soft', `color-mix(in srgb, ${effectiveAccent} ${theme === 'light' ? 12 : 18}%, ${accentSurface})`);
+  // Keep the chosen hue/intensity on light primary fills. Text and the edge
+  // have independent contrast, so even white and black customs remain usable.
+  const primaryInk = ['#07111d', '#000000', '#ffffff']
+    .find((candidate) => colorContrast(effectiveAccent, candidate) >= 4.5);
+  root.style.setProperty('--primary-fill', effectiveAccent);
+  root.style.setProperty('--primary-ink', primaryInk);
+  root.style.setProperty('--primary-edge', accentVisual.detail);
   root.style.setProperty('--accent-glow', `color-mix(in srgb, ${appearance.accent} 22%, transparent)`);
   root.style.setProperty('--accent-border', `color-mix(in srgb, ${accentVisual.detail} 48%, ${accentBorderBase})`);
-  root.style.setProperty('--accent-button', `linear-gradient(105deg,color-mix(in srgb, ${accentVisual.detail} 90%, white),color-mix(in srgb, ${accentVisual.detail} 84%, #07111d))`);
+  root.style.setProperty('--accent-button-fill', theme === 'light' ? accentVisual.detail : effectiveAccent);
+  root.style.setProperty('--accent-button', theme === 'light' ? 'var(--accent-button-fill)' : `linear-gradient(105deg,color-mix(in srgb, ${accentVisual.detail} 90%, white),color-mix(in srgb, ${accentVisual.detail} 84%, #07111d))`);
   root.style.setProperty('--accent-gradient', `linear-gradient(90deg,color-mix(in srgb, ${accentVisual.detail} 92%, white),color-mix(in srgb, ${accentVisual.detail} 82%, #07111d))`);
   root.style.setProperty('--accent-gradient-soft', `linear-gradient(105deg,color-mix(in srgb, ${effectiveAccent} 22%, transparent),color-mix(in srgb, ${effectiveAccent} 10%, transparent))`);
   root.style.setProperty('--accent-contrast', accentVisual.detail);
@@ -327,7 +351,7 @@ export function applyAccentVariables(root, appearance) {
   root.style.setProperty('--ui-icon-neutral', 'var(--text-secondary)');
   root.style.setProperty('--icon-accent', iconAccent);
   root.style.setProperty('--ui-icon-accent-detail', iconAccentVisual.detail);
-  root.style.setProperty('--focus-ring', `color-mix(in srgb, ${accentVisual.detail} 72%, transparent)`);
+  root.style.setProperty('--focus-ring', theme === 'light' ? accentVisual.detail : `color-mix(in srgb, ${accentVisual.detail} 72%, transparent)`);
   root.style.setProperty('--progress-active', appearance.progressActive || defaultAppearance.progressActive);
   root.style.setProperty('--progress-completed', appearance.progressCompleted || defaultAppearance.progressCompleted);
   root.style.setProperty('--progress-paused', appearance.progressPaused || defaultAppearance.progressPaused);
@@ -488,8 +512,8 @@ export function applyAppearance(value = appearanceContext.getAppState()?.appeara
   if (updateNativeIcon) applyNativeApplicationIcon(resolvedAppearance);
   const palette = theme === 'light' ? {
     bgApp: '#e9eef4', bgSidebar: '#e4eaf1', bgSurface: '#f7f9fb', bgRaised: '#ffffff', bgInput: '#eef2f6', bgHover: '#e7edf3',
-    borderSubtle: '#d5dde7', borderStrong: '#b9c5d2', textPrimary: '#172231', textSecondary: '#526174', textMuted: '#728095',
-    success: '#168455', warning: '#a86308', danger: '#c43d4b', info: '#276ea8', shadow: '0 18px 48px rgba(41,57,74,.14)'
+    borderSubtle: '#d5dde7', borderStrong: '#b9c5d2', textPrimary: '#172231', textSecondary: '#526174', textMuted: LIGHT_MUTED_TEXT,
+    success: '#176545', warning: '#834d08', danger: '#a7313f', info: '#245c91', shadow: '0 18px 48px rgba(41,57,74,.14)'
   } : {
     bgApp: `hsl(215 54% ${tone - 2}%)`, bgSidebar: `hsl(214 51% ${tone + 1}%)`, bgSurface: `hsl(213 48% ${tone + 4}%)`, bgRaised: `hsl(212 46% ${tone + 7}%)`, bgInput: `hsl(214 48% ${tone + 2}%)`, bgHover: `hsl(212 45% ${tone + 10}%)`,
     borderSubtle: `hsl(212 35% ${tone + 10}%)`, borderStrong: `hsl(211 32% ${tone + 16}%)`, textPrimary: '#f5f7fc', textSecondary: `hsl(212 24% ${clamp(68 * appearance.contrast / 100, 60, 78)}%)`, textMuted: `hsl(212 24% ${clamp(61 * appearance.contrast / 100, 52, 72)}%)`,
@@ -497,6 +521,7 @@ export function applyAppearance(value = appearanceContext.getAppState()?.appeara
   };
   const tokens = {
     '--surface-base': palette.bgApp, '--surface-primary': palette.bgSurface, '--surface-secondary': palette.bgInput, '--surface-elevated': palette.bgRaised,
+    '--border-control': theme === 'light' ? LIGHT_CONTROL_BORDER : palette.borderStrong,
     '--border-default': palette.borderStrong, '--border-subtle': palette.borderSubtle, '--border-strong': palette.borderStrong,
     '--text-primary': palette.textPrimary, '--text-secondary': palette.textSecondary, '--text-muted': palette.textMuted,
     '--accent-hover': accentVisual.detail, '--accent-active': accentVisual.detail, '--accent-surface-subtle': `color-mix(in srgb, ${effectiveAccent} 12%, ${palette.bgSurface})`,

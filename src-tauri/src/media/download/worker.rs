@@ -17,7 +17,7 @@ use super::super::{
     recent_kind_from_path, refresh_media_info,
 };
 use super::super::{
-    build_media_download_command, cooperative_media_sleep, fail_media_job,
+    build_media_download_command, cooperative_media_sleep, fail_media_job, fail_queued_media_job,
     media_extraction_profiles, media_host_is, media_job_batch, media_partial_exists,
     media_playlist_seeds, persist_media_backoff, persist_media_intervention_required,
     sanitize_media_error_for_display, saved_media_session_for_db, should_retry_without_info_json,
@@ -26,7 +26,9 @@ use super::super::{
     YOUTUBE_WEB_SAFARI_HLS_PROFILE, YOUTUBE_WEB_SAFARI_HLS_SELECTOR,
 };
 use super::progress::{ensure_media_job_running, set_media_processing_stage};
-use super::validation::{ensure_windows_compatible_mp4, validate_downloaded_media};
+use super::validation::{
+    ensure_windows_compatible_mp4, validate_downloaded_media, MediaValidationRequirements,
+};
 use crate::dispatcher;
 use crate::{
     configure_connection, kill_process_tree, register_external_process, unique_destination,
@@ -39,6 +41,23 @@ use crate::progress::adapter::{
     shadow_mark_completed, shadow_mark_failed, shadow_mark_finalizing, shadow_mark_paused,
     shadow_mark_post_processing, shadow_mark_preparing, shadow_pause_playlist, shadow_remove,
 };
+
+fn resume_queued_media_job(connection: &mut Connection, id: i64) -> rusqlite::Result<bool> {
+    let transaction = connection.transaction()?;
+    let changed = transaction.execute(
+        "UPDATE jobs SET status='running',detail='Reanudando descarga multimedia…',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='queued'",
+        params![id],
+    )?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    transaction.execute(
+        "UPDATE playlist_items SET status='running' WHERE job_id=?1 AND status NOT IN ('completed','cancelled')",
+        params![id],
+    )?;
+    transaction.commit()?;
+    Ok(true)
+}
 
 pub(crate) fn run_media_worker_with_completion(
     db_path: PathBuf,
@@ -106,22 +125,14 @@ pub(crate) fn run_media_worker_with_completion_options(
                 shadow_remove(id);
                 return;
             }
-            let current_status = Connection::open(&db_path)
-                .ok()
-                .and_then(|connection| {
-                    connection
-                        .query_row("SELECT status FROM jobs WHERE id=?1", params![id], |row| {
-                            row.get::<_, String>(0)
-                        })
-                        .ok()
-                })
-                .unwrap_or_else(|| "failed".into());
-            if !matches!(
-                current_status.as_str(),
-                "paused" | "cancelled" | "completed"
-            ) {
-                shadow_mark_failed(id);
-                fail_media_job(&db_path, id, &error);
+            match fail_media_job(&db_path, id, &error) {
+                Ok(true) => shadow_mark_failed(id),
+                Ok(false) => {}
+                Err(database_error) => {
+                    eprintln!(
+                        "No se pudo guardar el error de la tarea multimedia {id}: {database_error}"
+                    );
+                }
             }
         }
         if let Some(batch_id) = batch_id {
@@ -169,6 +180,7 @@ pub(crate) fn run_media_worker(
     run_media_worker_with_options(db_path, runtime, active, external_processes, id, session);
 }
 
+const MEDIA_RECOVERY_DIR: &str = ".cdm-recovery";
 const MEDIA_WORK_PATH_BUDGET_CHARS: usize = 240;
 const MEDIA_WORK_SUFFIX_BUDGET_CHARS: usize = 48;
 
@@ -283,26 +295,31 @@ pub(crate) fn resume_media_worker_when_idle(
                 .map(|guard| guard.contains_key(&id))
                 .unwrap_or(true);
             if !busy {
-                if let Ok(connection) = Connection::open(&db_path) {
-                    let _ = connection.execute(
-                        "UPDATE jobs SET status='running',detail='Reanudando descarga multimedia…',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status NOT IN ('completed','cancelled')",
-                        params![id],
-                    );
-                    let _ = connection.execute(
-                        "UPDATE playlist_items SET status='running' WHERE job_id=?1 AND status NOT IN ('completed','cancelled')",
-                        params![id],
-                    );
+                let resumed = (|| {
+                    let mut connection = Connection::open(&db_path)?;
+                    configure_connection(&connection)?;
+                    resume_queued_media_job(&mut connection, id)
+                })();
+                match resumed {
+                    Ok(true) => {
+                        run_media_worker(db_path, runtime, active, external_processes, id);
+                        return;
+                    }
+                    Ok(false) => return,
+                    Err(_) => thread::sleep(Duration::from_millis(50)),
                 }
-                run_media_worker(db_path, runtime, active, external_processes, id);
-                return;
             }
             thread::sleep(Duration::from_millis(50));
         }
-        fail_media_job(
+        if let Err(database_error) = fail_queued_media_job(
             &db_path,
             id,
             "No fue posible reanudar el proceso multimedia porque yt-dlp no terminó a tiempo",
-        );
+        ) {
+            eprintln!(
+                "No se pudo guardar el timeout de reanudación multimedia {id}: {database_error}"
+            );
+        }
     });
 }
 
@@ -316,10 +333,27 @@ pub(crate) fn is_final_media_candidate(path: &Path) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
     !name.ends_with(".part")
+        && !name.contains(".part-frag")
+        && !name.ends_with(".aria2")
         && !name.ends_with(".ytdl")
         && !name.ends_with(".tmp")
         && !name.ends_with(".temp")
         && !name.ends_with(".json")
+}
+
+// For multi-stream transfers yt-dlp keeps completed components as
+// name.f<format-id>.<ext>. They must stay beside the matching .part files.
+fn is_media_component(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.rsplit_once('.'))
+        .and_then(|(_, tag)| tag.strip_prefix('f'))
+        .is_some_and(|id| {
+            id.bytes().any(|c| c.is_ascii_digit())
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
 }
 
 pub(crate) fn collect_completed_media(directory: &Path, output: &mut Vec<PathBuf>) {
@@ -328,12 +362,51 @@ pub(crate) fn collect_completed_media(directory: &Path, output: &mut Vec<PathBuf
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() && entry.file_name() != MEDIA_RECOVERY_DIR {
             collect_completed_media(&path, output);
-        } else if is_final_media_candidate(&path) {
+        } else if kind.is_file() && is_final_media_candidate(&path) && !is_media_component(&path) {
             output.push(path);
         }
     }
+}
+
+fn quarantine_previous_media_outputs(work_dir: &Path) -> Result<(), String> {
+    let mut outputs = Vec::new();
+    collect_completed_media(work_dir, &mut outputs);
+    if outputs.is_empty() {
+        return Ok(());
+    }
+    // An unverified output would otherwise be picked up by --no-overwrites.
+    // Move it out of discovery without erasing potentially recoverable data.
+    let recovery = work_dir.join(MEDIA_RECOVERY_DIR);
+    fs::create_dir_all(&recovery).map_err(|error| {
+        format!("No se pudo preparar la carpeta de recuperación multimedia: {error}")
+    })?;
+    let kind = fs::symlink_metadata(&recovery)
+        .map_err(|error| error.to_string())?
+        .file_type();
+    if !kind.is_dir() {
+        return Err("La carpeta de recuperación multimedia no es un directorio local".into());
+    }
+    for source in outputs {
+        let filename = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("media");
+        let destination = unique_destination(&recovery, filename);
+        // unique_destination has a bounded fallback. Never overwrite an
+        // earlier recovery artifact if that fallback is already occupied.
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err("El destino del archivo de recuperación ya existe".into());
+        }
+        fs::rename(&source, destination).map_err(|error| {
+            format!("No se pudo conservar el archivo multimedia previo: {error}")
+        })?;
+    }
+    Ok(())
 }
 
 pub(crate) fn resolve_reported_media_path(
@@ -363,6 +436,8 @@ pub(crate) fn expected_output_extensions(output_mode: &str) -> &'static [&'stati
         "audio_flac" | "audio_flac_hires" | "audio_flac_max" => &["flac"],
         "audio_best" => &["m4a", "webm", "opus", "ogg", "aac", "flac", "wav", "mp3"],
         "video_webm" => &["webm"],
+        "video_mkv" => &["mkv"],
+        "audio_opus" => &["opus"],
         "video_mp4" => &["mp4", "m4v"],
         _ => &[
             "mp4", "webm", "mkv", "m4a", "mp3", "opus", "ogg", "aac", "flac", "wav",
@@ -546,11 +621,7 @@ pub(crate) fn run_media_worker_inner(
         .map_err(|error| error.to_string())?
         .flatten();
     if previous_error.is_some() {
-        let mut completed = Vec::new();
-        collect_completed_media(&work_dir, &mut completed);
-        for path in completed {
-            let _ = fs::remove_file(path);
-        }
+        quarantine_previous_media_outputs(&work_dir)?;
     }
     connection
         .execute(
@@ -608,7 +679,11 @@ pub(crate) fn run_media_worker_inner(
                 String::new(),
                 embed_source,
                 embed_parsed,
-                "best".into(),
+                if super::super::selector_pins_video(&selector) {
+                    selector.clone()
+                } else {
+                    "best".into()
+                },
                 None,
             ));
         }
@@ -949,6 +1024,7 @@ pub(crate) fn run_media_worker_inner(
             }
             if media_host_is(&attempt_parsed, "tiktok.com")
                 && output_mode == "video_mp4"
+                && !super::super::selector_pins_video(&attempt_selector)
                 && !tiktok_format_retry_queued
             {
                 if let Some(fallback_selector) =
@@ -974,6 +1050,7 @@ pub(crate) fn run_media_worker_inner(
             }
             let failure_class = classify_media_process_error(&last_download_error);
             if matches!(failure_class, MediaFailureClass::Forbidden)
+                && !super::super::selector_pins_video(&attempt_selector)
                 && (media_host_is(&attempt_parsed, "youtube.com")
                     || media_host_is(&attempt_parsed, "youtu.be"))
                 && !download_attempts
@@ -1105,6 +1182,25 @@ pub(crate) fn run_media_worker_inner(
         } else {
             last_download_error
         };
+        if raw_error
+            .to_ascii_lowercase()
+            .contains("requested format is not available")
+        {
+            if let Some(fps) = super::super::selector_requested_fps(&selector) {
+                return Err(format!("La fuente no ofreció {fps} FPS para ese formato y resolución. Prueba Original u otro formato."));
+            }
+            if let Some(height) = super::super::selector_requested_height(&selector) {
+                return Err(format!(
+                    "La fuente no ofreció {height}p para ese formato. Prueba Mejor disponible u otro formato."
+                ));
+            }
+            if output_mode == "video_webm" {
+                return Err(
+                    "La fuente no ofreció WebM compatible para esa resolución. Prueba MKV o MP4."
+                        .into(),
+                );
+            }
+        }
         return Err(sanitize_media_error_for_display(&raw_error));
     }
     shadow_mark_post_processing(id);
@@ -1159,8 +1255,16 @@ pub(crate) fn run_media_worker_inner(
     validate_downloaded_media(
         runtime,
         &compatible_path,
-        &output_mode,
-        resolved_expected_duration,
+        MediaValidationRequirements {
+            output_mode: &output_mode,
+            requested_fps: super::super::selector_requested_fps(&selector),
+            requested_height: if output_mode.starts_with("video_") {
+                super::super::selector_requested_height(&selector)
+            } else {
+                None
+            },
+            expected_duration_seconds: resolved_expected_duration,
+        },
         &connection,
         &external_processes,
         id,
@@ -1188,10 +1292,9 @@ pub(crate) fn run_media_worker_inner(
             format!("No se pudo mover el archivo validado a su destino final: {error}")
         })?;
     if let Err(error) = ensure_media_job_running(&connection, id) {
-        let _ = fs::remove_file(&final_path);
+        let _ = fs::rename(&final_path, &compatible_path);
         return Err(error);
     }
-    let _ = fs::remove_dir_all(&work_dir);
     let output_path = final_path.to_string_lossy().to_string();
     let final_size = fs::metadata(&final_path)
         .map_err(|error| format!("No se pudo leer el tamaño del archivo final: {error}"))?
@@ -1206,7 +1309,7 @@ pub(crate) fn run_media_worker_inner(
         params![id],
     ).map_err(|error| error.to_string())?;
     if completed == 0 {
-        let _ = fs::remove_file(&final_path);
+        let _ = fs::rename(&final_path, &compatible_path);
         return Err("media_job_stopped".into());
     }
     shadow_mark_completed(id, final_size);
@@ -1227,5 +1330,88 @@ pub(crate) fn run_media_worker_inner(
          ON CONFLICT(path) DO UPDATE SET name=excluded.name, category=excluded.category, kind=excluded.kind, opened_at=CURRENT_TIMESTAMP",
         params![file_name, output_path, recent_kind_from_path(&final_path)],
     ).map_err(|error| error.to_string())?;
+    let _ = fs::remove_dir_all(&work_dir);
     Ok(())
+}
+
+#[cfg(test)]
+mod resume_handoff_tests {
+    use super::resume_queued_media_job;
+
+    #[test]
+    fn media_resume_only_claims_a_queued_job() {
+        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE jobs(id INTEGER PRIMARY KEY,status TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+                 CREATE TABLE playlist_items(job_id INTEGER NOT NULL,status TEXT NOT NULL);
+                 INSERT INTO jobs(id,status) VALUES(1,'queued'),(2,'paused');
+                 INSERT INTO playlist_items(job_id,status) VALUES(1,'queued'),(2,'paused');",
+            )
+            .unwrap();
+
+        assert!(resume_queued_media_job(&mut connection, 1).unwrap());
+        assert!(!resume_queued_media_job(&mut connection, 2).unwrap());
+        let states = connection
+            .prepare(
+                "SELECT j.status,pi.status FROM jobs j JOIN playlist_items pi ON pi.job_id=j.id ORDER BY j.id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            states,
+            [
+                ("running".into(), "running".into()),
+                ("paused".into(), "paused".into())
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod artifact_recovery_tests {
+    use super::{collect_completed_media, quarantine_previous_media_outputs};
+    use std::fs;
+    #[test]
+    fn media_retry_keeps_partial_fragments_and_finished_components() {
+        let root =
+            std::env::temp_dir().join(format!("cdm-media-artifact-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root).unwrap();
+        let resumable = [
+            "clip.f137.mp4",
+            "clip.f140.m4a.part",
+            "clip.f140.m4a.part-Frag8",
+            "clip.f140.m4a.ytdl",
+            "clip.f140.m4a.aria2",
+            "clip.fhls-1200.mp4",
+        ];
+        for name in resumable {
+            fs::write(root.join(name), b"resumable").unwrap();
+        }
+        fs::write(root.join("clip.mp4"), b"suspect output").unwrap();
+        quarantine_previous_media_outputs(&root).unwrap();
+        for name in resumable {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"resumable");
+        }
+        assert!(!root.join("clip.mp4").exists());
+        let mut visible = vec![];
+        collect_completed_media(&root, &mut visible);
+        assert!(visible.is_empty(), "{visible:?}");
+        assert_eq!(
+            fs::read(root.join(".cdm-recovery/clip.mp4")).unwrap(),
+            b"suspect output"
+        );
+        fs::write(root.join("clip.mp4"), b"second").unwrap();
+        quarantine_previous_media_outputs(&root).unwrap();
+        assert_eq!(
+            fs::read(root.join(".cdm-recovery/clip.mp4")).unwrap(),
+            b"suspect output"
+        );
+        assert_eq!(fs::read_dir(root.join(".cdm-recovery")).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

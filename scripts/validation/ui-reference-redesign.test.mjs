@@ -207,14 +207,12 @@ test('selected controls keep neutral text and surfaces while the accent stays on
   assert.match(componentCss, /#app \.dm-host\.dm-host \.dm-news-filters button\.is-active\s*\{[^}]*color:\s*var\(--dm-text\)[^}]*border-color:\s*var\(--dm-accent\)[^}]*background:\s*var\(--dm-surface\)/s);
 });
 
-test('multimedia preparation uses the provided fixed-art icons with accent-only overlays', () => {
-  assert.match(subwindowJs, /class="header-icon\$\{isPlaylist \? '' : ' media-art-icon'\}" data-role="header-icon">\$\{isPlaylist \? playlistPrepLogo\(24\) : mediaReferenceIcon\('download'\)\}/);
-  assert.match(subwindowJs, /data-role="panel-icon-format"[^>]*>\$\{mediaReferenceIcon\('format'\)\}/);
-  assert.match(subwindowJs, /data-role="panel-icon-destination"[^>]*>\$\{mediaReferenceIcon\('destination'\)\}/);
-  assert.match(subwindowCss, /\.media-reference-art::after\s*\{[^}]*background:\s*var\(--sp-accent\)[^}]*mask:\s*var\(--media-art-accent-mask\)/s);
-  assert.match(subwindowCss, /\.media-reference-art\[data-media-art="download"\][\s\S]*?multimedia-download-base\.webp/);
-  assert.match(subwindowCss, /\.media-reference-art\[data-media-art="format"\][\s\S]*?multimedia-format-base\.webp/);
-  assert.match(subwindowCss, /\.media-reference-art\[data-media-art="destination"\][\s\S]*?multimedia-destination-base\.webp/);
+test('multimedia preparation uses a compact source preview and one visible title', () => {
+  assert.match(subwindowJs, /class="panel media-hero"/);
+  assert.match(subwindowJs, /class="media-fields"/);
+  assert.match(subwindowJs, /id="window-title" class="visually-hidden"/);
+  assert.doesNotMatch(subwindowJs, /data-role="panel-icon-format"|data-role="panel-icon-destination"/);
+  assert.match(subwindowCss, /grid-template-columns:clamp\(96px,20%,174px\)/);
 });
 
 test('Components page avoids repeating its explanation inside the management card', () => {

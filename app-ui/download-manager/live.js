@@ -1,4 +1,6 @@
-import { formatSpeed, isVisuallySelected, jobsForSection, normalizeJobs, sectionForLayout, statusCounts, totalSpeed } from './core/model.js';
+import { patchProgressContent } from './progress-live.js';
+import { updateTorrentWorkspace } from './view/torrent-workspace.js';
+import { formatSpeed, isVisuallySelected, jobsForSection, normalizeJobs, regularDownloadJobs, sectionForLayout, statusCounts, totalSpeed } from './core/model.js';
 import { applyOptimisticJobStatuses, createVirtualizationDescriptor, runtimeState, VIRTUAL_DEFAULT_VIEWPORT_HEIGHT, virtualListRange } from './state.js';
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
 import { downloadAreaMarkup, downloadRowMarkup, downloadRowState, downloadVisualState } from './view/unified.js?v=0.45.1-runtime-20260903';
@@ -6,12 +8,6 @@ import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { localizeDom } from '../modules/i18n/runtime.js';
 
 const STATUS_TRANSITION_CLEANUP_MS = 330;
-const PROGRESS_CADENCE_MIN_MS = 180;
-const PROGRESS_CADENCE_MAX_MS = 1000;
-const PROGRESS_CADENCE_FACTOR = 0.95;
-const PROGRESS_CADENCE_EMA_ALPHA = 0.35;
-const PROGRESS_COMPLETION_DURATION_MS = 220;
-
 function rowVisualState(row) {
   return String(row?.dataset?.dmVisualState || '').trim().toLowerCase()
     || downloadVisualState({ status: row?.dataset?.dmState, stage: row?.dataset?.dmStage }, row?.dataset?.dmProcessing === 'true');
@@ -80,32 +76,6 @@ function replaceNodeContents(current, next) {
   current.innerHTML = next.innerHTML;
 }
 
-function progressNow() {
-  return typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now();
-}
-
-function progressVisualDuration(jobKey, currentFill, nextFill) {
-  const currentRatio = Number.parseFloat(currentFill?.style?.getPropertyValue('--dm-progress-ratio') || '');
-  const nextRatio = Number.parseFloat(nextFill?.style?.getPropertyValue('--dm-progress-ratio') || '');
-  if (!Number.isFinite(nextRatio) || !Number.isFinite(currentRatio) || nextRatio === currentRatio) return null;
-  const now = progressNow();
-  const previous = runtimeState.progressCadenceByJobId.get(jobKey);
-  const delta = previous ? now - previous.timestamp : 0;
-  let ema = previous?.ema || 0;
-  if (delta >= 40 && delta <= 5000) {
-    ema = ema > 0 ? (ema * (1 - PROGRESS_CADENCE_EMA_ALPHA)) + (delta * PROGRESS_CADENCE_EMA_ALPHA) : delta;
-    if (globalThis.__CDM_MOTION_DIAGNOSTICS__) {
-      const samples = globalThis.__cdmProgressCadenceSamples || (globalThis.__cdmProgressCadenceSamples = []);
-      samples.push(Number(delta.toFixed(1)));
-      if (samples.length > 64) samples.splice(0, samples.length - 64);
-    }
-  }
-  runtimeState.progressCadenceByJobId.set(jobKey, { timestamp: now, ema, previousRatio: nextRatio });
-  if (nextRatio >= 0.999) return PROGRESS_COMPLETION_DURATION_MS;
-  if (!ema) return PROGRESS_CADENCE_MIN_MS;
-  return Math.max(PROGRESS_CADENCE_MIN_MS, Math.min(PROGRESS_CADENCE_MAX_MS, ema * PROGRESS_CADENCE_FACTOR));
-}
-
 function resetStatusLane(row) {
   const stage = row?.querySelector?.('.status-lane-text-stage');
   if (!stage) return;
@@ -118,8 +88,9 @@ function resetStatusLane(row) {
 
 function patchStatusLane(current, next) {
   if (!current || !next) return;
-  current.title = next.title;
-  current.setAttribute('aria-label', next.getAttribute('aria-label') || '');
+  if (current.title !== next.title) current.title = next.title;
+  const label = next.getAttribute('aria-label') || '';
+  if (current.getAttribute('aria-label') !== label) current.setAttribute('aria-label', label);
   const stage = current.querySelector('.status-lane-text-stage');
   const nextText = next.querySelector('.status-lane-current') || next.querySelector('.status-lane-text-stage > span');
   if (!stage || !nextText) {
@@ -127,9 +98,9 @@ function patchStatusLane(current, next) {
     return;
   }
   const currentText = stage.querySelector('.status-lane-current') || document.createElement('span');
-  currentText.className = 'status-lane-current';
-  currentText.textContent = nextText.textContent;
-  stage.replaceChildren(currentText);
+  if (currentText.className !== 'status-lane-current') currentText.className = 'status-lane-current';
+  if (currentText.textContent !== nextText.textContent) currentText.textContent = nextText.textContent;
+  if (stage.childNodes.length !== 1 || stage.firstChild !== currentText) stage.replaceChildren(currentText);
 }
 
 function patchSublineLabel(current, next, selector) {
@@ -139,41 +110,6 @@ function patchSublineLabel(current, next, selector) {
   currentLabel.hidden = nextLabel.hidden;
   if (currentLabel.textContent !== nextLabel.textContent) currentLabel.textContent = nextLabel.textContent;
   if (currentLabel.title !== nextLabel.title) currentLabel.title = nextLabel.title;
-}
-
-function patchProgressContent(current, next) {
-  if (!current || !next) return;
-  if (current.className !== next.className) current.className = next.className;
-  if (current.dataset.dmAnalyzing !== next.dataset.dmAnalyzing) current.dataset.dmAnalyzing = next.dataset.dmAnalyzing || 'false';
-  const currentWrap = current.querySelector('.dm-progress-wrap');
-  const nextWrap = next.querySelector('.dm-progress-wrap');
-  const currentBar = current.querySelector('.dm-progress');
-  const nextBar = next.querySelector('.dm-progress');
-  const currentFill = current.querySelector('.dm-progress > i');
-  const nextFill = next.querySelector('.dm-progress > i');
-  if (!currentWrap || !nextWrap || !currentBar || !nextBar || !currentFill || !nextFill) {
-    replaceNodeContents(current, next);
-    return;
-  }
-  if (currentBar.className !== nextBar.className) currentBar.className = nextBar.className;
-  ['aria-valuenow', 'aria-label'].forEach((name) => {
-    const value = nextBar.getAttribute(name);
-    if (value === null) currentBar.removeAttribute(name);
-    else currentBar.setAttribute(name, value);
-  });
-  const width = nextFill.style.width;
-  const jobKey = current.closest?.('.dm-download-item')?.dataset?.dmSelectJob || '';
-  const duration = progressVisualDuration(jobKey, currentFill, nextFill);
-  if (duration) currentFill.style.setProperty('--dm-progress-duration', `${Math.round(duration)}ms`);
-  if (currentFill.style.width !== width) currentFill.style.width = width;
-  const ratio = nextFill.style.getPropertyValue('--dm-progress-ratio');
-  if (currentFill.style.getPropertyValue('--dm-progress-ratio') !== ratio) {
-    if (ratio) currentFill.style.setProperty('--dm-progress-ratio', ratio);
-    else currentFill.style.removeProperty('--dm-progress-ratio');
-  }
-  const currentValue = current.querySelector('.dm-progress-wrap > strong');
-  const nextValue = next.querySelector('.dm-progress-wrap > strong');
-  if (currentValue && nextValue && currentValue.textContent !== nextValue.textContent) currentValue.textContent = nextValue.textContent;
 }
 
 function patchTransferContent(current, next) {
@@ -306,7 +242,8 @@ function keyedDownloadRowsPatch(area, visible, selectedId, recoveryByJobId, chan
     row.classList.toggle('is-selected', selected);
     row.classList.toggle('is-batch-selected', batchSelected);
     row.classList.toggle('is-visually-selected', visuallySelected);
-    row.setAttribute('aria-selected', visuallySelected ? 'true' : 'false');
+    const ariaSelected = String(visuallySelected);
+    if (row.getAttribute('aria-selected') !== ariaSelected) row.setAttribute('aria-selected', ariaSelected);
     const indexNode = row.querySelector('.dm-item-index');
     if (indexNode && indexNode.textContent !== String(index + 1)) indexNode.textContent = String(index + 1);
     orderedNodes.push(row);
@@ -425,7 +362,8 @@ function patchVirtualListWindow(scroll, state) {
     row.classList.toggle('is-selected', selected);
     row.classList.toggle('is-batch-selected', batchSelected);
     row.classList.toggle('is-visually-selected', visuallySelected);
-    row.setAttribute('aria-selected', visuallySelected ? 'true' : 'false');
+    const ariaSelected = String(visuallySelected);
+    if (row.getAttribute('aria-selected') !== ariaSelected) row.setAttribute('aria-selected', ariaSelected);
     const indexNode = row.querySelector('.dm-item-index');
     if (indexNode && indexNode.textContent !== String(index + 1)) indexNode.textContent = String(index + 1);
     orderedNodes.push(row);
@@ -501,12 +439,14 @@ export function patchDownloadManagerLiveCore(context = {}, rerenderFn = null) {
   }
   const jobs = applyOptimisticJobStatuses(normalizeJobs(context.snapshot || {}, context.pendingJobs || []));
   runtimeState.liveJobs = jobs;
+  updateTorrentWorkspace(root, jobs, runtimeState);
   const visibleJobKeys = new Set(jobs.map((job) => String(job.id)));
   runtimeState.progressCadenceByJobId.forEach((_value, key) => {
     if (!visibleJobKeys.has(key)) runtimeState.progressCadenceByJobId.delete(key);
   });
-  const counts = statusCounts(jobs);
-  const statValues = { running: counts.running, completed: counts.completed, speed: formatSpeed(totalSpeed(jobs)) };
+  const downloads = regularDownloadJobs(jobs);
+  const counts = statusCounts(downloads);
+  const statValues = { running: counts.running, completed: counts.completed, speed: formatSpeed(totalSpeed(downloads)) };
   Object.entries(statValues).forEach(([key, value]) => {
     const node = root.querySelector(`[data-dm-stat="${key}"] strong`);
     if (node && node.textContent !== String(value)) node.textContent = String(value);
@@ -517,14 +457,17 @@ export function patchDownloadManagerLiveCore(context = {}, rerenderFn = null) {
     });
   });
   const footerSpeed = root.querySelector('.dm-minimal-footer > strong');
-  const runningCount = jobs.filter((job) => job.status === 'running' && Number(job.speedBps || 0) > 0).length;
-  const aggregateSpeed = formatSpeed(totalSpeed(jobs));
+  const runningCount = downloads.filter((job) => job.status === 'running' && Number(job.speedBps || 0) > 0).length;
+  const aggregateSpeed = formatSpeed(totalSpeed(downloads));
   const totalSpeedLabel = runningCount > 1 ? `Total · ${aggregateSpeed}` : aggregateSpeed;
   if (footerSpeed && footerSpeed.textContent !== totalSpeedLabel) footerSpeed.textContent = totalSpeedLabel;
   const area = root.querySelector('.dm-download-area');
   if (!area || runtimeState.rowMenuJobId) return true;
   const activeSection = sectionForLayout(runtimeState.preferences);
   const visible = jobsForSection(jobs, runtimeState.preferences, activeSection);
+  // This markup is independent of snapshot values. Keeping the empty area
+  // mounted preserves its active button and avoids rebuilding it on every tick.
+  if (!visible.length && area.classList.contains('is-empty')) return true;
   const selectedId = jobs.some((job) => job.id === runtimeState.preferences.selectedJobId)
     ? runtimeState.preferences.selectedJobId
     : null;

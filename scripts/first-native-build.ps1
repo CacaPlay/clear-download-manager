@@ -1,6 +1,7 @@
 ﻿param(
   [ValidateSet("nsis", "msi", "both")]
-  [string]$Bundle = "nsis"
+  [string]$Bundle = "nsis",
+  [switch]$StableLibtorrent
 )
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
@@ -18,7 +19,7 @@ try {
   Start-Transcript -Path $Log -Force | Out-Null
   $TranscriptStarted = $true
   Write-Host "== Clear Download Manager $Version - clean native Windows build =="
-  & (Join-Path $PSScriptRoot "build-windows-beta.ps1") -Bundle $Bundle
+  & (Join-Path $PSScriptRoot "build-windows-beta.ps1") -Bundle $Bundle -StableLibtorrent:$StableLibtorrent
   if ($LASTEXITCODE -ne 0 -or -not $?) { throw "The Windows build pipeline returned an error." }
   $WindowsBetaOutput = Join-Path $Root "output\windows-beta"
   if (-not (Test-Path $WindowsBetaOutput)) { throw "The build finished without creating output\windows-beta." }

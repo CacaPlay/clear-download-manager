@@ -89,7 +89,7 @@ impl TrustedKeys {
         if signature_bytes.len() != 64 || STANDARD.encode(&signature_bytes) != signature_base64 {
             return Err(TrustError::InvalidSignatureEncoding);
         }
-        let signature = Signature::from_slice(&signature_bytes)
+        let signature = Signature::try_from(signature_bytes.as_slice())
             .map_err(|_| TrustError::InvalidSignatureEncoding)?;
         key.verifying_key
             .verify_strict(signed_bytes, &signature)

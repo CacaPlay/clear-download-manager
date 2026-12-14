@@ -1,5 +1,10 @@
+import { bindHttpLinkRenewal, canRenewHttpLink } from './http-renewal.js';
+import { resetTorrentReview, setTorrentSource, torrentFileCopy, torrentSourceKind } from './view/torrent-files.js';
+import { bindTorrentWorkspace } from './view/torrent-workspace.js';
+import { bindTorrentDetails } from './view/torrent-details.js';
+import { reviewBatchLinks } from './batch-links.js';
 import { isPlayableJob, isVisuallySelected, jobsForSection, normalizeJobs, normalizePreferences, playlistJobId, resolveTheme, sectionForLayout } from './core/model.js';
-import { bindDownloadManagerActions, changeDownloadPriority } from './actions.js';
+import { bindDownloadManagerActions, changeDownloadPriority, setDownloadJobStatus } from './actions.js';
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
 import { localUnifiedSuggestions, moveUnifiedSuggestion, paintUnifiedSearch, scheduleUnifiedSuggestions, submitUnifiedInput } from './search.js';
 import { runtimeState, syncPreferences } from './state.js';
@@ -147,7 +152,7 @@ function firstSupportedDroppedLine(value = '') {
   return String(value)
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .find((line) => line && !line.startsWith('#') && /^(?:https?:|magnet:)/i.test(line)) || '';
+    .find((line) => line && !line.startsWith('#') && (/^https?:/i.test(line) || torrentSourceKind(line))) || '';
 }
 
 async function droppedSource(dataTransfer) {
@@ -190,12 +195,24 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   bindDownloadManagerThumbnailFallbacks(root);
   bindVirtualListScroll(root);
   bindModalKeyboard(root);
+  bindTorrentDetails(root, context, runtimeState.locale);
   const jobs = normalizeJobs(context.snapshot || {}, context.pendingJobs || []);
   runtimeState.liveJobs = jobs;
   const rerenderNow = () => rerender(context);
+  bindTorrentWorkspace(root, context, runtimeState, (id) => {
+    runtimeState.torrentWorkspaceReturnFocus = true;
+    runtimeState.modalJobId = id;
+    runtimeState.modal = 'torrent-details';
+    rerenderNow();
+  }, (id, status) => setDownloadJobStatus(context, id, status));
+  if (!runtimeState.modal && runtimeState.torrentWorkspaceReturnFocus) {
+    runtimeState.torrentWorkspaceReturnFocus = false;
+    root.querySelector('[data-dm-torrent-open-limits]')?.focus({ preventScroll: true });
+  }
   const openAdvancedDetails = (id) => {
     syncPreferences({ selectedJobId: id, inspectorTab: 'connections', inspectorCollapsed: false });
-    runtimeState.modal = '';
+    const job = (runtimeState.liveJobs || []).find((entry) => Number(entry.id) === id);
+    runtimeState.modal = job?.kind === 'torrent' ? 'torrent-details' : '';
     runtimeState.modalJobId = id;
     runtimeState.mobileInspectorOpen = window.innerWidth <= 820;
     runtimeState.rowMenuJobId = null;
@@ -221,13 +238,19 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     event.preventDefault();
     root.classList.remove('is-dragging');
     const source = await droppedSource(event.dataTransfer);
+    const torrent = torrentSourceKind(source);
+    if (sectionForLayout(runtimeState.preferences) === 'torrents' && !torrent) {
+      context.onToast?.(torrentFileCopy(runtimeState.locale).onlyTorrent, 'error');
+      return;
+    }
     if (!source) {
       context.onToast?.('Suelta un enlace HTTP, magnet, archivo .torrent o lista TXT/URL.', 'error');
       return;
     }
-    if (/^magnet:/i.test(source) || /\.torrent$/i.test(source)) {
+    if (torrent) {
+      syncPreferences({ section: 'torrents' });
       runtimeState.modal = 'torrent';
-      runtimeState.torrentSource = source;
+      setTorrentSource(runtimeState, source);
       runtimeState.torrentBusy = false;
       rerenderNow();
       return;
@@ -267,6 +290,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     event.stopImmediatePropagation();
     openRowContextMenu(row, { x: Number(event.clientX || 0), y: Number(event.clientY || 0) });
   });
+  const resolvePlayerJob = (id) => (runtimeState.liveJobs || jobs).find((entry) => Number(entry.id) === id);
   root.addEventListener('dblclick', async (event) => {
     const row = event.target.closest?.('[data-dm-select-job]');
     if (!row || event.target.closest('button,input,select,a,.dm-row-select')) return;
@@ -280,7 +304,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
       if (job.kind === 'playlist' && job.playlistBatchId) {
         await context.onOpenPlaylistPlayer?.(Number(job.playlistBatchId));
       } else if (job.status === 'completed' && job.destination) {
-        if (isPlayableJob(job)) await context.onOpenPlayer?.(id);
+        if (isPlayableJob(job)) await context.onOpenPlayer?.(id, job);
         else await context.invoke?.('open_local_file', { path: job.destination });
       } else {
         context.onToast?.('El archivo todavía no está disponible para abrirlo.', 'info');
@@ -325,9 +349,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     }
     if (usesCommandKey && event.shiftKey && key === 'b' && !isEditing) {
       event.preventDefault();
-      if (window.innerWidth <= 820) runtimeState.mobileSidebarOpen = !runtimeState.mobileSidebarOpen;
-      else syncPreferences({ sidebarCollapsed: !runtimeState.preferences.sidebarCollapsed });
-      rerenderNow();
+      toggleSidebar();
       return;
     }
     if (event.key === 'F5' && !isEditing) {
@@ -341,6 +363,10 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
       if (clipboardPrompt && !runtimeState.modal) {
         void context.onClipboardPreviewAction?.(clipboardPrompt, 'cancel', false);
         return;
+      }
+      if (runtimeState.modal === 'torrent') {
+        if (runtimeState.torrentBusy && runtimeState.torrentAdoption) void context.invoke?.('cancel_torrent_adoption')?.catch(() => {});
+        resetTorrentReview(runtimeState);
       }
       runtimeState.modal = '';
       runtimeState.modalJobId = null;
@@ -572,7 +598,9 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     const playerButton = target.closest('[data-dm-open-player]');
     if (playerButton) {
       event.stopPropagation();
-      await context.onOpenPlayer?.(Number(playerButton.dataset.dmOpenPlayer || 0));
+      const id = Number(playerButton.dataset.dmOpenPlayer || 0);
+      try { await context.onOpenPlayer?.(id, resolvePlayerJob(id)); }
+      catch (error) { context.onToast?.(String(error), 'error'); }
       return;
     }
     const row = target.closest('[data-dm-select-job]');
@@ -606,8 +634,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
           runtimeState.rowMenuJobId = null;
           runtimeState.rowMenuPosition = null;
           context.onOptimisticJobStatus?.(id, nextStatus);
-          await context.invoke?.('set_job_status', { id, status: nextStatus });
-          await context.onRefresh?.({ liveOnly: true, changedJobIds: new Set([String(id)]) });
+          await setDownloadJobStatus(context, id, nextStatus);
         }
       } catch (error) {
         if (action !== 'reveal') context.onOptimisticJobStatus?.(id, null);
@@ -669,6 +696,17 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
         .then((preview) => { runtimeState.deletePreview = preview; })
         .catch((error) => { runtimeState.deletePreview = { safetyWarning: String(error), safeForStorageDeletion: false, storageExists: false }; context.onToast?.(String(error), 'error'); })
         .finally(() => { runtimeState.deletePreviewBusy = false; rerender(context); });
+      return;
+    }
+    const renewButton = target.closest('[data-dm-open-http-renew]');
+    if (renewButton) {
+      const id = Number(renewButton.dataset.dmOpenHttpRenew);
+      if (!canRenewHttpLink(currentJobs.find((entry) => entry.id === id))) return;
+      runtimeState.rowMenuJobId = null;
+      runtimeState.rowMenuPosition = null;
+      runtimeState.modalJobId = id;
+      runtimeState.modal = 'http-renew';
+      rerenderNow();
       return;
     }
     const recoverButton = target.closest('[data-dm-recover-job]');
@@ -761,7 +799,8 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   root.querySelectorAll('[data-dm-open-player]').forEach((button) => button.addEventListener('click', async (event) => {
     if (button.closest('.dm-download-scroll[data-dm-virtual-list="1"]')) return;
     event.stopPropagation();
-    try { await context.onOpenPlayer?.(Number(button.dataset.dmOpenPlayer || 0)); }
+    const id = Number(button.dataset.dmOpenPlayer || 0);
+    try { await context.onOpenPlayer?.(id, resolvePlayerJob(id)); }
     catch (error) { context.onToast?.(String(error), 'error'); }
   }));
   root.querySelectorAll('[data-dm-selection-toggle]').forEach((button) => button.addEventListener('click', (event) => {
@@ -845,14 +884,16 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     paintUnifiedSearch(context, unifiedInput);
     unifiedInput.focus({ preventScroll: true });
   });
-  root.querySelectorAll('[data-dm-focus-unified]').forEach((button) => button.addEventListener('click', () => {
+  // Download live updates can mount a new empty-state action.
+  root.addEventListener('click', (event) => {
+    if (!event.target.closest?.('[data-dm-focus-unified]')) return;
     runtimeState.unifiedFocused = true;
     context.onNewDownload?.();
     window.requestAnimationFrame(() => {
       document.querySelector('#download-url')?.focus();
       document.querySelector('[data-dm-unified-input]')?.focus();
     });
-  }));
+  });
   root.querySelectorAll('[data-dm-inspector-tab]').forEach((button) => button.addEventListener('click', () => { syncPreferences({ inspectorTab: button.dataset.dmInspectorTab }); rerenderNow(); }));
   root.querySelectorAll('[data-dm-copy-value]').forEach((button) => button.addEventListener('click', async (event) => {
     event.stopPropagation();
@@ -878,12 +919,21 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
       context.onToast?.(String(error), 'error');
     }
   });
+  function toggleSidebar() {
+    const isDrawer = window.innerWidth < 760;
+    if (isDrawer) runtimeState.mobileSidebarOpen = !runtimeState.mobileSidebarOpen;
+    else syncPreferences({ sidebarCollapsed: !runtimeState.preferences.sidebarCollapsed });
+    const focusTarget = isDrawer
+      ? (runtimeState.mobileSidebarOpen ? '[data-dm-nav-close]' : '[data-dm-nav-launcher]')
+      : '[data-dm-nav-toggle]';
+    rerenderNow();
+    window.requestAnimationFrame(() => {
+      document.querySelector(`.dm-host ${focusTarget}`)?.focus({ preventScroll: true });
+    });
+  }
   root.querySelectorAll('[data-dm-toggle]').forEach((button) => button.addEventListener('click', () => {
     const target = button.dataset.dmToggle;
-    if (target === 'sidebar') {
-      if (window.innerWidth <= 820) runtimeState.mobileSidebarOpen = !runtimeState.mobileSidebarOpen;
-      else syncPreferences({ sidebarCollapsed: !runtimeState.preferences.sidebarCollapsed });
-    }
+    if (target === 'sidebar') return toggleSidebar();
     if (target === 'inspector') {
       if (window.innerWidth <= 820) runtimeState.mobileInspectorOpen = !runtimeState.mobileInspectorOpen;
       else syncPreferences({ inspectorCollapsed: !runtimeState.preferences.inspectorCollapsed });
@@ -1048,7 +1098,41 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     runtimeState.unifiedQuery = value;
     await submitUnifiedInput(context, value, rerender);
   }));
-  root.querySelectorAll('[data-dm-add-torrent]').forEach((button) => button.addEventListener('click', () => { runtimeState.addMenuOpen = false; runtimeState.modal = 'torrent'; runtimeState.torrentSource = ''; runtimeState.torrentBusy = false; rerenderNow(); }));
+  root.querySelector('[data-dm-batch-open]')?.addEventListener('click', () => {
+    runtimeState.addMenuOpen = false;
+    runtimeState.modal = 'batch-links';
+    rerenderNow();
+  });
+  root.querySelector('[data-dm-batch-text]')?.addEventListener('input', (event) => {
+    runtimeState.batchLinkText = event.currentTarget.value;
+    runtimeState.batchLinkReview = null;
+    root.querySelectorAll('[data-dm-batch-prepare]').forEach((button) => { button.disabled = true; });
+    const summary = root.querySelector('[data-dm-batch-status]');
+    if (summary) summary.textContent = 'Revisa de nuevo los enlaces editados.';
+  });
+  root.querySelector('[data-dm-batch-review]')?.addEventListener('click', () => {
+    runtimeState.batchLinkText = root.querySelector('[data-dm-batch-text]')?.value || '';
+    runtimeState.batchLinkReview = reviewBatchLinks(runtimeState.batchLinkText);
+    rerenderNow();
+  });
+  root.querySelectorAll('[data-dm-batch-prepare]').forEach((button) => button.addEventListener('click', () => {
+    if (runtimeState.unifiedBusy) return;
+    const index = Number(button.dataset.dmBatchPrepare);
+    const url = runtimeState.batchLinkReview?.links[index];
+    if (!url) return;
+    runtimeState.modal = '';
+    runtimeState.unifiedQuery = url;
+    // Existing resolver decides whether to open media, torrent or direct prep.
+    void submitUnifiedInput(context, url, rerender);
+  }));
+  root.querySelectorAll('[data-dm-add-torrent]').forEach((button) => button.addEventListener('click', () => {
+    syncPreferences({ section: 'torrents' });
+    runtimeState.addMenuOpen = false;
+    runtimeState.modal = 'torrent';
+    setTorrentSource(runtimeState, '');
+    runtimeState.torrentBusy = false;
+    rerenderNow();
+  }));
   root.querySelectorAll('[data-dm-video-search]').forEach((button) => button.addEventListener('click', () => { runtimeState.addMenuOpen = false; runtimeState.modal = 'video-search'; runtimeState.videoSearchResults = []; runtimeState.videoSearchComponentPrompt = null; runtimeState.videoSearchPhase = ''; rerenderNow(); }));
   root.querySelectorAll('[data-dm-modal-close]').forEach((button) => button.addEventListener('click', (event) => {
     event.preventDefault();
@@ -1057,6 +1141,10 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     if (clipboardPrompt && !runtimeState.modal) {
       void context.onClipboardPreviewAction?.(clipboardPrompt, 'cancel', false);
       return;
+    }
+    if (runtimeState.modal === 'torrent') {
+      if (runtimeState.torrentBusy && runtimeState.torrentAdoption) void context.invoke?.('cancel_torrent_adoption')?.catch(() => {});
+      resetTorrentReview(runtimeState);
     }
     if (runtimeState.modal === 'video-search' && runtimeState.videoSearchPromptResolve) {
       const resolvePrompt = runtimeState.videoSearchPromptResolve;
@@ -1250,6 +1338,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     runtimeState.rowMenuAnchor = null;
     rerenderNow();
   }, { passive: true });
+  bindHttpLinkRenewal(root, context, runtimeState, rerenderNow);
   bindDownloadManagerActions(root, context, jobs, rerenderNow, copyClipboard);
   // Moving a node preserves direct action listeners while removing it from
   // clipped workspace ancestors.
@@ -1401,19 +1490,24 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   root.querySelectorAll('[data-dm-section]').forEach((button) => button.addEventListener('click', () => {
     const section = button.dataset.dmSection;
     const previousSection = sectionForLayout(runtimeState.preferences);
-    const primaryRouteChanged = (previousSection === 'downloads' && section === 'news')
-      || (previousSection === 'news' && section === 'downloads');
+    const primaryRouteChanged = previousSection !== section
+      && [previousSection, section].every((entry) => ['downloads', 'news', 'torrents'].includes(entry));
     const patch = { section, query: '' };
     if (section === 'running') patch.filter = 'running';
     else if (section === 'completed') patch.filter = 'completed';
-    else if (['downloads', 'queue', 'history', 'categories', 'scheduler', 'settings', 'news'].includes(section)) patch.filter = 'all';
+    else if (['downloads', 'queue', 'history', 'categories', 'scheduler', 'settings', 'news', 'torrents'].includes(section)) patch.filter = 'all';
     syncPreferences(patch);
     runtimeState.mobileSidebarOpen = false;
     runtimeState.rowMenuJobId = null;
     if (section === 'news') context.onNewsOpened?.();
     if (context.onSection?.(section) === true) return;
-    if (primaryRouteChanged) void runDocumentTransition(rerenderNow);
-    else rerenderNow();
+    const renderSection = () => {
+      const keepFocus = document.activeElement === button;
+      rerenderNow();
+      if (keepFocus) document.querySelector(`.dm-zen-nav [data-dm-section="${section}"]`)?.focus({ preventScroll: true });
+    };
+    if (primaryRouteChanged) void runDocumentTransition(renderSection);
+    else renderSection();
   }));
   root.querySelectorAll('[data-dm-category-jump]').forEach((button) => button.addEventListener('click', () => {
     syncPreferences({ category: button.dataset.dmCategoryJump, filter: 'all', section: 'downloads' });

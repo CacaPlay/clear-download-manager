@@ -87,14 +87,14 @@ export function unifiedSuggestionPanelMarkup(context, queryValue = context.unifi
   if (!showSuggestions) return '';
   const activeIndex = Math.max(-1, Math.min(suggestions.length - 1, Number(context.unifiedActiveIndex ?? -1)));
   return `<div class="dm-unified-suggestions" id="dm-unified-suggestion-list" role="listbox" aria-label="Sugerencias de búsqueda">
-    <header><span>RESULTADOS DE VÍDEO</span>${context.unifiedSuggestionBusy ? '<span class="dm-suggestion-refresh"><i></i> Cargando más resultados</span>' : '<small>Listos</small>'}</header>
+    <header><span>RESULTADOS DE VÍDEO</span>${context.unifiedSuggestionBusy ? '<span class="dm-suggestion-refresh"><i></i> Buscando vídeos…</span>' : '<small>Listos</small>'}</header>
     ${terminalProgress ? `<div class="dm-unified-component-state">${renderOptionalComponentProgress(componentProgress)}<button type="button" data-dm-unified-retry-component>Reintentar búsqueda</button></div>` : ''}
     ${completedProgress ? `<div class="dm-unified-component-state">${renderOptionalComponentProgress(componentProgress)}</div>` : ''}
     ${context.unifiedComponentError && !terminalProgress ? `<div class="dm-unified-component-state"><p>${escapeHtml(context.unifiedComponentError)}</p><button type="button" data-dm-unified-retry-component>Reintentar búsqueda</button></div>` : ''}
     ${context.unifiedComponentPrompt ? `<div class="dm-unified-component-state">${renderInlineOptionalComponentPrompt(context.unifiedComponentPrompt, { accepted: context.unifiedComponentPromptAccepted })}</div>` : ''}
     ${context.unifiedSuggestionBusy && componentProgress && !terminalProgress ? `<div class="dm-unified-component-state">${renderOptionalComponentProgress(componentProgress)}</div>` : ''}
-    ${context.unifiedSuggestionBusy && !componentProgress ? `<div class="dm-suggestion-skeletons" aria-label="Cargando resultados">${[0,1,2].map(() => '<i><b></b><span><em></em><em></em></span></i>').join('')}</div>` : ''}
-    ${!context.unifiedComponentPrompt && !terminalProgress && !completedProgress && !context.unifiedComponentError && !context.unifiedSuggestionBusy && suggestions.length ? suggestions.slice(0, 20).map((item, index) => `<button type="button" id="dm-suggestion-${index}" role="option" aria-selected="${index === activeIndex}" class="${index === activeIndex ? 'is-active' : ''}" data-dm-suggestion-index="${index}">
+    ${context.unifiedSuggestionBusy && !componentProgress && !suggestions.length ? `<div class="dm-suggestion-skeletons" aria-label="Cargando resultados">${[0,1,2].map(() => '<i><b></b><span><em></em><em></em></span></i>').join('')}</div>` : ''}
+    ${!context.unifiedComponentPrompt && !terminalProgress && !completedProgress && !context.unifiedComponentError && suggestions.length ? suggestions.slice(0, 20).map((item, index) => `<button type="button" id="dm-suggestion-${index}" role="option" aria-selected="${index === activeIndex}" class="${index === activeIndex ? 'is-active' : ''}" data-dm-suggestion-index="${index}">
       <span class="dm-suggestion-visual">${searchThumbnailMarkup(item, index)}${item.sourceUrl ? `<span class="dm-suggestion-play" data-dm-preview-suggestion="${escapeHtml(item.sourceUrl)}" role="button" tabindex="0" aria-label="Reproducir ${escapeHtml(item.title)}" title="Reproducir">${dmIcon('play', 20)}</span>` : ''}${item.duration ? `<small>${escapeHtml(item.duration)}</small>` : ''}</span>
       <span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.subtitle || (item.sourceUrl ? 'Vídeo encontrado' : 'Sugerencia de YouTube'))}</small></span>
       ${dmIcon('chevron', 18)}
@@ -127,6 +127,7 @@ export function helperChipsMarkup({ disabled = false, translate = null } = {}) {
   const t = (label) => translate?.(label) || label;
   return `<div class="dm-helper-chips" role="group" aria-label="${escapeHtml(t('Accesos de entrada'))}">
     <button type="button" data-dm-paste-link${inactive}><span class="dm-entry-icon" data-dm-new-icon="paste" aria-hidden="true"></span><span>${escapeHtml(t('Pegar'))}</span></button>
+    <button type="button" data-dm-batch-open${inactive}><span class="dm-entry-icon" data-dm-new-icon="link" aria-hidden="true"></span><span>${escapeHtml(t('Varios enlaces'))}</span></button>
     <button type="button" data-dm-add-torrent${inactive}><span class="dm-entry-icon" data-dm-new-icon="torrent" aria-hidden="true"></span><span>${escapeHtml(t('Torrent'))}</span></button>
     <button type="button" data-dm-new-download${inactive}><span class="dm-entry-icon" data-dm-new-icon="link" aria-hidden="true"></span><span>${escapeHtml(t('Archivo o enlace'))}</span></button>
     <button type="button" data-dm-focus-unified${inactive}>${dmPlaylistLogo(16)}<span>${escapeHtml(t('Playlist'))}</span></button>
@@ -288,7 +289,8 @@ function stableRowContentSignature(job) {
     job.destination,
     job.priority,
     job.playlistBatchId,
-    job.playlistTotal
+    job.playlistTotal,
+    job.detail
   ].join('\u001f');
   let hash = 2166136261;
   for (let index = 0; index < value.length; index += 1) {
@@ -305,6 +307,7 @@ function liveRowSignature(job, visibleDetail, statusText, size, sizeDetail) {
     visibleDetail,
     statusText,
     Number(job.progress || 0).toFixed(3),
+    Number(job.processingProgress ?? 0).toFixed(3),
     Number(job.downloadedBytes || 0),
     Number(job.totalBytes || 0),
     job.totalBytesEstimated ? 1 : 0,
@@ -319,6 +322,7 @@ function liveRowSignature(job, visibleDetail, statusText, size, sizeDetail) {
     job.priority,
     size,
     sizeDetail,
+    job.detail,
     Number(job.completedAtMs || 0)
   ].join('\u001f');
 }
@@ -356,11 +360,13 @@ export function downloadRowState(job, locale = 'es', now = new Date()) {
   const transferPrimary = completed && displayedTotal
       ? formatBytes(displayedTotal)
       : processing
-        ? 'Procesando…'
+        ? Number(job.downloadedBytes) > 0
+          ? `${formatBytes(job.downloadedBytes)}${displayedTotal ? ' /' : ''}`
+          : 'Procesando…'
       : displayedTotal
         ? `${formatBytes(job.downloadedBytes)} /`
         : formatBytes(job.downloadedBytes);
-  const transferSecondary = !processing && !completed && displayedTotal ? totalLabel : '';
+  const transferSecondary = !completed && displayedTotal ? totalLabel : '';
   const completedDate = completed
     ? completionDateParts(job.completedAtMs || (job.updatedAt ? Date.parse(job.updatedAt) : 0), locale, now)
     : null;
@@ -389,24 +395,40 @@ export function downloadRowState(job, locale = 'es', now = new Date()) {
   };
 }
 
-// Kept for recovery panels and diagnostic consumers; it is intentionally not
-// rendered inside the compact Download Manager row.
-export function directDownloadErrorHint(job) {
+// Use only recognizable error classes for the concise recovery instruction.
+export function directDownloadErrorHint(job, locale = 'es') {
   if (job.status !== 'failed') return '';
   const detail = String(job.detail || '').toLowerCase();
-  if (detail.includes('403') || detail.includes('sesión') || detail.includes('cookies')) {
-    return 'El servidor exige una sesión o un enlace temporal; vuelve a iniciar la descarga desde la página original.';
+  const en = String(locale).toLowerCase().startsWith('en');
+  if (/\b(?:enospc|disk full)\b|espacio insuficiente|sin espacio/.test(detail)) {
+    return en ? 'Free up space or choose another folder before retrying.'
+      : 'Libera espacio o elige otra carpeta antes de reintentar.';
+  }
+  if (/\b(?:eacces|eperm)\b|permiso denegado|acceso denegado|permission denied/.test(detail)) {
+    return en ? 'Check that you can write to the destination or choose another folder.'
+      : 'Comprueba que puedes guardar en esa carpeta o elige otra.';
+  }
+  if (/\b404\b/.test(detail)) {
+    return en ? 'File not found. Check the link on the original page.'
+      : 'Archivo no encontrado. Comprueba el enlace en la página original.';
+  }
+  if (/\b403\b|sesión|cookies/.test(detail)) {
+    return en ? 'The server refused access. Check the link or reopen it from the original page.'
+      : 'El servidor rechazó el acceso. Comprueba el enlace o vuelve a abrirlo desde la página original.';
   }
   if (detail.includes('página web') || detail.includes('html')) {
-    return 'La dirección devuelve una página de acceso, no el archivo; usa el botón de descarga directa del sitio.';
+    return en ? 'The link points to a page, not a file. Copy the direct download link.'
+      : 'La dirección devuelve una página de acceso, no el archivo; usa el botón de descarga directa del sitio.';
   }
   if (detail.includes('unsupported url') || detail.includes('no es compatible')) {
-    return 'El servidor usa una ruta intermedia; analiza la página original o copia el enlace final.';
+    return en ? 'Try the original page or copy the final download link.'
+      : 'El servidor usa una ruta intermedia; analiza la página original o copia el enlace final.';
   }
   if (detail.includes('error interno del extractor') || detail.includes('traceback')) {
-    return 'Fallo interno de yt-dlp, no de tu conexión. Suele resolverse solo; si se repite mucho, actualiza la app.';
+    return en ? 'Internal extractor error. If it keeps happening, check for updates.'
+      : 'Error interno del extractor. Si vuelve a ocurrir, revisa si hay actualizaciones.';
   }
-  return 'El parcial se conserva cuando el origen lo permite; puedes reintentar después de corregir el enlace.';
+  return '';
 }
 
 export function truncateDownloadTitle(title) {
@@ -431,6 +453,8 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
   const taskActionMarkup = /\bdata-dm-(?:job|playlist)-action=|\bdata-dm-reveal-path=|\bdata-dm-open-download-directory\b/.test(taskAction)
     ? `<div class="dm-item-actions">${taskAction}</div>` : '';
   const displayTitle = truncateDownloadTitle(job.title);
+  const errorHint = directDownloadErrorHint(job, locale);
+  const errorDetail = job.status === 'failed' ? String(job.detail || '').trim() : '';
   return `<article class="dm-download-item ${isSingleSelected ? 'is-selected' : ''} ${isVisualSelected ? 'is-visually-selected' : ''} ${selectionMode ? 'has-selection' : ''} ${batchSelected ? 'is-batch-selected' : ''} is-${escapeHtml(job.status)} kind-${escapeHtml(job.kind)}" data-dm-select-job="${job.id}" data-dm-state="${escapeHtml(job.status)}" data-dm-visual-state="${escapeHtml(visualState)}" data-dm-stage="${escapeHtml(job.stage || '')}" data-dm-processing="${processing ? 'true' : 'false'}" data-dm-row-structure="${structureSignature}" data-dm-row-content="${contentSignature}" data-dm-row-live="${escapeHtml(liveSignature)}" data-dm-drag-path="${job.status === 'completed' && job.destination ? escapeHtml(job.destination) : ''}" draggable="${job.status === 'completed' && job.destination ? 'true' : 'false'}" aria-selected="${isVisualSelected ? 'true' : 'false'}" tabindex="0">
     <span class="dm-item-index" aria-hidden="true">${index + 1}</span>
     ${selectionMode ? `<label class="dm-row-select" title="Seleccionar esta descarga"><input type="checkbox" data-dm-select-checkbox="${job.id}" ${batchSelected ? 'checked' : ''} aria-label="Seleccionar ${escapeHtml(job.title)}"><i></i></label>` : ''}
@@ -438,6 +462,7 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
     <div class="dm-item-body">
       <div class="dm-item-name">
         <strong title="${escapeHtml(job.title)}">${escapeHtml(displayTitle)}</strong>
+        ${errorDetail ? `<small class="dm-item-error-detail" title="${escapeHtml(errorDetail)}">${escapeHtml(errorHint || errorDetail)}</small>` : ''}
         <div class="dm-item-subline">
           <span class="dm-item-type">${rowTypeIcon(job, type)}<span>${escapeHtml(rowTypeLabel(job, type))}</span></span>
           <div class="dm-item-status status-lane" title="${escapeHtml(statusText)}" aria-label="${escapeHtml(statusText)}"><i class="status-lane-icon-slot"></i><span class="status-lane-text-stage"><span class="status-lane-current">${escapeHtml(statusText)}</span></span></div>
@@ -448,9 +473,9 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
       </div>
       <div class="dm-item-meta"><span>${escapeHtml(job.category)}</span><small>${dmIcon('globe', 14)} ${escapeHtml(job.origin)}</small></div>
     </div>
-    <div class="dm-item-progress${processing ? ' is-processing' : ''}" data-dm-analyzing="${processing ? 'true' : 'false'}">${processing ? `<div class="dm-progress-wrap dm-progress-processing-wrap"><div class="dm-progress dm-progress-processing is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="${escapeHtml(statusText)}"><i aria-hidden="true"></i></div></div>` : progressMarkup(job)}</div>
+    <div class="dm-item-progress${processing ? ' is-processing' : ''}" data-dm-analyzing="${processing ? 'true' : 'false'}">${processing && job.processingProgress === null ? `<div class="dm-progress-wrap dm-progress-processing-wrap"><div class="dm-progress dm-progress-processing is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="${escapeHtml(statusText)}"><i aria-hidden="true"></i></div></div>` : progressMarkup(job)}</div>
     <strong class="dm-item-percentage">${escapeHtml(progressValueLabel(job))}</strong>
-     <div class="dm-item-transfer ${processing ? 'is-processing' : ''}" aria-label="${escapeHtml([transferPrimary, transferSecondary].filter(Boolean).join(' · '))}">${processing ? '' : `<strong>${escapeHtml(transferPrimary)}</strong>${transferSecondary ? `<small>${escapeHtml(transferSecondary)}</small>` : ''}`}</div>
+     <div class="dm-item-transfer ${processing ? 'is-processing' : ''}" aria-label="${escapeHtml([transferPrimary, transferSecondary].filter(Boolean).join(' · '))}"><strong>${escapeHtml(transferPrimary)}</strong>${transferSecondary ? `<small>${escapeHtml(transferSecondary)}</small>` : ''}</div>
     ${taskActionMarkup}
   </article>${alternativesMarkup(job, recovery)}`;
 }
@@ -486,7 +511,7 @@ export function downloadAreaMarkup(context, visible, selectedId) {
   return `<section class="dm-download-area${virtualization ? '" data-dm-live-replaced="1' : ''}">
     <header><span>Nombre</span><span>Estado</span><span>Progreso</span><span>Tamaño / ETA</span><span>Tipo</span><span></span></header>
     ${list}
-    ${floatingRowMenu(openMenuJob, context.rowMenuJobId, context.rowMenuPosition)}
+    ${floatingRowMenu(openMenuJob, context.rowMenuJobId, context.rowMenuPosition, typeof context.locale === 'function' ? context.locale() : context.locale)}
   </section>`;
 }
 

@@ -17,7 +17,10 @@ const frames = messages.map((message) => {
 });
 for (const executable of executables) {
   assert.ok(fs.existsSync(executable), `No existe el host nativo: ${executable}`);
-  const expectedHost = path.basename(executable).toLowerCase() === 'clear-download-manager-legacy-native-host.exe'
+  const basename = path.basename(executable).toLowerCase();
+  const expectedHost = basename === 'clear-download-manager-test-native-host.exe'
+    ? 'lat.cacaplay.cleardownloadmanager.test'
+    : basename === 'clear-download-manager-legacy-native-host.exe'
     ? 'lat.cacaplay.cacatools.downloadmanager'
     : 'lat.cacaplay.cleardownloadmanager';
   const temporaryLocalAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'cdm-native-host-smoke-'));
@@ -50,6 +53,7 @@ for (const executable of executables) {
   assert.equal(responses[1].protocolVersion, 1);
   assert.ok(responses[1].actions.includes('get_status'));
   assert.ok(responses[1].actions.includes('browser_download_capture'));
+  assert.ok(responses[1].actions.includes('browser_torrent_review'));
   if (expectedHost === 'lat.cacaplay.cleardownloadmanager') {
     const bridge = verifyHandshake(responses[0], responses[1]);
     assert.equal(bridge.protocolVersion, 1);
@@ -60,4 +64,4 @@ for (const executable of executables) {
   }
 }
 
-console.log('OK: ambos hosts responden con su nombre registrado y el protocolo Native Messaging 1.');
+console.log('OK: los hosts probados responden con su nombre registrado y el protocolo Native Messaging 1.');

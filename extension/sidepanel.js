@@ -733,7 +733,9 @@ port.onMessage.addListener((message) => {
   if (message?.type === 'CONTEXT_SEND_ERROR') state.notice=message.message;
   if (message?.type === 'CAPTURE_PENDING') state.notice = `Captura recibida: ${message.item?.filename || 'descarga'}.`;
   if (message?.type === 'CAPTURE_ACCEPTED') {
-    state.notice = message.response?.status === 'review_opened'
+    state.notice = message.response?.status === 'torrent_review_opened'
+      ? 'Torrent abierto en CDM. Elige los archivos antes de añadirlo.'
+      : message.response?.status === 'review_opened'
       ? 'Abierta en Clear Download Manager; elige la carpeta y confirma.'
       : 'Descarga transferida a Clear Download Manager.';
     window.setTimeout(() => void refreshAppState(), 600);

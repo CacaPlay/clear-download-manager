@@ -42,14 +42,14 @@ def main() -> int:
 
             active_nav = page.locator(".dm-zen-nav nav button.is-active").first
             active_before_box = active_nav.bounding_box()
-            active_before = active_nav.evaluate("el => { const s = getComputedStyle(el, '::before'); return {opacity:s.opacity, transform:s.transform, width:el.getBoundingClientRect().width, height:el.getBoundingClientRect().height}; }")
+            active_before = active_nav.evaluate("el => { const b = el.getBoundingClientRect(); const s = getComputedStyle(el, '::after'); return {fill:s.backgroundColor, surface:s.content, rail:getComputedStyle(el, '::before').content, width:b.width, height:b.height}; }")
             page.locator(".dm-zen-nav nav button").nth(1).click()
             page.wait_for_timeout(80)
             active_after = page.locator(".dm-zen-nav nav button.is-active").first
             active_after_box = active_after.bounding_box()
-            active_after_style = active_after.evaluate("el => { const s = getComputedStyle(el, '::before'); return {opacity:s.opacity, transform:s.transform, width:el.getBoundingClientRect().width, height:el.getBoundingClientRect().height}; }")
+            active_after_style = active_after.evaluate("el => { const b = el.getBoundingClientRect(); const s = getComputedStyle(el, '::after'); return {fill:s.backgroundColor, surface:s.content, rail:getComputedStyle(el, '::before').content, width:b.width, height:b.height}; }")
             evidence["nav"] = {"before": {"box": active_before_box, **active_before}, "after": {"box": active_after_box, **active_after_style}}
-            if active_after_style["opacity"] != "1":
+            if active_after_style["surface"] == "none" or active_after_style["rail"] != "none":
                 failures.append(f"superficie local nav no quedó visible: {evidence['nav']}")
             if active_after_style["width"] != 72 or active_after_style["height"] != 72:
                 failures.append(f"hitbox nav dejó de ser 72x72: {evidence['nav']}")

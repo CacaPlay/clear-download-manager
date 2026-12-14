@@ -1,11 +1,13 @@
-import { jobsForSection, normalizeJobs, normalizePreferences, resolveTheme, sectionForLayout, selectedJob } from './core/model.js';
+import { setTorrentSource, torrentSourceKind } from './view/torrent-files.js';
+import { torrentDetailsDialog } from './view/torrent-details.js';
+import { jobsForSection, normalizeJobs, normalizePreferences, regularDownloadJobs, resolveTheme, sectionForLayout, selectedJob } from './core/model.js';
 import { APPEARANCE_REVISION, DEFAULT_PROGRESS_ACTIVE_COLOR, DEFAULT_PROGRESS_COMPLETED_COLOR } from './core/constants.js';
 import { renderZenSidebar } from './view/zen-sidebar.js?v=0.95.5-ui-redesign-20260929-r1';
-import { bulkDeleteDialog, cancelDialog, clipboardPreviewDialog, deleteDialog, extensionDialog, feedbackDialog, newsDetailsDialog, newsImageDialog, recoveryDialog, renameDialog, scheduleDialog, torrentDialog, updateDialog, videoSearchDialog } from './view/dialogs.js';
-import { applyOptimisticJobStatuses, createVirtualizationDescriptor, runtimeState } from './state.js';
+import { batchLinksDialog, bulkDeleteDialog, cancelDialog, clipboardPreviewDialog, deleteDialog, extensionDialog, feedbackDialog, newsDetailsDialog, newsImageDialog, recoveryDialog, renameDialog, renewHttpDialog, scheduleDialog, torrentDialog, updateDialog, videoSearchDialog } from './view/dialogs.js';
+import { applyOptimisticJobStatuses, createVirtualizationDescriptor, runtimeState, syncPreferences } from './state.js';
 import { patchDownloadManagerLiveCore, scheduleVirtualListUpdate } from './live.js';
 import { bindDownloadManagerEvents } from './events.js?v=0.95.5-ui-redesign-20260929-r1';
-import { iconVariantForColor } from '../modules/appearance/index.js?v=0.95.5-ui-redesign-20260929-r1';
+import { accentPresentation, iconVariantForColor, readableLightAccent } from '../modules/appearance/index.js?v=0.95.5-ui-redesign-20260929-r1';
 import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { setSectionLocale } from './view/sections.js';
 
@@ -13,11 +15,22 @@ export { clearDownloadManagerSearchState, getDownloadManagerPreferences, setOpti
 export { isTransientUiOpen } from './state.js';
 export { forceDownloadManagerAllView, virtualizedListPolicy } from './state.js';
 
+export function openLocalTorrentIntake(path) {
+  if (torrentSourceKind(path) !== 'file') return false;
+  if (runtimeState.modal) return null;
+  syncPreferences({ section: 'torrents' });
+  setTorrentSource(runtimeState, path);
+  runtimeState.torrentBusy = false;
+  runtimeState.modal = 'torrent';
+  return true;
+}
+
 function dmHexRgb(value) { const source = /^#[0-9a-f]{6}$/i.test(String(value || '')) ? String(value) : '#24b8e8'; const clean = source.slice(1); return [0, 2, 4].map((index) => Number.parseInt(clean.slice(index, index + 2), 16)); }
 function dmLuminance(value) { return dmHexRgb(value).map((channel) => { const normalized = channel / 255; return normalized <= .04045 ? normalized / 12.92 : ((normalized + .055) / 1.055) ** 2.4; }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0); }
 function dmBlend(first, second, amount) { const a = dmHexRgb(first); const b = dmHexRgb(second); const ratio = Math.max(0, Math.min(1, Number(amount) || 0)); return `#${a.map((channel, index) => Math.round(channel * (1 - ratio) + b[index] * ratio).toString(16).padStart(2, '0')).join('')}`; }
 function dmContrast(first, second) { const a = dmLuminance(first); const b = dmLuminance(second); return (Math.max(a, b) + .05) / (Math.min(a, b) + .05); }
 function dmReadableAccent(accent, theme) {
+  if (theme === 'light') return readableLightAccent(accent);
   const surface = theme === 'light' ? '#f7f9fb' : '#0f151d';
   const dark = theme === 'light' ? '#0d1b2a' : '#07111d';
   const candidates = [
@@ -35,6 +48,7 @@ function dmReadableAccent(accent, theme) {
   return ranked.find((entry) => entry.contrast >= 4.5)?.value || ranked[0].value;
 }
 function dmAccentPresentation(accent, theme) {
+  if (theme === 'light') return accentPresentation(accent, theme);
   return {
     ink: dmContrast(accent, '#07111d') >= dmContrast(accent, '#ffffff') ? '#07111d' : '#ffffff',
     detail: dmReadableAccent(accent, theme)
@@ -74,11 +88,14 @@ export function patchDownloadManagerAppearance(appearance = {}) {
 function renderModal(jobs, context = {}) {
   const job = jobs.find((entry) => entry.id === runtimeState.modalJobId) || null;
   if (runtimeState.modal === 'video-search') return videoSearchDialog(runtimeState);
+  if (runtimeState.modal === 'batch-links') return batchLinksDialog(runtimeState);
   if (runtimeState.modal === 'torrent') return torrentDialog(runtimeState);
+  if (runtimeState.modal === 'torrent-details') return torrentDetailsDialog(job, runtimeState.locale);
   if (runtimeState.modal === 'cancel') return cancelDialog(job);
   if (runtimeState.modal === 'delete') return deleteDialog(runtimeState, job);
   if (runtimeState.modal === 'bulk-delete') return bulkDeleteDialog(runtimeState, jobs);
   if (runtimeState.modal === 'schedule') return scheduleDialog(job);
+  if (runtimeState.modal === 'http-renew') return renewHttpDialog(job, runtimeState.locale);
   if (runtimeState.modal === 'recovery') return recoveryDialog(runtimeState, job);
   if (runtimeState.modal === 'update') return updateDialog(context);
   if (runtimeState.modal === 'rename') return renameDialog(job);
@@ -124,9 +141,10 @@ export function renderDownloadManager(context = {}) {
     virtualization.state.recoveryByJobId = runtimeState.recoveryByJobId;
     virtualization.state.changedJobIds = null;
   }
-  const selectedExists = jobs.some((job) => job.id === runtimeState.preferences.selectedJobId);
+  const downloadJobs = regularDownloadJobs(jobs);
+  const selectedExists = downloadJobs.some((job) => job.id === runtimeState.preferences.selectedJobId);
   const visualSelectedId = selectedExists ? runtimeState.preferences.selectedJobId : null;
-  const inspectorJob = selectedJob(activeVisibleJobs.length ? activeVisibleJobs : jobs, runtimeState.preferences);
+  const inspectorJob = selectedJob(activeSection !== 'torrents' && activeVisibleJobs.length ? activeVisibleJobs : downloadJobs, runtimeState.preferences);
   const theme = resolveTheme(runtimeState.preferences);
   const effectiveAccent = dmEffectiveAccent(runtimeState.preferences, theme);
   const accentVisual = dmAccentPresentation(effectiveAccent, theme);
@@ -141,6 +159,7 @@ export function renderDownloadManager(context = {}) {
   const sharedContext = {
     ...context,
     jobs,
+    locale: runtimeState.locale,
     preferences: runtimeState.preferences,
     brandIconVariant,
     rowMenuJobId: runtimeState.rowMenuJobId,
