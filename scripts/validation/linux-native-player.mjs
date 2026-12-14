@@ -104,6 +104,12 @@ export async function startLinuxNativePlayer(launcher, application, environment,
           .then((element) => element[elementKey]));
       await call('/element/' + id + '/click', 'POST', {});
     };
+    const press = (key) => call('/actions', 'POST', {
+      actions: [{
+        type: 'key', id: 'native-player-keyboard',
+        actions: [{ type: 'keyDown', value: key }, { type: 'keyUp', value: key }]
+      }]
+    });
     const state = (selector) => run(
       'const m = document.querySelector(arguments[0]); const shell = document.querySelector(".player-shell"); return m && {' +
       'ready:m.readyState, network:m.networkState, time:m.currentTime, duration:m.duration, width:m.videoWidth || 0, height:m.videoHeight || 0, ' +
@@ -172,8 +178,8 @@ export async function startLinuxNativePlayer(launcher, application, environment,
           });
           const url = verifySource(assigned.assigned);
           // WebKitGTK honors preload=metadata and can wait for a user gesture
-          // before exposing anything beyond HAVE_METADATA. Click Play first.
-          if (assigned.paused || assigned.ended) await click('[data-player-action="play"]');
+          // before exposing anything beyond HAVE_METADATA. Use the player's Space shortcut as the user gesture.
+          if (assigned.paused || assigned.ended) await press('\uE00D');
           await probeRange(url);
           const progressing = await waitFor('Real media clock did not advance in WebKitGTK.', async () => {
             const media = await sample();
@@ -195,13 +201,15 @@ export async function startLinuxNativePlayer(launcher, application, environment,
             const media = await sample();
             return media && !media.seeking && media.ready >= 1 && Math.abs(media.time - seek) < 0.25;
           }, 10_000);
-          await click('[data-player-action="play"]');
+          // Play and Next can be hidden by the player's auto-hiding chrome.
+          // Drive the app's real Space / N keyboard shortcuts with WebDriver.
+          await press('\uE00D');
           await waitFor('Playback did not resume after the seek.', async () => {
             const media = await sample();
             return media && !media.paused && media.ready >= 2 && media.time > seek + 0.15;
           }, 10_000);
           await run('document.querySelector(arguments[0]).pause();', selector);
-          await click('[data-player-action="next-track"]');
+          await press('n');
           await startTrack(progressing.assigned);
           return { backend: 'WebKitGTK', format: expectVideo ? 'MP4' : 'MP3', decoded: true, seekSeconds: seek, switchedTrack: true };
         } catch (error) {
