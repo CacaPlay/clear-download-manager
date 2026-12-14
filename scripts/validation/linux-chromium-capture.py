@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real, local Chromium -> unpacked Test extension -> native CDM smoke."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import html
@@ -99,23 +100,33 @@ def app_session(env):
 def install_torrent_component(execute, package):
     # Do not seed the profile or bypass the package verifier: select the actual
     # pinned component through the same GTK dialog the installed app uses.
-    execute("""
-        window.cdmBrowserTestInstall = 'pending';
-        window.__TAURI__.core.invoke('install_component_from_package', {id:'torrent-engine'})
-          .then(value => { window.cdmBrowserTestInstall = value?.state || 'cancelled'; }, () => {
-            window.cdmBrowserTestInstall = 'rejected';
-          });
-        return true;
-    """)
-    windows = subprocess.check_output(
-        ["xdotool", "search", "--sync", "--onlyvisible", "--name", "^Choose a local Clear component package$"],
-        text=True, timeout=25,
-    ).splitlines()
-    ensure(len(windows) == 1, "Could not identify the native component file picker.")
-    subprocess.run(["xdotool", "windowfocus", "--sync", windows[0]], check=True, timeout=5)
-    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+l"], check=True, timeout=5)
-    subprocess.run(["xdotool", "type", "--clearmodifiers", "--", str(package)], check=True, timeout=10)
-    subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
+    # WebKit's synchronous WebDriver script can wait on the modal's nested
+    # event loop. Drive that real dialog separately instead of waiting for
+    # the WebDriver response before supplying the chooser input.
+    def choose_package():
+        windows = subprocess.check_output(
+            ["xdotool", "search", "--sync", "--onlyvisible", "--name", "^Choose a local Clear component package$"],
+            text=True, timeout=25,
+        ).splitlines()
+        ensure(len(windows) == 1, "Could not identify the native component file picker.")
+        subprocess.run(["xdotool", "windowfocus", "--sync", windows[0]], check=True, timeout=5)
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+l"], check=True, timeout=5)
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "--", str(package)], check=True, timeout=10)
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
+        print("Selected the package in the native GTK chooser.", flush=True)
+
+    print("Opening the native Torrent Engine package chooser.", flush=True)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        chooser = worker.submit(choose_package)
+        execute("""
+            window.cdmBrowserTestInstall = 'pending';
+            window.__TAURI__.core.invoke('install_component_from_package', {id:'torrent-engine'})
+              .then(value => { window.cdmBrowserTestInstall = value?.state || 'cancelled'; }, () => {
+                window.cdmBrowserTestInstall = 'rejected';
+              });
+            return true;
+        """)
+        chooser.result()
 
     def completed():
         value = execute("return window.cdmBrowserTestInstall;")
