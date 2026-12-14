@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Real, local Chromium -> unpacked Test extension -> native CDM smoke."""
+from contextlib import contextmanager
+import hashlib
+import html
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+from time import monotonic, sleep
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+from playwright.sync_api import sync_playwright
+
+APP = "/usr/bin/clear-download-manager-test"
+DRIVER = "/usr/local/bin/tauri-driver"
+CHROMIUM = "/usr/bin/chromium"
+WD = "http://127.0.0.1:4468"
+PROFILE = "lat.cacaplay.cacatools.downloadmanager.test"
+TEST_HOST = "lat.cacaplay.cleardownloadmanager.test"
+FIXTURE = Path("scripts/validation/fixtures/cdm-two-files.torrent")
+FILE_NAMES = ["cdm-fixture-a.txt", "cdm-fixture-b.txt"]
+
+
+def ensure(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def wait_for(message, predicate, timeout=30):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        sleep(.1)
+    raise RuntimeError(message)
+
+
+def webdriver(route, body=None, method=None):
+    payload = json.dumps(body).encode() if body is not None else None
+    request = Request(WD + route, data=payload, method=method,
+                      headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=30) as response:
+        return json.load(response)["value"]
+
+
+@contextmanager
+def app_session(env):
+    process = subprocess.Popen(
+        [DRIVER, "--port", "4468", "--native-port", "4469"],
+        env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    session = None
+    try:
+        def ready():
+            ensure(process.poll() is None, "The native WebDriver exited before startup.")
+            try:
+                return webdriver("/status").get("ready")
+            except URLError:
+                return False
+
+        wait_for("The native WebDriver did not start.", ready)
+        session = webdriver("/session", {"capabilities": {
+            "alwaysMatch": {"tauri:options": {"application": APP}}
+        }})["sessionId"]
+
+        def execute(script, *args):
+            return webdriver(f"/session/{session}/execute/sync",
+                             {"script": script, "args": list(args)})
+
+        wait_for("The actual installed CDM frontend did not initialize.",
+                 lambda: execute("return typeof window.__TAURI__?.core?.invoke === 'function';"))
+        yield execute
+    finally:
+        if session:
+            try:
+                webdriver(f"/session/{session}", method="DELETE")
+            except (OSError, KeyError):
+                pass
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+
+
+def install_torrent_component(execute, package):
+    # Do not seed the profile or bypass the package verifier: select the actual
+    # pinned component through the same GTK dialog the installed app uses.
+    execute("""
+        window.cdmBrowserTestInstall = 'pending';
+        window.__TAURI__.core.invoke('install_component_from_package', {id:'torrent-engine'})
+          .then(value => { window.cdmBrowserTestInstall = value?.state || 'cancelled'; }, () => {
+            window.cdmBrowserTestInstall = 'rejected';
+          });
+        return true;
+    """)
+    windows = subprocess.check_output(
+        ["xdotool", "search", "--sync", "--onlyvisible", "--name", "^Choose a local Clear component package$"],
+        text=True, timeout=25,
+    ).splitlines()
+    ensure(len(windows) == 1, "Could not identify the native component file picker.")
+    subprocess.run(["xdotool", "windowfocus", "--sync", windows[0]], check=True, timeout=5)
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+l"], check=True, timeout=5)
+    subprocess.run(["xdotool", "type", "--clearmodifiers", "--", str(package)], check=True, timeout=10)
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
+
+    def completed():
+        value = execute("return window.cdmBrowserTestInstall;")
+        return value if value != "pending" else False
+
+    status = wait_for("The app did not finish validating the Torrent Engine test package.", completed)
+    ensure(status == "installed", f"The actual component installation returned: {status}.")
+
+
+@contextmanager
+def download_page(url):
+    accepted = html.escape(url, quote=True)
+    fallback = html.escape(url + "?cdm-browser-fallback=1", quote=True)
+    body = (f'<!doctype html><meta charset="utf-8"><title>CDM isolated downloads</title>'
+            f'<a id="review" href="{accepted}">Review fixture in CDM</a>'
+            f'<a id="fallback" href="{fallback}">Keep fixture in Chromium</a>').encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path != "/":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/"
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def queue_size(database):
+    # Read-only use of a newly created runner-only app profile.
+    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2) as conn:
+        return conn.execute("SELECT count(*) FROM jobs").fetchone()[0]
+
+
+def selected_fixture_files(execute):
+    return execute("""
+      const modal = document.querySelector('[data-dm-modal="torrent"] [data-dm-torrent-file-list]');
+      return modal ? [...modal.querySelectorAll('[data-dm-torrent-select-file]:checked')]
+          .map(input => input.parentElement.querySelector('span')?.getAttribute('title'))
+          .filter(Boolean).map(s => s.split(/[\\\\/]/).at(-1)).sort() : [];
+    """)
+
+
+def run_browser(execute, env, work, staged, test_data, url):
+    unpacked = staged / "extension"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch_persistent_context(
+            str(work / "chromium-profile"), executable_path=CHROMIUM, headless=False,
+            args=[f"--disable-extensions-except={unpacked}", f"--load-extension={unpacked}"],
+            ignore_default_args=["--disable-extensions"],
+            accept_downloads=True, env=env, downloads_path=str(work / "browser-downloads"),
+        )
+        try:
+            def test_worker(worker):
+                return re.fullmatch(r"chrome-extension://([a-p]{32})/service-worker\.js", worker.url)
+
+            worker = next((entry for entry in browser.service_workers if test_worker(entry)), None)
+            if worker is None:
+                worker = browser.wait_for_event("serviceworker", predicate=test_worker, timeout=20_000)
+            extension_id = test_worker(worker)
+            ensure(extension_id is not None, "Chromium did not load the unpacked Test service worker.")
+            extension_id = extension_id.group(1)
+            registered = subprocess.check_output(
+                [sys.executable, str(staged / "register-linux-test-extension.py"), "register",
+                 extension_id, "--browser", "chromium"], env=env, text=True, timeout=10,
+            ).strip()
+            manifest = json.loads(Path(registered).read_text())
+            ensure(manifest["name"] == TEST_HOST and manifest["allowed_origins"] ==
+                   [f"chrome-extension://{extension_id}/"], "Native host registered outside the Test identity.")
+            handshake = worker.evaluate("""async name => {
+              await chrome.storage.local.set({browserCaptureMode:'automatic'});
+              const status = await chrome.runtime.sendNativeMessage(name,{action:'get_status'});
+              const capabilities = await chrome.runtime.sendNativeMessage(name,{action:'capabilities'});
+              return {running:status.appRunning === true,
+                review:capabilities.actions?.includes('browser_torrent_review')};
+            }""", TEST_HOST)
+            ensure(handshake == {"running": True, "review": True}, "The real Native Messaging bridge did not recognize the installed Test app.")
+
+            panel = browser.new_page()
+            panel.goto(f"chrome-extension://{extension_id}/sidepanel.html")
+            panel.evaluate("""() => {
+              window.cdmBrowserTestEvents = [];
+              window.cdmBrowserTestPort = chrome.runtime.connect({name:'cdm-sidepanel'});
+              window.cdmBrowserTestPort.onMessage.addListener(({type,item,response})=>{
+                if (type === 'CAPTURE_ACCEPTED' || type === 'CAPTURE_FALLBACK') {
+                  window.cdmBrowserTestEvents.push({type,id:item?.downloadId,
+                    url:item?.finalUrl || item?.url,status:response?.status,ok:response?.ok});
+                }
+              });
+            }""")
+            page = browser.new_page()
+            database = Path(env["XDG_DATA_HOME"]) / PROFILE / "clear-download-manager.sqlite3"
+            baseline = queue_size(database)
+            with download_page(url) as entry:
+                page.goto(entry)
+                # A real page gesture, never chrome.downloads.download() from
+                # the extension: Chrome marks those as extension-owned.
+                page.locator("#review").click(no_wait_after=True)
+                expected = sorted(FILE_NAMES)
+                wait_for("CDM did not mount the actual two-file torrent selector.",
+                         lambda: selected_fixture_files(execute) == expected, timeout=22)
+                accepted = panel.wait_for_function(
+                    """url => window.cdmBrowserTestEvents.find(e => e.url === url)""", arg=url, polling=100
+                ).json_value()
+                ensure(accepted["type"] == "CAPTURE_ACCEPTED" and accepted["status"] == "torrent_review_opened",
+                       f"The browser did not acknowledge CDM’s mounted selector: {accepted['type']} / {accepted.get('status')}.")
+                wait_for("Chromium did not cancel its own transfer after CDM confirmed the selector.",
+                         lambda: worker.evaluate("async id => (await chrome.downloads.search({id}))[0]?.state",
+                                                 accepted["id"]) == "interrupted", timeout=10)
+                ensure(queue_size(database) == baseline, "Opening the selector must not queue torrent payload data.")
+
+                # Leave the first selector open. The ordinary production
+                # handler rejects another review while it is busy.
+                with page.expect_download(timeout=25_000) as pending:
+                    page.locator("#fallback").click(no_wait_after=True)
+                declined = panel.wait_for_function(
+                    """url => window.cdmBrowserTestEvents.find(e => e.url === url)""",
+                    arg=url + "?cdm-browser-fallback=1", polling=100,
+                ).json_value()
+                ensure(declined["type"] == "CAPTURE_FALLBACK" and declined["status"] == "unsupported",
+                       f"The busy app did not explicitly reject the second review: {declined['type']} / {declined.get('status')}.")
+                saved = work / "fallback.torrent"
+                pending.value.save_as(saved)
+                ensure(hashlib.sha256(saved.read_bytes()).digest() == hashlib.sha256(test_data).digest(),
+                       "Chromium fallback did not save the original torrent metadata bytes.")
+                ensure(selected_fixture_files(execute) == expected and queue_size(database) == baseline,
+                       "Browser fallback altered the first selector or queued a transfer.")
+            print("PASS: normal Chromium click -> Test Native Messaging -> installed CDM two-file selector; no queued job; busy-app rejection saved equal browser bytes.")
+        finally:
+            browser.close()
+
+
+def main():
+    ensure(sys.platform == "linux" and os.geteuid() != 0 and os.environ.get("DISPLAY"),
+           "Run only as the non-root Linux Test user under Xvfb.")
+    ensure(len(sys.argv) == 4, "Expected staged extension, pinned component and exact GitHub commit.")
+    candidate, component, revision = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3]
+    ensure(re.fullmatch(r"[0-9a-f]{40}", revision) is not None, "An exact source commit pins the fixture.")
+    test_data = FIXTURE.read_bytes()
+    ensure(hashlib.sha256(test_data).hexdigest() ==
+           "f8ef313ad3605e6ee6a8126be4e4906213dffbe6efa9d23fed61dfbb180d8d95", "Unexpected synthetic torrent fixture bytes.")
+    url = f"https://raw.githubusercontent.com/CacaPlay/clear-download-manager/{revision}/{FIXTURE.as_posix()}"
+    with urlopen(url, timeout=15) as response:
+        ensure(response.read(1024) == test_data, "Public exact-commit fixture differs from the local fixture.")
+
+    with tempfile.TemporaryDirectory(prefix="cdm-chromium-test-") as scratch:
+        work = Path(scratch)
+        env = dict(os.environ)
+        for key, name in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
+                          ("XDG_CACHE_HOME", "cache"), ("XDG_RUNTIME_DIR", "runtime")]:
+            directory = work / name
+            directory.mkdir(mode=0o700)
+            env[key] = str(directory)
+        staged = Path(shutil.copytree(candidate, work / "isolated-extension"))
+        (staged / "test-app-path.txt").write_text(APP + "\n", encoding="utf-8")
+        with app_session(env) as execute:
+            install_torrent_component(execute, component)
+            run_browser(execute, env, work, staged, test_data, url)
+
+
+if __name__ == "__main__":
+    main()

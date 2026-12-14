@@ -33,3 +33,9 @@ Entregar el instalador Test x64, los complementos compatibles y las
 sumas SHA-256. En Debian, comprobar el hash y luego instalar con
 sudo apt install ./NOMBRE.deb. La prueba se hace en una cuenta o VM
 desechable; no se instala nada a distancia.
+
+### Chromium real en CI
+
+El ensayo usa el Chromium de Debian en un perfil temporal, la extensión Test descomprimida y el host nativo Test. Instala Torrent Engine mediante el selector nativo. Una página de ensayo ofrece metadatos sintéticos con dos archivos diminutos y sin rastreador, fijados al commit exacto. Un clic en Chromium debe abrir en CDM el selector con ambos archivos marcados y cancelar la copia del navegador, sin encolar contenido. Con el selector aún abierto, un segundo clic debe recibir un rechazo de CDM y guardar en Chromium los mismos bytes originales.
+
+Esto no instala la extensión pública ni prueba Chrome/Edge/Firefox, arranque en frío desde el navegador, enlaces magnet o pares externos. El programa y Chromium usan perfiles desechables y el ensayo no descarga ni comparte contenido del torrent.
