@@ -22,6 +22,8 @@ from urllib.request import Request, urlopen
 
 from playwright.sync_api import sync_playwright
 
+from linux_chromium_fixture import paced_browser_fixture
+
 APP = "/usr/bin/clear-download-manager-test"
 DRIVER = "/usr/local/bin/tauri-driver"
 CHROMIUM = "/usr/bin/chromium"
@@ -217,10 +219,10 @@ def run_browser(execute, env, work, staged, test_data, url):
     # its effective user data dir. Keep it identical to the registrar's
     # private default config path, also compatible with older lookup rules.
     profile = Path(env["XDG_CONFIG_HOME"]) / "chromium"
-    with sync_playwright() as pw:
+    with paced_browser_fixture(work, url, test_data) as fixture, sync_playwright() as pw:
         browser = pw.chromium.launch_persistent_context(
             str(profile), executable_path=CHROMIUM, headless=False,
-            args=[f"--disable-extensions-except={unpacked}", f"--load-extension={unpacked}"],
+            args=[f"--disable-extensions-except={unpacked}", f"--load-extension={unpacked}", *fixture["flags"]],
             ignore_default_args=["--disable-extensions"],
             accept_downloads=True, env=env, downloads_path=str(work / "browser-downloads"),
         )
@@ -283,6 +285,7 @@ def run_browser(execute, env, work, staged, test_data, url):
             }""")
             page = browser.new_page()
             browser_http = []
+            browser_downloads = {}
 
             def note_http(event, request_url, status=None):
                 if request_url in (url, url + "?cdm-browser-fallback=1"):
@@ -294,7 +297,11 @@ def run_browser(execute, env, work, staged, test_data, url):
             page.on("response", lambda response: note_http("response", response.url, response.status))
             page.on("requestfinished", lambda request: note_http("request-finished", request.url))
             page.on("requestfailed", lambda request: note_http("request-failed", request.url))
-            page.on("download", lambda download: note_http("download-started", download.url))
+            def note_download(download):
+                note_http("download-started", download.url)
+                browser_downloads[download.url] = download
+
+            page.on("download", note_download)
             database = Path(env["XDG_DATA_HOME"]) / PROFILE / "clear-download-manager.sqlite3"
             baseline = queue_size(database)
             with download_page(url) as entry:
@@ -313,7 +320,7 @@ def run_browser(execute, env, work, staged, test_data, url):
                 download_id = accepted["id"]
                 ensure(type(download_id) is int and download_id >= 0, "CDM handoff did not identify a Chromium download.")
 
-                def cancellation_snapshot():
+                def download_snapshot(item_id):
                     return panel.evaluate("""async id => {
                       const events = window.cdmBrowserTestDownloads.filter(event => event.id === id);
                       const [item] = await chrome.downloads.search({id});
@@ -321,13 +328,14 @@ def run_browser(execute, env, work, staged, test_data, url):
                         state:item.state, error:item.error, paused:item.paused, exists:item.exists,
                         bytesReceived:item.bytesReceived, totalBytes:item.totalBytes
                       } : null};
-                    }""", download_id)
+                    }""", item_id)
 
+                ensure(fixture["review_started"].is_set(), "Chromium did not start the private paced review transfer.")
                 snapshot = None
 
                 def cancelled():
                     nonlocal snapshot
-                    snapshot = cancellation_snapshot()
+                    snapshot = download_snapshot(download_id)
                     current = snapshot["current"] or {}
                     if current.get("state") == "complete":
                         raise RuntimeError("Chromium completed the fixture before cancellation was confirmed.")
@@ -341,22 +349,40 @@ def run_browser(execute, env, work, staged, test_data, url):
                         "capture": {"id": download_id, "at": accepted["at"],
                                     "sameInitialFixture": accepted.get("initialUrl") == url,
                                     "sameFinalFixture": accepted.get("finalUrl") == url},
-                        "browserHttp": browser_http, "download": snapshot,
+                        "browserHttp": browser_http, "fixtureHttp": fixture["evidence"], "download": snapshot,
                     }), flush=True)
                 ensure(queue_size(database) == baseline, "Opening the selector must not queue torrent payload data.")
 
                 # Leave the first selector open. The ordinary production
                 # handler rejects another review while it is busy.
-                with page.expect_download(timeout=25_000) as pending:
-                    page.locator("#fallback").click(no_wait_after=True)
+                fallback_url = url + "?cdm-browser-fallback=1"
+                page.locator("#fallback").click(no_wait_after=True)
                 declined = panel.wait_for_function(
                     """url => window.cdmBrowserTestEvents.find(e => e.url === url)""",
-                    arg=url + "?cdm-browser-fallback=1", polling=100,
+                    arg=fallback_url, polling=100,
                 ).json_value()
                 ensure(declined["type"] == "CAPTURE_FALLBACK" and declined["status"] == "unsupported",
                        f"The busy app did not explicitly reject the second review: {declined['type']} / {declined.get('status')}.")
+                def fallback_started():
+                    page.wait_for_timeout(50)  # Pump Playwright download events.
+                    return fixture["fallback_started"].is_set() and browser_downloads.get(fallback_url)
+
+                download = wait_for("Chromium did not start the private paced fallback transfer.",
+                                    fallback_started, timeout=10)
+                fallback_id = declined["id"]
+                ensure(type(fallback_id) is int and fallback_id >= 0, "Busy fallback did not identify a Chromium download.")
+                before_release = download_snapshot(fallback_id)["current"] or {}
+                ensure(before_release.get("state") == "in_progress",
+                       "Browser fallback must still be in progress when CDM rejects the review.")
+                print("Busy fallback acknowledged; releasing the fixture's final byte.", flush=True)
+                fixture["release_fallback"].set()
                 saved = work / "fallback.torrent"
-                pending.value.save_as(saved)
+                download.save_as(saved)
+                ensure(any(event["fixture"] == "fallback" and event["event"] == "final-byte-sent"
+                           for event in fixture["evidence"]), "The fallback bytes did not use the paced private server.")
+                wait_for("Chromium did not report successful completion of the busy fallback.",
+                         lambda: (download_snapshot(fallback_id)["current"] or {}).get("state") == "complete",
+                         timeout=10)
                 ensure(hashlib.sha256(saved.read_bytes()).digest() == hashlib.sha256(test_data).digest(),
                        "Chromium fallback did not save the original torrent metadata bytes.")
                 ensure(selected_fixture_files(execute) == expected and queue_size(database) == baseline,
