@@ -161,6 +161,9 @@ export async function startLinuxNativePlayer(launcher, application, environment,
           return progressing;
         };
         try {
+          // Opening a playlist intentionally opens its chooser without
+          // starting a track. Select the first completed fixture as a user.
+          await click('[data-player-playlist-panel][aria-hidden="false"] [data-player-playlist-index="0"]:enabled');
           const progressing = await startTrack(null);
           const seek = Math.min(4, progressing.duration - 1);
           await run('const m = document.querySelector(arguments[0]); m.pause(); m.currentTime = arguments[1];', selector, seek);
