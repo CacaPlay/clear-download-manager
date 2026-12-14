@@ -1,0 +1,32 @@
+name: Queue corrected Windows 1.1.0 release
+on:
+  push:
+    branches: ['release/dispatch-v1.1.0']
+    paths: ['.github/workflows/dispatch-v1.1.0.yml']
+permissions: {}
+concurrency:
+  group: dispatch-windows-v1-1-0
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: github.repository == 'CacaPlay/clear-download-manager' && github.ref == 'refs/heads/release/dispatch-v1.1.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Dispatch the existing protected release workflow once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo='CacaPlay/clear-download-manager'
+          main='1cd86791bd69a4f8d07488a10c1ccab96b985270'
+          tag='10913f566fb7edd6964d75f084ee7e03644f9980'
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" = "$main"
+          test "$(gh api "repos/$repo/git/ref/tags/v1.1.0" --jq '.object.sha')" = "$tag"
+          existing="$(gh api "repos/$repo/actions/workflows/release-windows.yml/runs?event=workflow_dispatch&head_sha=$main" --jq '.total_count')"
+          test "$existing" = 0
+          gh workflow run release-windows.yml --repo "$repo" --ref main -f release_tag=v1.1.0
