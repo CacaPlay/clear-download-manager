@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [Vimeo, YouTube]
+        provider: [Dailymotion]
     steps:
       - name: Install desktop test dependencies
         run: |

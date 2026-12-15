@@ -26,6 +26,7 @@ def wd(route, body=None, method=None):
 PROFILE = "lat.cacaplay.cacatools.downloadmanager.test"
 SOURCES = {
     "Vimeo": "https://vimeo.com/1084537",
+    "Dailymotion": "https://www.dailymotion.com/video/xqdlrf",
     "YouTube": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
 }
 
