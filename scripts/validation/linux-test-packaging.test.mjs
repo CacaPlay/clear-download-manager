@@ -18,3 +18,17 @@ test("Linux Test bundles only a Debian package under the isolated Test identity"
   assert.deepEqual(linux.bundle.resources, ["resources/licenses/*"]);
   assert.ok(linux.bundle.linux.deb.depends.includes("xdg-utils"));
 });
+
+test("Linux CDM windows can subscribe and unsubscribe from native events without emit privileges", () => {
+  const stable = config("tauri.conf.json");
+  const windows = config("capabilities/main-capability.json");
+  assert.deepEqual(windows.platforms, ["windows"]);
+  assert.ok(stable.app.security.capabilities.includes("linux-event-listeners"));
+  const linux = config("capabilities/linux-event-listeners.json");
+  assert.equal(linux.identifier, "linux-event-listeners");
+  assert.deepEqual(linux.platforms, ["linux"]);
+  assert.equal(linux.local, true);
+  assert.equal(linux.remote, undefined);
+  assert.deepEqual(linux.windows, ["main", "player", "media-prep", "playlist-prep", "http-prep"]);
+  assert.deepEqual(linux.permissions.sort(), ["core:event:allow-listen", "core:event:allow-unlisten"]);
+});

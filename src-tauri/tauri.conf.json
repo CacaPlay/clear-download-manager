@@ -41,7 +41,8 @@
         "media-src": "'self' asset: http://asset.localhost https: http:"
       },
       "capabilities": [
-        "main-capability"
+        "main-capability",
+        "linux-event-listeners"
       ],
       "assetProtocol": {
         "enable": true,

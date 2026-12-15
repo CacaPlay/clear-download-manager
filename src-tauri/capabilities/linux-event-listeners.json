@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "linux-event-listeners",
+  "description": "Suscripción a eventos nativos para las ventanas locales de CDM en Linux.",
+  "local": true,
+  "windows": ["main", "player", "media-prep", "playlist-prep", "http-prep"],
+  "platforms": ["linux"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
