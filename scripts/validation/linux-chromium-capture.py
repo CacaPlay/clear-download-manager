@@ -83,6 +83,7 @@ def app_session(env):
 
         wait_for("The actual installed CDM frontend did not initialize.",
                  lambda: execute("return typeof window.__TAURI__?.core?.invoke === 'function';"))
+        execute.session_id = session
         yield execute
     finally:
         if session:

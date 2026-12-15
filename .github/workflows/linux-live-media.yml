@@ -1,0 +1,61 @@
+name: Debian live media check
+
+on:
+  push:
+    branches: [test/cdm-debian-live-media]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  live-media:
+    runs-on: ubuntu-24.04
+    container: debian:13-slim
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [Vimeo, YouTube]
+    steps:
+      - name: Install desktop test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates git unzip ffmpeg \
+            wget build-essential pkg-config libssl-dev libwebkit2gtk-4.1-0 libgtk-3-0t64 \
+            libayatana-appindicator3-1 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav xvfb xauth xdotool xdg-utils dbus-x11 fonts-dejavu-core \
+            webkit2gtk-driver pulseaudio pulseaudio-utils python3-venv
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+      - name: Install the pinned native WebDriver adapter
+        run: cargo install tauri-driver --version 2.2.0 --locked --root /usr/local
+      - name: Reuse the exact green Debian Test artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/cdm-live-artifact
+          cd /tmp/cdm-live-artifact
+          curl -fsSL --retry 2 -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/16892726569/zip" -o build.zip
+          echo '0833e7967a995ac7964273d2267b604f406f4e77a63a7f0b955b05250ff01f46  build.zip' | sha256sum -c -
+          unzip -q build.zip
+          sha256sum --check --strict SHA256SUMS
+          grep -F '23dfb04d61b72fb6d5bfb454026ccac214dc4958' SOURCE.txt
+          apt-get install -y --no-install-recommends ./*.deb
+      - name: Prepare verified runtime
+        run: |
+          bash scripts/prepare-linux-test-media.sh /tmp/cdm-live-helpers
+          python3 -m venv /tmp/cdm-live-venv
+          /tmp/cdm-live-venv/bin/pip install --disable-pip-version-check --no-input playwright==1.62.0
+          useradd -M cdm-test
+      - name: Analyze, preview, select quality, download and play
+        env:
+          PROVIDER: ${{ matrix.provider }}
+        run: |
+          runuser -u cdm-test -- dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' \
+            /tmp/cdm-live-venv/bin/python scripts/validation/linux-live-media.py "$PROVIDER" /tmp/cdm-live-helpers
