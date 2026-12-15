@@ -69,7 +69,7 @@ const previewView = qs.get('view') || 'home';
 const previewAccent = qs.get('accent') || '';
 const previewPreset = qs.get('preset') || '';
 configureAppearance({ previewAccent, previewPreset, getAppState: () => appState, onDownloadManagerAppearance: patchDownloadManagerAppearance });
-const APP_VERSION = '1.1.5';
+const APP_VERSION = '1.1.6';
 const APP_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const storeManagedDistribution = document.querySelector('meta[name="cdm-distribution"]')?.content === 'microsoft-store';
 const initialLocale = loadLocale();

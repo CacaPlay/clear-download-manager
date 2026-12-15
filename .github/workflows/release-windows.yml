@@ -73,7 +73,7 @@ jobs:
           Write-Host "OK: no existing release for $($env:RELEASE_TAG)."
 
       - name: Retrieve the Debian beta tested at the exact release commit
-        if: env.RELEASE_TAG == 'v1.1.5'
+        if: env.RELEASE_TAG == 'v1.1.6'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -92,14 +92,14 @@ jobs:
           digest=$(jq -r .digest <<< "$asset")
           [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
           mkdir -p release-beta
-          archive=release-beta/ClearDownloadManager-1.1.5-Debian13-x64-Beta.zip
+          archive=release-beta/ClearDownloadManager-1.1.6-Debian13-x64-Beta.zip
           curl --fail --location --silent --show-error --retry 2 \
             -H "Authorization: Bearer $GH_TOKEN" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$asset_id/zip" -o "$archive"
           printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check --strict
           unzip -p "$archive" SOURCE.txt | grep -F "$commit"
       - name: Preserve the verified Debian beta for packaging
-        if: env.RELEASE_TAG == 'v1.1.5'
+        if: env.RELEASE_TAG == 'v1.1.6'
         id: linux_beta_upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -428,7 +428,7 @@ jobs:
           }
           if (Get-ChildItem -LiteralPath 'output/update-release' -Filter '*.cdmcomponent') { throw 'The app release must not publish optional packages.' }
       - name: Add the verified Debian beta without replacing Windows assets
-        if: env.RELEASE_TAG == 'v1.1.5'
+        if: env.RELEASE_TAG == 'v1.1.6'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           artifact-ids: ${{ needs.preflight-release.outputs.linux_beta_artifact_id }}
@@ -578,7 +578,7 @@ jobs:
           $releaseFiles = @(Get-ChildItem output/update-release -File | Sort-Object Name | ForEach-Object { $_.FullName })
           if ($releaseFiles.Count -lt 2) { throw 'The verified release artifact is incomplete.' }
           $notes = Join-Path $PWD "docs/releases/$tag.md"
-          if ($tag -ceq 'v1.1.5' -and -not (Test-Path -LiteralPath $notes -PathType Leaf)) {
+          if ($tag -ceq 'v1.1.6' -and -not (Test-Path -LiteralPath $notes -PathType Leaf)) {
             throw 'The joint release must include reviewed notes.'
           }
           if (Test-Path -LiteralPath $notes -PathType Leaf) {
@@ -616,8 +616,8 @@ jobs:
           $installerUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/ClearDownloadManagerSetup.exe"
           $installer = Invoke-WebRequest -Uri $installerUrl -Method Head -MaximumRedirection 5 -Headers $headers
           if ($installer.StatusCode -ne 200) { throw 'The fixed-name website download did not respond.' }
-          if ($env:RELEASE_TAG -ceq 'v1.1.5') {
-            $betaUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/ClearDownloadManager-1.1.5-Debian13-x64-Beta.zip"
+          if ($env:RELEASE_TAG -ceq 'v1.1.6') {
+            $betaUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/ClearDownloadManager-1.1.6-Debian13-x64-Beta.zip"
             $beta = Invoke-WebRequest -Uri $betaUrl -Method Head -MaximumRedirection 5 -Headers $headers
             if ($beta.StatusCode -ne 200) { throw 'The Debian beta download did not respond.' }
           }

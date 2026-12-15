@@ -2,8 +2,8 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "name": "clear-download-manager@1.1.5",
-  "documentNamespace": "http://spdx.org/spdxdocs/clear-download-manager-1.1.5-9578db20-8b51-4eb8-89b3-8d2e6e13aa90",
+  "name": "clear-download-manager@1.1.6",
+  "documentNamespace": "http://spdx.org/spdxdocs/clear-download-manager-1.1.6-9578db20-8b51-4eb8-89b3-8d2e6e13aa90",
   "creationInfo": {
     "created": "2026-12-15T00:05:34.313Z",
     "creators": [
@@ -11,13 +11,13 @@
     ]
   },
   "documentDescribes": [
-    "SPDXRef-Package-clear-download-manager-1.1.5"
+    "SPDXRef-Package-clear-download-manager-1.1.6"
   ],
   "packages": [
     {
       "name": "clear-download-manager",
-      "SPDXID": "SPDXRef-Package-clear-download-manager-1.1.5",
-      "versionInfo": "1.1.5",
+      "SPDXID": "SPDXRef-Package-clear-download-manager-1.1.6",
+      "versionInfo": "1.1.6",
       "packageFileName": "",
       "primaryPackagePurpose": "APPLICATION",
       "downloadLocation": "NOASSERTION",
@@ -28,7 +28,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/clear-download-manager@1.1.5"
+          "referenceLocator": "pkg:npm/clear-download-manager@1.1.6"
         }
       ]
     },
@@ -956,22 +956,22 @@
   "relationships": [
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
-      "relatedSpdxElement": "SPDXRef-Package-clear-download-manager-1.1.5",
+      "relatedSpdxElement": "SPDXRef-Package-clear-download-manager-1.1.6",
       "relationshipType": "DESCRIBES"
     },
     {
       "spdxElementId": "SPDXRef-Package-tauri-apps.cli-2.11.5",
-      "relatedSpdxElement": "SPDXRef-Package-clear-download-manager-1.1.5",
+      "relatedSpdxElement": "SPDXRef-Package-clear-download-manager-1.1.6",
       "relationshipType": "DEV_DEPENDENCY_OF"
     },
     {
       "spdxElementId": "SPDXRef-Package-esbuild-0.28.1",
-      "relatedSpdxElement": "SPDXRef-Package-clear-download-manager-1.1.5",
+      "relatedSpdxElement": "SPDXRef-Package-clear-download-manager-1.1.6",
       "relationshipType": "DEV_DEPENDENCY_OF"
     },
     {
       "spdxElementId": "SPDXRef-Package-fake-indexeddb-6.2.5",
-      "relatedSpdxElement": "SPDXRef-Package-clear-download-manager-1.1.5",
+      "relatedSpdxElement": "SPDXRef-Package-clear-download-manager-1.1.6",
       "relationshipType": "DEV_DEPENDENCY_OF"
     },
     {
