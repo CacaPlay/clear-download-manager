@@ -111,10 +111,12 @@ export function unifiedSearchMarkup(context, variant = 'zen') {
   const query = String(context.unifiedQuery || '');
   const placeholder = 'Pega un enlace, torrent, archivo, playlist o busca un vídeo…';
   return `<section class="dm-unified-search dm-unified-${variant}">
+    <div class="dm-unified-controls">
     <div class="dm-unified-input-wrap ${query ? 'has-value' : ''}">
       ${dmIcon('search', 24)}
       <input data-dm-unified-input value="${escapeHtml(query)}" placeholder="${placeholder}" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="dm-unified-suggestion-list" aria-expanded="${Boolean(context.unifiedFocused && query.trim())}" aria-activedescendant="${Number(context.unifiedActiveIndex) >= 0 ? `dm-suggestion-${Number(context.unifiedActiveIndex)}` : ''}" aria-label="Entrada universal de descarga">
       <button type="button" class="dm-unified-clear" data-dm-unified-clear aria-label="Limpiar" ${query ? '' : 'hidden'}>${dmIcon('x', 19)}</button>
+    </div>
       <button type="button" class="dm-unified-submit" data-dm-unified-submit ${context.unifiedBusy ? 'disabled' : ''}>${context.unifiedBusy ? '<i></i><span>Analizando…</span>' : `<span>Analizar</span>`}</button>
     </div>
     ${unifiedDetectionMarkup(query)}
@@ -362,7 +364,7 @@ export function downloadRowState(job, locale = 'es', now = new Date()) {
       : processing
         ? Number(job.downloadedBytes) > 0
           ? `${formatBytes(job.downloadedBytes)}${displayedTotal ? ' /' : ''}`
-          : 'Procesando…'
+          : '—'
       : displayedTotal
         ? `${formatBytes(job.downloadedBytes)} /`
         : formatBytes(job.downloadedBytes);

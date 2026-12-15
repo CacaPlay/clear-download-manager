@@ -8,7 +8,7 @@ import { formatTorrentSwarm, torrentDetailsCopy } from './torrent-details.js';
 
 const copy = {
   en: {
-    add: 'Add torrent', engine: 'Components', jobs: 'Transfers', pause: 'Pause', resume: 'Resume', retry: 'Retry', remove: 'Remove torrent', saveSelection: 'Save selection', saving: 'Saving…', saveError: 'Could not save the selection. Make sure the torrent is stopped and try again.', saveHelp: 'Resume the torrent to verify and continue with the selected files. Existing data is kept.', folder: 'Open folder', search: 'Search torrents', state: 'Transfer state', all: 'All states', noMatches: 'No matching torrents', noJobs: 'No torrents yet', emptyHint: 'Add a .torrent file or magnet link.',
+    showDetails: 'Show details', hideDetails: 'Hide details', add: 'Add torrent', engine: 'Components', jobs: 'Transfers', pause: 'Pause', resume: 'Resume', retry: 'Retry', remove: 'Remove torrent', saveSelection: 'Save selection', saving: 'Saving…', saveError: 'Could not save the selection. Make sure the torrent is stopped and try again.', saveHelp: 'Resume the torrent to verify and continue with the selected files. Existing data is kept.', folder: 'Open folder', search: 'Search torrents', state: 'Transfer state', all: 'All states', noMatches: 'No matching torrents', noJobs: 'No torrents yet', emptyHint: 'Add a .torrent file or magnet link.',
     files: 'Files', connections: 'Connections', trackers: 'Trackers', limits: 'Transfer limits', loading: 'Reading torrent details…',
     error: 'Torrent details could not be read.', pending: 'File list will appear when the engine has verified the metadata.',
     unavailable: 'No file list is available.', unsupported: 'This torrent format does not support a file list here.',
@@ -21,7 +21,7 @@ const copy = {
     status: { queued: 'Queued', running: 'Downloading', seeding: 'Seeding', paused: 'Paused', completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed' }
   },
   es: {
-    add: 'Añadir torrent', engine: 'Complementos', jobs: 'Transferencias', pause: 'Pausar', resume: 'Reanudar', retry: 'Reintentar', remove: 'Eliminar torrent', saveSelection: 'Guardar selección', saving: 'Guardando…', saveError: 'No se pudo guardar la selección. Comprueba que el torrent esté detenido e inténtalo de nuevo.', saveHelp: 'Reanuda el torrent para verificar y continuar con los archivos elegidos. Los datos existentes se conservan.', folder: 'Abrir carpeta', search: 'Buscar torrents', state: 'Estado de la transferencia', all: 'Todos los estados', noMatches: 'No hay torrents que coincidan', noJobs: 'Todavía no hay torrents', emptyHint: 'Añade un archivo .torrent o un enlace magnet.',
+    showDetails: 'Mostrar detalles', hideDetails: 'Ocultar detalles', add: 'Añadir torrent', engine: 'Complementos', jobs: 'Transferencias', pause: 'Pausar', resume: 'Reanudar', retry: 'Reintentar', remove: 'Eliminar torrent', saveSelection: 'Guardar selección', saving: 'Guardando…', saveError: 'No se pudo guardar la selección. Comprueba que el torrent esté detenido e inténtalo de nuevo.', saveHelp: 'Reanuda el torrent para verificar y continuar con los archivos elegidos. Los datos existentes se conservan.', folder: 'Abrir carpeta', search: 'Buscar torrents', state: 'Estado de la transferencia', all: 'Todos los estados', noMatches: 'No hay torrents que coincidan', noJobs: 'Todavía no hay torrents', emptyHint: 'Añade un archivo .torrent o un enlace magnet.',
     files: 'Archivos', connections: 'Conexiones', trackers: 'Rastreadores', limits: 'Límites de transferencia', loading: 'Leyendo los detalles del torrent…',
     error: 'No se pudieron leer los detalles del torrent.', pending: 'La lista de archivos aparecerá cuando el motor verifique los metadatos.',
     unavailable: 'No hay una lista de archivos disponible.', unsupported: 'Este formato de torrent no admite una lista de archivos aquí.',
@@ -157,7 +157,7 @@ export function torrentWorkspaceMarkup(locale) {
       <div class="dm-torrent-toolbar" role="group" aria-label="${labels.actions}">
         <button type="button" data-dm-torrent-toolbar="resume" aria-label="${labels.resume}" title="${labels.resume}" disabled>${torrentActionIcon('play')}</button>
         <button type="button" data-dm-torrent-toolbar="pause" aria-label="${labels.pause}" title="${labels.pause}" disabled>${torrentActionIcon('pause')}</button>
-      </div><span data-dm-torrent-count title="${labels.jobs}"></span><button type="button" class="dm-primary-button" data-dm-add-torrent>${torrentActionIcon('plus')} ${labels.add}</button></div>
+      </div><span data-dm-torrent-count title="${labels.jobs}"></span><button type="button" aria-expanded="false" aria-controls="dm-torrent-inspector" data-dm-torrent-toggle-details disabled>${labels.showDetails}</button><button type="button" class="dm-primary-button" data-dm-add-torrent>${torrentActionIcon('plus')} ${labels.add}</button></div>
       <div class="dm-torrent-queue-scroll"><table class="dm-torrent-queue" aria-label="${labels.jobs}">
         <colgroup>${columns.map(column => `<col data-col="${column}">`).join('')}</colgroup>
         <thead><tr>${columns.map((column, i) => `<th scope="col" data-col="${column}"><span>${labels[column]}</span>${i < columns.length - 2 ? `<span class="dm-torrent-column-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="${labels.resizeColumn}: ${labels[column]}" data-dm-torrent-column-resize></span>` : ''}</th>`).join('')}</tr></thead>
@@ -165,7 +165,7 @@ export function torrentWorkspaceMarkup(locale) {
       <div data-dm-torrent-empty><strong data-dm-torrent-empty-title>${labels.noJobs}</strong><p>${labels.emptyHint}</p></div>
     </section>
     <div class="dm-torrent-split-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="dm-torrent-transfers" aria-label="${labels.resizePanels}" data-dm-torrent-split hidden></div>
-    <section class="dm-torrent-inspector" data-dm-torrent-inspector hidden>
+    <section class="dm-torrent-inspector" id="dm-torrent-inspector" data-dm-torrent-inspector hidden>
       <header><h2 data-dm-torrent-title data-i18n-skip></h2><details class="dm-torrent-action-menu"><summary aria-label="${labels.actions}" title="${labels.actions}">⋯</summary><div class="dm-torrent-inspector-actions"><button type="button" data-dm-torrent-folder hidden>${torrentActionIcon('folder')}${labels.folder}</button><button type="button" data-dm-torrent-open-limits>${labels.limits}</button><button type="button" data-dm-delete-job aria-label="${labels.remove}" title="${labels.remove}">${torrentActionIcon('trash')} ${labels.remove}</button></div></details></header>
       <div class="dm-torrent-tabs" role="tablist" aria-label="Torrents">${tabs.map((tab) => `<button id="dm-torrent-tab-${tab}" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="dm-torrent-panel" data-dm-torrent-tab="${tab}">${labels[tab]}</button>`).join('')}</div>
       <div class="dm-torrent-panel" id="dm-torrent-panel" role="tabpanel" tabindex="0"></div>
@@ -194,6 +194,7 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
   search.value = state.torrentWorkspaceSearch || '';
   filter.value = Object.hasOwn(labels.status, state.torrentWorkspaceFilter) ? state.torrentWorkspaceFilter : 'all';
   const inspector = workspace.querySelector('[data-dm-torrent-inspector]');
+  const detailsToggle = workspace.querySelector('[data-dm-torrent-toggle-details]');
   const split = workspace.querySelector('[data-dm-torrent-split]');
   const syncResize = bindTorrentResize(workspace, state);
   const title = workspace.querySelector('[data-dm-torrent-title]');
@@ -268,7 +269,7 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
 
   async function refresh() {
     clearTimeout(timer);
-    if (!workspace.isConnected || !currentId) return;
+    if (!workspace.isConnected || !currentId || inspector.hidden) return;
     if (detailsInFlight) { refreshRequested = true; return; }
     const request = generation;
     const tab = currentTab;
@@ -314,7 +315,7 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
       if (workspace.isConnected && request === generation) paint(`<p role="status" class="dm-torrent-message">${labels.error}</p>`);
     } finally {
       detailsInFlight = false;
-      if (!workspace.isConnected || !currentId) return;
+      if (!workspace.isConnected || !currentId || inspector.hidden) return;
       if (refreshRequested) { refreshRequested = false; void refresh(); }
       else if (poll && request === generation && currentStatus === 'running') timer = setTimeout(refresh, live ? 2200 : 5000);
     }
@@ -330,10 +331,18 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
     currentTab = tabs.includes(tab) ? tab : 'files';
     state.torrentWorkspaceId = currentId;
     state.torrentWorkspaceTab = currentTab;
-    const hideDetails = !job;
+    const hideDetails = !job || state.torrentDetailsOpen !== true;
+    detailsToggle.disabled = !job;
+    detailsToggle.setAttribute('aria-expanded', String(!hideDetails));
+    detailsToggle.textContent = hideDetails ? labels.showDetails : labels.hideDetails;
     if (inspector.hidden !== hideDetails) {
       inspector.hidden = split.hidden = hideDetails;
       syncResize();
+      if (hideDetails) {
+        closeActions();
+        generation += 1;
+        clearTimeout(timer);
+      }
     }
     folder.hidden = !job?.destination;
     remove.dataset.dmDeleteJob = job?.id ?? '';
@@ -345,7 +354,7 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
       }
     }
     updateToolbar();
-    if (!job) { generation += 1; clearTimeout(timer); return; }
+    if (hideDetails) { generation += 1; clearTimeout(timer); return; }
     if (title.textContent !== job.title) title.textContent = job.title;
     for (const control of tabButtons) {
       const selected = currentTab === control.dataset.dmTorrentTab;
@@ -495,10 +504,37 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
   });
   const actionsMenu = inspector.querySelector('.dm-torrent-action-menu');
   const actionsToggle = actionsMenu.querySelector('summary');
+  const doc = workspace.ownerDocument;
+  const onOutside = event => {
+    if (!event.composedPath().includes(actionsMenu)) closeActions();
+  };
+  const onEscape = event => {
+    if (!workspace.isConnected) { closeActions(); return; }
+    if (event.key !== 'Escape') return;
+    event.stopPropagation();
+    closeActions(true);
+  };
+  function closeActions(restoreFocus = false) {
+    actionsMenu.open = false;
+    doc.removeEventListener('pointerdown', onOutside, true);
+    doc.removeEventListener('keydown', onEscape, true);
+    if (restoreFocus && actionsToggle.isConnected) actionsToggle.focus({ preventScroll: true });
+  }
+  function openActions() {
+    actionsMenu.open = true;
+    doc.addEventListener('pointerdown', onOutside, true);
+    doc.addEventListener('keydown', onEscape, true);
+  }
+  detailsToggle.addEventListener('click', () => {
+    state.torrentDetailsOpen = inspector.hidden;
+    select(currentJob);
+    if (!inspector.hidden) void refresh();
+  });
   actionsToggle.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
-    actionsMenu.open = !actionsMenu.open;
+    if (actionsMenu.open) closeActions();
+    else openActions();
   });
   actionsToggle.addEventListener('keydown', (event) => {
     if (!['Enter', ' '].includes(event.key)) return;
@@ -511,20 +547,14 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
     const job = visible.find(item => item.id === Number(button.dataset.dmWorkspaceTorrent));
     if (!job) return;
     event.preventDefault();
+    state.torrentDetailsOpen = true;
     select(job);
-    actionsMenu.open = true;
+    void refresh();
+    openActions();
     actionsToggle.focus({ preventScroll: true });
   });
   actionsMenu.addEventListener('click', event => {
-    if (!event.target.closest('button')) return;
-    actionsMenu.open = false;
-    actionsToggle.focus({ preventScroll: true });
-  });
-  actionsMenu.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !actionsMenu.open) return;
-    event.stopPropagation();
-    actionsMenu.open = false;
-    actionsToggle.focus();
+    if (event.target.closest('button')) closeActions(true);
   });
   for (const [i, control] of tabButtons.entries()) {
     control.addEventListener('click', () => select(visible.find((job) => job.id === currentId), control.dataset.dmTorrentTab));

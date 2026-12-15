@@ -418,16 +418,34 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
       rerenderNow();
     }, 0);
   };
+  const handleToolbarDismiss = (event) => {
+    if (!(event.target instanceof Element)) return;
+    const menus = [
+      ['addMenuOpen', '.dm-add-split'],
+      ['settingsOpen', '.dm-settings-popover,[data-dm-open-settings]'],
+      ['categoryMenuOpen', '.dm-category-control'],
+    ];
+    const outside = menus.filter(([key, selector]) => runtimeState[key] && !event.target.closest(selector));
+    if (!outside.length) return;
+    // Let an outside click activate its own control before repainting.
+    window.setTimeout(() => {
+      if (!outside.some(([key]) => runtimeState[key])) return;
+      for (const [key] of outside) runtimeState[key] = false;
+      rerenderNow();
+    }, 0);
+  };
   document.addEventListener('keydown', handleGlobalKeydown);
   // Close row menus only on a genuine primary-button pointer gesture. WebView2
   // may emit a retargeted/synthetic click after contextmenu while progress is
   // repainting; listening to click was the reason active-download menus flashed.
   document.addEventListener('pointerdown', handleGlobalPointerDown, true);
   document.addEventListener('click', handleRowMenuClickDismiss, true);
+  document.addEventListener('click', handleToolbarDismiss, true);
   runtimeState.releaseGlobalShortcuts = () => {
     document.removeEventListener('keydown', handleGlobalKeydown);
     document.removeEventListener('pointerdown', handleGlobalPointerDown, true);
     document.removeEventListener('click', handleRowMenuClickDismiss, true);
+    document.removeEventListener('click', handleToolbarDismiss, true);
   };
   root.addEventListener('click', (event) => {
     const previewSuggestion = event.target.closest('[data-dm-preview-suggestion]');
@@ -453,24 +471,10 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
       void submitUnifiedInput(context, suggestion.title, rerender);
       return;
     }
-    let changed = false;
-    if (runtimeState.addMenuOpen && !event.target.closest('.dm-add-split')) {
-      runtimeState.addMenuOpen = false;
-      changed = true;
-    }
-    if (runtimeState.settingsOpen && !event.target.closest('.dm-settings-popover,[data-dm-open-settings]')) {
-      runtimeState.settingsOpen = false;
-      changed = true;
-    }
-    if (runtimeState.categoryMenuOpen && !event.target.closest('.dm-category-control')) {
-      runtimeState.categoryMenuOpen = false;
-      changed = true;
-    }
     if (runtimeState.unifiedFocused && !event.target.closest('.dm-unified-search')) {
       runtimeState.unifiedFocused = false;
-      changed = true;
+      rerenderNow();
     }
-    if (changed) rerenderNow();
   });
 
   const handleDownloadAreaClick = async (event) => {

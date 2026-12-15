@@ -1506,13 +1506,19 @@
   }
   #app .dm-host.dm-host.dm-host .dm-zen-head-actions .dm-compact-stats {
     display: grid !important;
-    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    grid-template-columns: minmax(0, .8fr) minmax(0, 1.3fr) minmax(0, 1fr) !important;
     width: 100% !important;
     min-width: 0 !important;
   }
   #app .dm-host.dm-host.dm-host .dm-zen-head-actions .dm-compact-stats > span {
     min-width: 0 !important;
     padding-inline: .55rem !important;
+  }
+  #app .dm-host.dm-host.dm-host .dm-zen-head-actions .dm-compact-stats small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   #app .dm-host.dm-host.dm-host .dm-zen-head-actions .dm-compact-stats strong {
     overflow: hidden !important;
@@ -2503,16 +2509,17 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-news-en
 
 /* The application shell still has legacy row rules with an ID selector. Keep
    this six-zone owner more specific so the percent and size never fall below
-   the progress track in the real window. */
+   the progress track in the real window. Reallocate about 15% of the
+   progress track to the title, leaving the right-hand tracks anchored. */
 #app .dm-host.dm-host.dm-host .dm-download-item {
-  grid-template-columns: 5.7rem minmax(11.5rem, 1.6fr) minmax(10.5rem, 1.4fr) 2.8rem 5.6rem 3.2rem !important;
+  grid-template-columns: 5.7rem minmax(13.075rem, 1.81fr) minmax(8.925rem, 1.19fr) 2.8rem 5.6rem 3.2rem !important;
   grid-template-areas: "visual body progress percent transfer actions" !important;
   align-items: center !important;
   column-gap: .52rem !important;
 }
 @container download-center (min-width: 981px) {
   #app .dm-host.dm-host.dm-host .dm-download-item {
-    grid-template-columns: 5.7rem minmax(11.5rem, 1.6fr) minmax(10.5rem, 1.4fr) 2.8rem 5.6rem 3.2rem !important;
+    grid-template-columns: 5.7rem minmax(13.075rem, 1.81fr) minmax(8.925rem, 1.19fr) 2.8rem 5.6rem 3.2rem !important;
     grid-template-areas: "visual body progress percent transfer actions" !important;
     column-gap: .52rem !important;
   }
@@ -2522,21 +2529,21 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-news-en
 }
 @container download-center (min-width: 761px) and (max-width: 980px) {
   #app .dm-host.dm-host.dm-host .dm-download-item {
-    grid-template-columns: 4.7rem minmax(9rem, 1.2fr) minmax(8rem, 1.4fr) 3.1rem 4.5rem 3.2rem !important;
+    grid-template-columns: 4.7rem minmax(10.2rem, 1.41fr) minmax(6.8rem, 1.19fr) 3.1rem 4.5rem 3.2rem !important;
     grid-template-areas: "visual body progress percent transfer actions" !important;
     column-gap: .38rem !important;
   }
 }
 @container download-center (max-width: 760px) {
   #app .dm-host.dm-host.dm-host .dm-download-item {
-    grid-template-columns: 4.8rem minmax(5rem, 1fr) minmax(6rem, 1.35fr) 3rem 5.5rem 4.8rem !important;
+    grid-template-columns: 4.8rem minmax(5.9rem, 1.2025fr) minmax(5.1rem, 1.1475fr) 3rem 5.5rem 4.8rem !important;
     grid-template-areas: "visual body progress percent transfer actions" !important;
     column-gap: .42rem !important;
   }
 }
 @container download-center (max-width: 560px) {
   #app .dm-host.dm-host.dm-host .dm-download-item {
-    grid-template-columns: 4.45rem minmax(0, 1fr) 5.8rem 3rem 5.1rem 4.5rem !important;
+    grid-template-columns: 4.45rem minmax(0, 1fr) 4.93rem 3rem 5.1rem 4.5rem !important;
     column-gap: .35rem !important;
   }
 }
@@ -2963,7 +2970,7 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 /* The desktop rail keeps its collapsed hit areas; expansion gives the same
    controls labels, rather than swapping navigation trees or actions. */
 .dm-host > .dm-zen-sidebar {
-  --dm-rail-width: clamp(10.925rem, 11.4vw, 12.35rem);
+  --dm-rail-width: clamp(13rem, 14vw, 14rem);
   grid-template-columns: var(--dm-rail-width) minmax(0, 1fr) !important;
 }
 .dm-host > .dm-zen-sidebar.has-collapsed-sidebar { --dm-rail-width: 80px; }
@@ -2978,10 +2985,10 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 /* System font metrics vary; keep the complete brand inside its grid track. */
 .dm-host .dm-zen-nav > .dm-nav-brand > .dm-nav-wordmark { width: 100%; }
 .dm-host .dm-zen-nav > .dm-nav-brand > .dm-nav-wordmark :is(strong, small) {
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
   line-height: 1.18;
 }
+.dm-host .dm-zen-nav .dm-nav-wordmark strong > span { display: block; white-space: nowrap; }
 .dm-host .dm-zen-nav .dm-nav-wordmark strong {
   color: var(--dm-text);
   font-size: 1rem;
@@ -3097,7 +3104,7 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
   .dm-host > .dm-zen-sidebar { grid-template-columns: minmax(0, 1fr) !important; }
   #app .dm-host > .dm-zen-sidebar .dm-zen-main { grid-column: 1 !important; }
   .dm-host .dm-zen-nav {
-    --dm-rail-width: min(14rem, 85vw);
+    --dm-rail-width: min(15rem, 85vw);
     padding-inline: .68rem !important;
     visibility: hidden;
   }

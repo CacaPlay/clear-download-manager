@@ -25,7 +25,7 @@ function zenSidebar(jobs, preferences, activeSection, context = {}) {
   return `<aside id="dm-main-navigation" class="dm-zen-nav ${collapsed ? 'is-collapsed' : ''}">
     <header class="dm-nav-brand">
       <img class="dm-brand-logo dm-brand-mark" data-cdm-brand-logo data-brand-icon-base="./app-ui/assets/brand" src="./app-ui/assets/brand/clear-download-manager-${brandIconVariant}.webp" alt="Clear Download Manager">
-      <div class="dm-nav-wordmark" aria-hidden="true"><strong>Clear Download<br>Manager</strong></div>
+      <div class="dm-nav-wordmark" aria-hidden="true"><strong><span>Clear Download</span><span>Manager</span></strong></div>
       <button type="button" class="dm-nav-toggle" data-dm-toggle="sidebar" data-dm-nav-toggle aria-controls="dm-main-navigation" aria-expanded="${!collapsed}" aria-label="${toggleLabel}" title="${toggleLabel}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M9 5v14"/></svg></button>
       <button type="button" class="dm-nav-close" data-dm-toggle="sidebar" data-dm-nav-close aria-controls="dm-main-navigation" aria-label="${closeLabel}" title="${closeLabel}">${dmIcon('x', 18)}</button>
     </header>

@@ -1157,7 +1157,7 @@ function prepareSinglePreview(snapshot, generation, reason = '', streamKind = 'p
   armPreviewStageTimeout(generation, lowQuality ? 'low' : 'progressive', 10000, () => {
     if (retryPreviewHeight(generation, { code: 'PREVIEW_TIMEOUT' })) return;
     if (lowQuality) {
-      showYoutubeManualFallback(activePreviewUrl, generation, { code: 'PREVIEW_TIMEOUT' });
+      void fallbackFromLowProgressive(activePreviewUrl, generation, { code: 'PREVIEW_TIMEOUT' });
       return;
     }
     void fallbackFromProgressive(activePreviewUrl, generation, { code: 'PREVIEW_TIMEOUT' });
@@ -1766,7 +1766,8 @@ function updateTimeline() {
       void fallbackFromProgressive(activePreviewUrl, loadGeneration, element.error);
       return;
     }
-    if (online && onlinePreviewStage === 'adaptive') {
+    if (online && onlinePreviewStage === 'quality-retrying') return;
+    if (online && ['adaptive', 'low'].includes(onlinePreviewStage)) {
       void fallbackFromLowProgressive(activePreviewUrl, loadGeneration, element.error);
       return;
     }

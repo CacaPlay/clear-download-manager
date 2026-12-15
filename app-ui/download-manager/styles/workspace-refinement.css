@@ -8,9 +8,16 @@
   scrollbar-gutter: auto;
 }
 
+#app .dm-host .dm-unified-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .5rem;
+  min-width: 0;
+}
 #app .dm-host .dm-unified-input-wrap {
+  grid-template-columns: auto minmax(0, 1fr) auto !important;
   padding-block: 0 !important;
-  padding-inline-end: 0 !important;
+  padding-inline-end: .375rem !important;
   overflow: hidden;
   box-shadow: none !important;
 }
@@ -21,14 +28,19 @@
   outline: 1px solid var(--dm-accent-detail);
   outline-offset: 1px;
 }
-#app .dm-host .dm-unified-input-wrap > .dm-unified-submit {
+#app .dm-host .dm-unified-controls > .dm-unified-submit {
   align-self: stretch;
   height: auto !important;
+  min-width: 0 !important;
+  width: auto !important;
   margin: 0 !important;
-  border-radius: 0 !important;
+  padding-inline: clamp(.65rem, 1.3vw, 1.125rem) !important;
+  border-radius: .75rem !important;
+  box-shadow: none !important;
 }
-#app .dm-host .dm-unified-input-wrap > .dm-unified-submit:focus-visible {
-  outline-offset: -4px;
+#app .dm-host .dm-unified-controls > .dm-unified-submit span {
+  display: inline !important;
+  white-space: nowrap;
 }
 .dm-unified-suggestions footer {
   flex-wrap: wrap;
@@ -36,11 +48,16 @@
   row-gap: .25rem;
 }
 .dm-host .dm-inspector-tabs {
-  grid-template-columns: repeat(4, minmax(0, max-content));
-  justify-content: space-between;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .35rem;
   padding-inline: .65rem;
 }
-.dm-host .dm-inspector-tabs button { overflow: hidden; text-overflow: ellipsis; }
+.dm-host .dm-inspector-tabs button { white-space: normal; }
+.dm-host .dm-inspector-log-details > summary {
+  cursor: pointer;
+  padding: .65rem 0;
+  color: var(--dm-text);
+}
 .dm-host .dm-inspector-actions {
   display: flex;
   flex-wrap: wrap;

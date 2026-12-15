@@ -97,3 +97,12 @@ test('verified piece map keeps reported ordering and rejects unknown or invalid 
   assert.match(torrentPieceMarkup('20102','en'), /piece-2.*piece-0.*piece-1.*piece-0.*piece-2/);
   for (const value of [undefined, '', '199', '0'.repeat(97)]) assert.equal(torrentPieceMarkup(value, 'en'), '');
 });
+
+test('torrent details start collapsed with a localized toggle', () => {
+  for (const [locale, label] of [['en', 'Show details'], ['es', 'Mostrar detalles']]) {
+    const preferences = normalizePreferences({ section: 'torrents' });
+    const markup = renderZenSidebar({jobs: [], preferences, locale});
+    assert.match(markup, new RegExp(`aria-expanded="false" aria-controls="dm-torrent-inspector"[^>]*>${label}</button>`));
+    assert.match(markup, /id="dm-torrent-inspector" data-dm-torrent-inspector hidden/);
+  }
+});

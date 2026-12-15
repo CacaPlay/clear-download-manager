@@ -195,7 +195,6 @@ function inspectorActions(job) {
     if (job.status === 'failed') actions.push(`<button data-dm-playlist-action="retry" data-playlist-batch-id="${job.playlistBatchId}">${dmIcon('retry')}<span>Reintentar fallidos</span></button>`);
     if (['running', 'queued', 'paused'].includes(job.status)) actions.push(speedLimitMenuMarkup(job, { inspector: true, playlist: true }));
     if (job.destination) actions.push(`<button data-dm-reveal-path="${escapeHtml(job.destination)}">${dmIcon('folder')}<span>Abrir carpeta</span></button>`);
-    if (job.sourceUrl) actions.push(`<button data-dm-advanced-details="${job.id}">${dmIcon('globe')}<span>Detalles avanzados</span></button>`);
     actions.push(`<button class="is-danger" data-dm-delete-playlist-batch="${job.playlistBatchId}" data-delete-storage="0">${dmIcon('trash')}<span>Eliminar del historial</span></button>`);
     actions.push(`<button class="is-danger" data-dm-delete-playlist-batch="${job.playlistBatchId}" data-delete-storage="1" data-playlist-destination="${escapeHtml(job.destination || '')}">${dmIcon('trash')}<span>Eliminar también archivos</span></button>`);
     return actions.length ? `<section class="dm-inspector-actions">${actions.join('')}</section>` : `<section class="dm-inspector-actions dm-inspector-actions-empty"><span>La playlist no tiene acciones disponibles.</span></section>`;
@@ -214,7 +213,6 @@ function inspectorActions(job) {
     actions.push(`<button data-dm-file-action="cut" data-dm-file-path="${path}">${dmIcon('scissors')}<span>Cortar</span></button>`);
   }
   if (cancellableStatuses.has(job.status)) actions.push(`<button data-dm-schedule-job="${job.id}">${dmIcon('calendar')}<span>Programar</span></button>`);
-  if (job.sourceUrl) actions.push(`<button data-dm-advanced-details="${job.id}">${dmIcon('globe')}<span>Detalles avanzados</span></button>`);
   return actions.length ? `<section class="dm-inspector-actions">${actions.join('')}</section>` : `<section class="dm-inspector-actions dm-inspector-actions-empty"><span>Esta tarea no tiene acciones disponibles.</span></section>`;
 }
 
@@ -290,20 +288,21 @@ export function floatingRowMenu(job, rowMenuJobId, position, locale) {
 
 export function selectedInspector(job, preferences) {
   if (!job) return `<aside class="dm-inspector dm-empty-inspector"><button class="dm-collapse-control" data-dm-toggle="inspector" aria-label="Ocultar inspector">${dmIcon('collapse')}</button>${dmIcon('file', 38)}<strong>Selecciona una descarga</strong><span>Los detalles, archivos, conexiones y acciones aparecerán aquí.</span></aside>`;
-  const tabs = [['summary', 'Resumen'], ['files', 'Archivos'], ['connections', 'Detalles avanzados'], ['log', 'Registro']];
+  const tabs = [['summary', 'Resumen'], ['files', 'Archivos'], ['connections', 'Diagnóstico']];
+  const activeTab = preferences.inspectorTab === 'log' ? 'connections' : preferences.inspectorTab;
   const metadata = [
     ['Estado', statusLabel(job.status)], ['Progreso', `${Math.round(job.progress)}%`], ['Tamaño', job.totalBytes ? `${formatBytes(job.downloadedBytes)} de ${formatBytes(job.totalBytes)}` : formatBytes(job.downloadedBytes)],
-    ['Velocidad', formatSpeed(job.speedBps)], ['Restante', formatEta(job.etaSeconds)], ['Motor', job.engine || 'Local'], ['Categoría', job.category], ['Origen', job.origin]
+    ...(job.status === 'running' && job.speedBps > 0 ? [['Velocidad', formatSpeed(job.speedBps)]] : []),
+    ...(job.status === 'running' && job.etaSeconds > 0 ? [['Restante', formatEta(job.etaSeconds)]] : [])
   ];
   const errorRecovery = job.status === 'failed' ? `<section class="dm-recovery-card"><div>${dmIcon('shield', 22)}<span><strong>Diagnóstico y recuperación</strong><small>Se confirmará el error, se distinguirá si es temporal y se buscarán alternativas solo cuando corresponda.</small></span></div><button data-dm-recover-job="${job.id}">${dmIcon('retry', 18)} Diagnosticar y reparar</button></section>` : '';
   return `<aside class="dm-inspector" data-job-id="${job.id}">
     <header class="dm-inspector-head">${fileGlyph(job, true)}<div><strong title="${escapeHtml(job.title)}">${escapeHtml(job.title)}</strong><span><em>${escapeHtml(job.category)}</em><em>${escapeHtml(job.engine || 'Local')}</em></span></div><button class="dm-collapse-control" data-dm-toggle="inspector" aria-label="Ocultar inspector">${dmIcon('collapse')}</button></header>
-    <nav class="dm-inspector-tabs">${tabs.map(([id, label]) => `<button class="${preferences.inspectorTab === id ? 'is-active' : ''}" data-dm-inspector-tab="${id}">${label}</button>`).join('')}</nav>
+    <nav class="dm-inspector-tabs">${tabs.map(([id, label]) => `<button class="${activeTab === id ? 'is-active' : ''}" data-dm-inspector-tab="${id}">${label}</button>`).join('')}</nav>
     <div class="dm-inspector-body">
-      ${preferences.inspectorTab === 'summary' ? `${inspectorActions(job)}<dl class="dm-metadata">${metadata.map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>${errorRecovery}` : ''}
-      ${preferences.inspectorTab === 'files' ? relatedFilesMarkup(job) : ''}
-      ${preferences.inspectorTab === 'connections' ? connectionsMarkup(job) : ''}
-      ${preferences.inspectorTab === 'log' ? inspectorLogMarkup(job) : ''}
+      ${activeTab === 'summary' ? `${inspectorActions(job)}<dl class="dm-metadata">${metadata.map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>${errorRecovery}` : ''}
+      ${activeTab === 'files' ? relatedFilesMarkup(job) : ''}
+      ${activeTab === 'connections' ? `${connectionsMarkup(job)}<details class="dm-inspector-log-details"><summary>Registro</summary>${inspectorLogMarkup(job)}</details>` : ''}
     </div>
   </aside>`;
 }
