@@ -17,6 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         provider: [Dailymotion]
+        quality: [numeric, best]
     steps:
       - name: Install desktop test dependencies
         run: |
@@ -56,6 +57,7 @@ jobs:
       - name: Analyze, preview, select quality, download and play
         env:
           PROVIDER: ${{ matrix.provider }}
+          QUALITY: ${{ matrix.quality }}
         run: |
           runuser -u cdm-test -- dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' \
-            /tmp/cdm-live-venv/bin/python scripts/validation/linux-live-media.py "$PROVIDER" /tmp/cdm-live-helpers
+            /tmp/cdm-live-venv/bin/python scripts/validation/linux-live-media.py "$PROVIDER" /tmp/cdm-live-helpers "$QUALITY"

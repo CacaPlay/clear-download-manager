@@ -37,7 +37,7 @@ def require(result, message):
 def phase(label, result):
     print(f"{label}: {result}", flush=True)
 
-def check(source, runtime):
+def check(source, runtime, quality):
     with tempfile.TemporaryDirectory(prefix="cdm-live-media-") as root:
         work = Path(root)
         env = dict(os.environ, CDM_MEDIA_E2E_ACCEPTANCE="1",
@@ -49,6 +49,17 @@ def check(source, runtime):
             env[key] = str(path)
         db_path = work / "XDG_DATA_HOME" / PROFILE / "clear-download-manager.sqlite3"
 
+        try:
+            probe = subprocess.run(
+                [str(runtime / "yt-dlp"), "--ignore-config", "--compat-options", "no-certifi",
+                 "--skip-download", "--dump-single-json", "--no-playlist", "--socket-timeout", "8",
+                 "--retries", "0", source], capture_output=True, timeout=24, check=True)
+            formats = json.loads(probe.stdout).get("formats", [])
+            compact = {(str(f.get("protocol")), f.get("width") or 0, f.get("height") or 0)
+                       for f in formats if f.get("vcodec") != "none"}
+            phase("PROVIDER FORMATS (protocol, width, height)", sorted(compact))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            phase("PROVIDER FORMATS", "unavailable")
         with session(env) as js:
             route = "/session/" + js.session_id
             def handles():
@@ -133,7 +144,7 @@ def check(source, runtime):
                     wd(route + "/window", method="DELETE")
             switch(prep)
 
-            height = js("""const q=document.querySelector('select[data-role=quality]');
+            height = None if quality == "best" else js("""const q=document.querySelector('select[data-role=quality]');
                 if (!q || q.disabled) return 0;
                 const heights=[...q.options].map(o=>Number(o.value)).filter(x=>x>0);
                 const height=heights.filter(x=>x<=480).sort((a,b)=>b-a)[0]
@@ -141,8 +152,8 @@ def check(source, runtime):
                 if (!height) return 0;
                 q.value=String(height); q.dispatchEvent(new Event('change',{bubbles:true}));
                 return height;""")
-            require(height, "No real numeric resolution was selectable.")
-            phase("QUALITY", f"{height}p")
+            require(height or quality == "best", "No real numeric resolution was selectable.")
+            phase("QUALITY", f"{height}p" if height else "Best available")
             require(input_value("[data-role=filename]", "CDM live QA"), "Could not set output name.")
             require(click("[data-action=download]"), "Could not confirm the download.")
             switch(main)
@@ -155,17 +166,25 @@ def check(source, runtime):
                 return row if row and (row[1] == "failed" or (row[1] == "completed" and row[2] == 100 and row[3])) else None
 
             job = wait("Video did not complete at 100%.", downloaded, timeout=150)
-            require(job[1] == "completed", "Download failed: " + str(job[4] or "")[:200])
+            if job[1] != "completed":
+                for partial in work.glob(f"**/.cdm-work/{job[0]}/*"):
+                    if partial.is_file() and partial.suffix in {".mp4", ".webm", ".mkv"}:
+                        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                            "stream=codec_type,width,height", "-of", "compact=p=0", str(partial)],
+                            timeout=10, capture_output=True, text=True)
+                        phase("STAGED FILE DIMENSIONS", probe.stdout.strip())
+                raise RuntimeError("Download failed: " + str(job[4] or "")[:200])
             path = Path(job[3])
             require(path.is_file() and path.stat().st_size > 0, "No final video file was written.")
             result = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
                 "stream=codec_type,height:format=duration", "-of", "json", str(path)], timeout=12)
             meta = json.loads(result)
             require(any(s.get("codec_type") == "audio" for s in meta["streams"]), "No saved audio stream.")
-            require(any(s.get("codec_type") == "video" and s.get("height") == height for s in meta["streams"]),
+            require(any(s.get("codec_type") == "video" and (height is None or s.get("height") == height) for s in meta["streams"]),
                     "The downloaded resolution did not match the chosen quality.")
             phase("DOWNLOAD", f"100%; {path.stat().st_size} bytes, {meta['format']['duration']} s, video + audio")
 
+            phase("FINAL VIDEO HEIGHT", next(s["height"] for s in meta["streams"] if s["codec_type"] == "video"))
             require(click(f'[data-dm-open-player="{job[0]}"]'), "No player control on the completed download.")
             require(js("""const radio=[...document.querySelectorAll('input[type=radio]')]
                 .find(x=>x.closest('label')?.textContent.match(/built-in|integrado/i));
@@ -185,9 +204,9 @@ def check(source, runtime):
 
 if __name__ == "__main__":
     require(os.geteuid() != 0 and os.environ.get("DISPLAY"), "Need an isolated desktop user.")
-    provider, runtime_path = sys.argv[1:]
+    provider, runtime_path, quality = sys.argv[1:]
     try:
-        sys.exit(0 if check(SOURCES[provider], Path(runtime_path).resolve(strict=True)) else 1)
+        sys.exit(0 if check(SOURCES[provider], Path(runtime_path).resolve(strict=True), quality) else 1)
     except (RuntimeError, OSError) as ex:
         phase("FAILED", ex)
         sys.exit(1)
