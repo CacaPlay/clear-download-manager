@@ -34,14 +34,14 @@ Clear Download Manager (CDM) keeps direct downloads, media, and torrents in one 
 ## Download
 
 - **Windows x64:** [Download installer (.exe)](https://github.com/CacaPlay/clear-download-manager/releases/latest/download/ClearDownloadManagerSetup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9NSTJ7JXM843)
-- **Linux:** Debian 13 x86-64 beta · Not yet publicly available ([Releases](https://github.com/CacaPlay/clear-download-manager/releases))
+- **Linux:** [Download Debian 13 x86-64 beta (.zip)](https://github.com/CacaPlay/clear-download-manager/releases/download/v1.1.6/ClearDownloadManager-1.1.6-Debian13-x64-Beta.zip)
 - **Browser extension:** [Chrome Web Store](https://chromewebstore.google.com/detail/clear-download-manager/aonppfnabjnicjjeoofkfjofolfibggp) · Optional
 
 **Windows:** Run `ClearDownloadManagerSetup.exe`. CDM uses Microsoft Edge WebView2. The release includes `SHA256SUMS.txt` if you want to verify the download.
 
 **Linux beta:** The first package targets **Debian 13 x86-64**. Ubuntu and other Debian-based systems are untested; the package may not install if required libraries differ. This is not a native package for Arch-based distributions (including CachyOS), and ARM is not supported by this build. Windows auto-updates and the public browser extension are not part of this beta.
 
-Once the beta is available, extract the ZIP, then open the included `.deb` in your package manager or run this in the extracted folder:
+Extract the ZIP, then open the included `.deb` in your package manager or run this in the extracted folder:
 
 ```sh
 sudo apt install "./downloaded-package.deb"
