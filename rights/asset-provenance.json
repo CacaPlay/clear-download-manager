@@ -178,6 +178,19 @@
       "evidence": "The owner confirmed on 2026-10-02 that they designed these exact six supplied badge files and authorized their distribution solely as README links. This does not claim ownership of third-party marks appearing in the artwork."
     },
     {
+      "id": "readme-platform-downloads",
+      "category": "FIRST_PARTY_DOCUMENTATION",
+      "status": "CLEAR",
+      "assetCount": 2,
+      "files": [
+        "docs/readme-art/download-windows.svg",
+        "docs/readme-art/download-debian.svg"
+      ],
+      "clearanceScope": "DISTRIBUTION_RIGHTS_ONLY",
+      "licenseTreatment": "GPL-3.0-or-later",
+      "evidence": "Original vector geometry and plaintext platform labels created for the owner-approved December 2026 README refresh. No third-party icons, logos, fonts, or raster artwork are embedded."
+    },
+    {
       "id": "readme-app-screenshots",
       "category": "OWNER_AUTHORIZED_README_MEDIA",
       "status": "CLEAR",

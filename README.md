@@ -5,58 +5,26 @@
 <h1 align="center">Clear Download Manager</h1>
 <p align="center">A desktop download manager for files, media, and torrents.</p>
 
-<p align="center">
-  <a href="https://github.com/CacaPlay/clear-download-manager/releases/latest/download/ClearDownloadManagerSetup.exe"><strong>Download for Windows</strong></a>
-  · <a href="#linux-beta">Linux beta</a>
-  · <a href="https://cdm.cacaplay.lat/">Website</a>
-  · <a href="https://github.com/CacaPlay/clear-download-manager/releases">Release notes</a>
-</p>
-
-## Install
+## Download
 
 <p align="center">
-  <a href="https://github.com/CacaPlay/clear-download-manager/releases/latest/download/ClearDownloadManagerSetup.exe">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-buttons/windows-dark.png">
-      <img src="docs/assets/download-buttons/windows-light.png" width="210" alt="Download the Windows installer">
-    </picture>
-  </a>&nbsp;
-  <a href="https://apps.microsoft.com/detail/9NSTJ7JXM843?hl=es-mx&amp;gl=US&amp;ocid=pdpshare">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-buttons/microsoft-store-dark.png">
-      <img src="docs/assets/download-buttons/microsoft-store-light.png" width="210" alt="Get Clear Download Manager from Microsoft Store">
-    </picture>
-  </a>&nbsp;
-  <a href="https://chromewebstore.google.com/detail/clear-download-manager/aonppfnabjnicjjeoofkfjofolfibggp">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-buttons/chrome-web-store-dark.png">
-      <img src="docs/assets/download-buttons/chrome-web-store-light.png" width="210" alt="Get the CDM browser extension from Chrome Web Store">
-    </picture>
-  </a>
+  <a href="https://github.com/CacaPlay/clear-download-manager/releases/latest/download/ClearDownloadManagerSetup.exe"><img src="docs/readme-art/download-windows.svg" width="218" height="58" alt="Download for Windows x64 (stable)"></a>
+  <a href="https://github.com/CacaPlay/clear-download-manager/releases/download/v1.1.5/ClearDownloadManager-1.1.5-Debian13-x64-Beta.zip"><img src="docs/readme-art/download-debian.svg" width="218" height="58" alt="Download for Debian 13 x86-64 (beta)"></a>
 </p>
 
-| Platform | Package | Status |
-| --- | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/CacaPlay/clear-download-manager/releases/latest/download/ClearDownloadManagerSetup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9NSTJ7JXM843) | Stable |
-| Debian 13 x86-64 | [Find a release with a Linux beta package](https://github.com/CacaPlay/clear-download-manager/releases) | Beta testing |
+<p align="center"><a href="https://apps.microsoft.com/detail/9NSTJ7JXM843">Microsoft Store</a> · <a href="https://chromewebstore.google.com/detail/clear-download-manager/aonppfnabjnicjjeoofkfjofolfibggp">Chrome extension</a> · <a href="https://cdm.cacaplay.lat/">Website</a> · <a href="https://github.com/CacaPlay/clear-download-manager/releases">Release notes</a></p>
 
-### Windows
+**Windows:** Run `ClearDownloadManagerSetup.exe`. CDM uses Microsoft Edge WebView2. The release includes `SHA256SUMS.txt` if you want to verify the download. The browser extension is optional.
 
-Run `ClearDownloadManagerSetup.exe` or install from the Microsoft Store. CDM uses Microsoft Edge WebView2. For a GitHub download, the release also provides `SHA256SUMS.txt` if you want to verify the installer first.
+**Debian beta:** The ZIP targets **Debian 13 x86-64**. Ubuntu and other Debian-based systems are untested; the package may not install if required libraries differ. This is not a native package for Arch-based distributions (including CachyOS), and ARM is not supported by this build. Windows auto-updates and the public browser extension are not part of this beta.
 
-To send downloads from Chromium, install the optional [CDM extension](https://chromewebstore.google.com/detail/clear-download-manager/aonppfnabjnicjjeoofkfjofolfibggp). You do not need it to paste links into CDM.
-
-### Linux beta
-
-The first Linux target is **Debian 13 x86-64**. Use only a package explicitly labeled **Linux beta** in the release notes. If the release has no Linux beta package, there is no public build for that release. Ubuntu, other Debian versions, and ARM are not part of the tested target. Do not assume Windows auto-updates or the public browser extension apply to Linux.
-
-Extract the download ZIP. From the folder containing the `.deb`, open it in your package manager or run:
+Extract the ZIP, then open the included `.deb` in your package manager or run this in the extracted folder:
 
 ```sh
 sudo apt install "./downloaded-package.deb"
 ```
 
-Replace `downloaded-package.deb` with the actual filename, in quotes if needed. Install optional components only as described in the instructions for that beta.
+Replace `downloaded-package.deb` with the actual filename. Follow the included guide to set up any optional components.
 
 ## Features
 
@@ -90,6 +58,8 @@ npm run check:release
 npm run tauri -- dev
 ```
 
+On Windows, use `npm.cmd run build:local` to compile the desktop app without building an installer.
+
 The development build does not require production signing credentials. See the [build and packaging guide](docs/BUILD-AND-PACKAGING.md) for platform-specific tooling and the [runtime inventory](docs/THIRD-PARTY-RUNTIMES.md) for optional components.
 
 ## Support and license
@@ -97,3 +67,12 @@ The development build does not require production signing credentials. See the [
 - [Get help](SUPPORT.md) · [Report a bug](https://github.com/CacaPlay/clear-download-manager/issues) · [Report a security issue](SECURITY.md)
 - [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Extension privacy](docs/extension/PRIVACY.md)
 - CDM source is [GPL-3.0-or-later](LICENSE.md). See [third-party notices](NOTICE.md) and the [trademark policy](TRADEMARKS.md).
+
+<details>
+  <summary>Previous README download artwork</summary>
+
+- Windows: [light](docs/assets/download-buttons/windows-light.png) · [dark](docs/assets/download-buttons/windows-dark.png)
+- Microsoft Store: [light](docs/assets/download-buttons/microsoft-store-light.png) · [dark](docs/assets/download-buttons/microsoft-store-dark.png)
+- Chrome Web Store: [light](docs/assets/download-buttons/chrome-web-store-light.png) · [dark](docs/assets/download-buttons/chrome-web-store-dark.png)
+
+</details>
