@@ -1,148 +1,89 @@
 <p align="center">
-  <img src="app-ui/assets/brand/clear-download-manager-celeste.png" width="128" height="128" alt="Clear Download Manager">
+  <img src="app-ui/assets/brand/clear-download-manager-celeste.png" width="96" height="96" alt="">
 </p>
 
 <h1 align="center">Clear Download Manager</h1>
-<p align="center">Download and multimedia manager for Windows</p>
-<p align="center">Clear Download Manager (CDM) is a local Windows application for organizing HTTP/HTTPS downloads, video, audio, playlists, torrents and direct links. It is built with Tauri and Rust and includes optional Chromium browser integration.</p>
+<p align="center">A desktop download manager for files, media, and torrents.</p>
 
 <p align="center">
-  <img src="docs/assets/feature-pills/downloads-light.svg#gh-light-mode-only" height="30" alt="Downloads"><img src="docs/assets/feature-pills/downloads-dark.svg#gh-dark-mode-only" height="30" alt="Downloads">&nbsp;
-  <img src="docs/assets/feature-pills/video-audio-light.svg#gh-light-mode-only" height="30" alt="Video and audio"><img src="docs/assets/feature-pills/video-audio-dark.svg#gh-dark-mode-only" height="30" alt="Video and audio">&nbsp;
-  <img src="docs/assets/feature-pills/torrents-light.svg#gh-light-mode-only" height="30" alt="Torrents"><img src="docs/assets/feature-pills/torrents-dark.svg#gh-dark-mode-only" height="30" alt="Torrents">&nbsp;
-  <img src="docs/assets/feature-pills/direct-links-light.svg#gh-light-mode-only" height="30" alt="Direct links"><img src="docs/assets/feature-pills/direct-links-dark.svg#gh-dark-mode-only" height="30" alt="Direct links">&nbsp;
-  <img src="docs/assets/feature-pills/chromium-light.svg#gh-light-mode-only" height="30" alt="Chromium integration"><img src="docs/assets/feature-pills/chromium-dark.svg#gh-dark-mode-only" height="30" alt="Chromium integration">
+  <a href="https://cdm.cacaplay.lat/">Website</a> ·
+  <a href="#download">Download</a> ·
+  <a href="https://github.com/CacaPlay/clear-download-manager/releases">Release notes</a> ·
+  <a href="#support">Support</a>
 </p>
-<p align="center"><img src="docs/assets/section-divider.svg?v=visual-harmony-20260915" width="100%" height="2" alt=""></p>
 
-## Downloads
+## About
 
-Choose the option that works best for you.
+Clear Download Manager (CDM) keeps direct downloads, media, and torrents in one desktop app. The queue and history stay on your device. MediaTools and Torrent Engine are optional, so direct downloads don't require either component.
+
+## Screenshots
 
 <p align="center">
-  <a href="https://github.com/CacaPlay/clear-download-manager/releases/latest">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-buttons/windows-dark.png">
-      <img src="docs/assets/download-buttons/windows-light.png" width="210" alt="Download the Windows installer">
-    </picture>
-  </a>&nbsp;
-  <a href="https://apps.microsoft.com/detail/9NSTJ7JXM843?hl=es-mx&amp;gl=US&amp;ocid=pdpshare">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-buttons/microsoft-store-dark.png">
-      <img src="docs/assets/download-buttons/microsoft-store-light.png" width="210" alt="Get Clear Download Manager from Microsoft Store">
-    </picture>
-  </a>&nbsp;
-  <a href="https://chromewebstore.google.com/detail/clear-download-manager/aonppfnabjnicjjeoofkfjofolfibggp">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-buttons/chrome-web-store-dark.png">
-      <img src="docs/assets/download-buttons/chrome-web-store-light.png" width="210" alt="Get the CDM browser extension from Chrome Web Store">
-    </picture>
-  </a>
+  <img src="docs/assets/screenshots/main-dark.png" width="760" alt="Download queue in Clear Download Manager, dark theme">
 </p>
 
-The installer button downloads the published v1.0.0 setup directly. The [latest Windows release](https://github.com/CacaPlay/clear-download-manager/releases/latest) has the current installer, checksum manifest, signature and updater metadata.
+<details>
+<summary>More screenshots</summary>
 
-### What do I need?
-- **Install the app:** use the Windows installer or Microsoft Store.
-- **Browser integration:** install the extension from Chrome Web Store.
-- **Already have CDM:** install only the extension if you want to send content from your browser.
+- [Downloads in light mode](docs/assets/screenshots/main-light.png)
+- [Appearance settings](docs/assets/screenshots/appearance.png)
+- [What's new](docs/assets/screenshots/whats-new.png)
 
-## See CDM before you install
+</details>
 
-<table>
-  <tr>
-    <td align="center"><strong>Downloads · Dark</strong><br><img src="docs/assets/screenshots/main-dark.png" width="460" alt="Clear Download Manager downloads screen in dark theme"></td>
-    <td align="center"><strong>Downloads · Light</strong><br><img src="docs/assets/screenshots/main-light.png" width="460" alt="Clear Download Manager downloads screen in light theme"></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Appearance settings</strong><br><img src="docs/assets/screenshots/appearance.png" width="460" alt="Appearance settings with theme and color controls"></td>
-    <td align="center"><strong>What’s new</strong><br><img src="docs/assets/screenshots/whats-new.png" width="460" alt="What's new screen with updates and extension information"></td>
-  </tr>
-</table>
+## Download
 
-## What it does
-- Core HTTP/HTTPS downloads work without optional runtimes. Media and torrent features use optional local components that CDM can install and manage separately.
-- HTTP/HTTPS downloads with resume, persistent queue and real progress.
-- Video, audio and playlist downloads through yt-dlp.
-- Torrents and magnet links through aria2c.
-- Media processing with FFmpeg and FFprobe.
-- SQLite history, categories, priorities, concurrency and bandwidth limits.
-- Local player with safe full-screen playback for any aspect ratio.
-- Light/dark/system themes with synchronized accent colors.
-- Optional Chromium integration through Native Messaging.
+- **Windows x64:** [Download installer (.exe)](https://github.com/CacaPlay/clear-download-manager/releases/latest/download/ClearDownloadManagerSetup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9NSTJ7JXM843)
+- **Linux:** Debian 13 x86-64 beta · Not yet publicly available ([Releases](https://github.com/CacaPlay/clear-download-manager/releases))
+- **Browser extension:** [Chrome Web Store](https://chromewebstore.google.com/detail/clear-download-manager/aonppfnabjnicjjeoofkfjofolfibggp) · Optional
 
-## Basic usage
-1. Open CDM and paste a link, file, torrent or playlist.
-2. Select **Analyze** or the appropriate action.
-3. Review quality, folder and priority before starting.
+**Windows:** Run `ClearDownloadManagerSetup.exe`. CDM uses Microsoft Edge WebView2. The release includes `SHA256SUMS.txt` if you want to verify the download.
 
-The app keeps the queue and history locally on this device.
+**Linux beta:** The first package targets **Debian 13 x86-64**. Ubuntu and other Debian-based systems are untested; the package may not install if required libraries differ. This is not a native package for Arch-based distributions (including CachyOS), and ARM is not supported by this build. Windows auto-updates and the public browser extension are not part of this beta.
 
-## Verify the installer
-Download the installer and `SHA256SUMS.txt` from the [latest release](https://github.com/CacaPlay/clear-download-manager/releases/latest), then compare the checksum for the installer before running it. The release also includes the installer signature and updater metadata.
+Once the beta is available, extract the ZIP, then open the included `.deb` in your package manager or run this in the extracted folder:
 
-## Requirements
-Published builds require a compatible Windows x64 installation. WebView2, Node.js and Rust/MSVC are required only for development.
-
-## Privacy and support
-CDM is designed to work locally. Do not commit installers, databases, logs, credentials, cookies or private keys. See the [extension privacy policy](docs/extension/PRIVACY.md), [`SECURITY.md`](SECURITY.md) and [`SUPPORT.md`](SUPPORT.md).
-
-## Development
-
-For a Windows development environment, install Node.js, Rust with the MSVC
-toolchain, and the Microsoft C++ Build Tools. Tauri uses WebView2 on Windows;
-see the [official Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
-for current setup instructions. No private account, signing key or production
-credential is needed for the local checks below.
-
-Start from a clean clone:
-
-```powershell
-git clone https://github.com/CacaPlay/clear-download-manager.git
-Set-Location clear-download-manager
-npm.cmd ci --no-audit --no-fund
-npm.cmd run check:release
-cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-cargo check --locked --manifest-path src-tauri/Cargo.toml
-cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
-npm.cmd run tauri -- dev
+```sh
+sudo apt install "./downloaded-package.deb"
 ```
 
-The final command compiles and starts the local desktop development app. The
-`check:release` script runs the current focused source-contract checks; it does
-not build or publish a release. Multimedia and torrent workflows may require
-the separately licensed runtime tools described in
-[`docs/THIRD-PARTY-RUNTIMES.md`](docs/THIRD-PARTY-RUNTIMES.md).
+Replace `downloaded-package.deb` with the actual filename. Follow the included guide to set up any optional components.
 
-To compile a runnable local desktop executable from source without creating an
-installer or signing a release, run:
+## Features
 
-```powershell
-npm.cmd run build:local
+- **Direct downloads:** manage HTTP and HTTPS links with a persistent queue, pause/resume, and speed limits.
+- **Media:** add video, audio, or playlist links, choose an output format, and preview supported sources. **MediaTools** supplies the optional media runtime.
+- **Torrents:** use magnet links or `.torrent` files, select and prioritize individual files, and verify existing pieces. The optional **Torrent Engine** uses libtorrent.
+- **Desktop controls:** switch between light and dark themes, use keyboard navigation, and choose English or Spanish. The queue and history are stored on this device.
+
+## Build from source
+
+CDM uses Tauri and Rust. Install Node.js, Rust, and the [Tauri system dependencies](https://v2.tauri.app/start/prerequisites/) for your platform.
+
+```sh
+npm ci
+npm run check:release
+npm run tauri -- dev
 ```
 
-This uses the Tauri CLI, which runs `npm run build:web` and embeds the generated
-`dist/` frontend in the executable. The result is
-`src-tauri/target/release/clear-download-manager.exe`. Use this command for a
-standalone app build; `cargo build --release` alone only compiles the Rust
-crate and can leave the app pointing at the development server on
-`127.0.0.1:4173`. The local executable is not an installer or a release package.
+On Windows, use `npm.cmd run build:local` to compile the desktop app without building an installer.
 
-Build scripts clear their output directories before writing. See the
-[build and packaging guide](docs/BUILD-AND-PACKAGING.md) before creating local
-packages. Publishing a release follows the separately gated
-[`docs/RELEASE-GUIDE.md`](docs/RELEASE-GUIDE.md).
-```text
-app-ui/       interface, local player and download manager
-src-tauri/    Tauri/Rust engine, SQLite and IPC
-extension/    Chromium extension and native host
-scripts/      build, validation and maintenance tools
-docs/         technical contracts and development documentation
-```
+The development build does not require production signing credentials. See the [build and packaging guide](docs/BUILD-AND-PACKAGING.md) for platform-specific tooling and the [runtime inventory](docs/THIRD-PARTY-RUNTIMES.md) for optional components.
 
-Read the [architecture overview](docs/ARCHITECTURE.md) before changing module boundaries.
+## Support
 
-## Contributing and licensing
-Project-authored source code is licensed under [GNU GPL-3.0-or-later](LICENSE.md); the full license text is in [`COPYING`](COPYING). Third-party components retain their own licenses and notices. The GPL does not grant rights to project names, logos or other marks. See [NOTICE.md](NOTICE.md), [TRADEMARKS.md](TRADEMARKS.md), and the [third-party runtime inventory](docs/THIRD-PARTY-RUNTIMES.md).
+- [Get help](SUPPORT.md) · [Report a bug](https://github.com/CacaPlay/clear-download-manager/issues) · [Report a security issue](SECURITY.md)
+- [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Extension privacy](docs/extension/PRIVACY.md)
 
-Read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) and [`SECURITY.md`](SECURITY.md) before sending changes. Contributions must be yours to submit or submitted with permission, and third-party assets must include their source and license information.
+## License
+
+CDM source is [GPL-3.0-or-later](LICENSE.md). See [third-party notices](NOTICE.md) and the [trademark policy](TRADEMARKS.md).
+
+<details>
+  <summary>Previous README download artwork</summary>
+
+- Windows: [light](docs/assets/download-buttons/windows-light.png) · [dark](docs/assets/download-buttons/windows-dark.png)
+- Microsoft Store: [light](docs/assets/download-buttons/microsoft-store-light.png) · [dark](docs/assets/download-buttons/microsoft-store-dark.png)
+- Chrome Web Store: [light](docs/assets/download-buttons/chrome-web-store-light.png) · [dark](docs/assets/download-buttons/chrome-web-store-dark.png)
+
+</details>
