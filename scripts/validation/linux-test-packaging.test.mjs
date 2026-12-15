@@ -39,3 +39,17 @@ test("the native torrent file picker runs off the UI thread", () => {
   assert.match(filePicker, /async fn choose_torrent_file\b/);
   assert.match(filePicker, /spawn_blocking\(move \|\| \{\s*crate::torrents::choose_torrent_file/);
 });
+
+test("only the native Linux beta shows the localized beta feedback notice", async () => {
+  const { linuxBetaNoticeMarkup, showProgressDiagnostic } =
+    await import("../../app-ui/modules/composition/linux-beta-notice.js");
+  assert.equal(linuxBetaNoticeMarkup({ diagnostic: true }, "en"), "");
+  assert.equal(linuxBetaNoticeMarkup({ linux_beta: false }, "es"), "");
+  const beta = { linux_beta: true, diagnostic: true };
+  assert.match(linuxBetaNoticeMarkup(beta, "en"), /Linux beta.*Report a problem/s);
+  assert.match(linuxBetaNoticeMarkup(beta, "es"), /Linux beta.*Reportar un problema/s);
+  assert.match(linuxBetaNoticeMarkup(beta, "en"), /Discord.*CacaPlay.*Copy/s);
+  assert.equal(showProgressDiagnostic(beta), false);
+  assert.equal(showProgressDiagnostic({ diagnostic: true }), true);
+  assert.equal(showProgressDiagnostic({ diagnostic: false }), false);
+});

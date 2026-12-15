@@ -1,3 +1,4 @@
+import { showProgressDiagnostic } from '../modules/composition/linux-beta-notice.js';
 import { patchProgressContent } from './progress-live.js';
 import { updateTorrentWorkspace } from './view/torrent-workspace.js';
 import { formatSpeed, isVisuallySelected, jobsForSection, normalizeJobs, regularDownloadJobs, sectionForLayout, statusCounts, totalSpeed } from './core/model.js';
@@ -428,13 +429,14 @@ export function patchDownloadManagerLiveCore(context = {}, rerenderFn = null) {
   const root = document.querySelector('.dm-host');
   if (!root) return false;
   const existingMarker = root.querySelector('[data-progress-engine-diagnostic]');
-  if (context.progressEngineStatus?.diagnostic && !existingMarker) {
+  const showDiagnostic = showProgressDiagnostic(context.progressEngineStatus);
+  if (showDiagnostic && !existingMarker) {
     const marker = document.createElement('span');
     marker.dataset.progressEngineDiagnostic = '1';
     marker.style.cssText = 'position:fixed;right:12px;bottom:10px;z-index:1000;padding:4px 8px;border:1px solid #e5a900;border-radius:999px;background:#241d08;color:#ffd66b;font:11px/1.2 ui-monospace,Consolas,monospace;pointer-events:none;';
     marker.textContent = `DEV · UI: ${String(context.progressEngineStatus.ui_source || context.progressEngineStatus.mode || 'unknown')}`;
     root.append(marker);
-  } else if (!context.progressEngineStatus?.diagnostic && existingMarker) {
+  } else if (!showDiagnostic && existingMarker) {
     existingMarker.remove();
   }
   const jobs = applyOptimisticJobStatuses(normalizeJobs(context.snapshot || {}, context.pendingJobs || []));

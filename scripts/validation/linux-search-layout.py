@@ -46,6 +46,15 @@ def main():
             wait_for("Native unified search input did not mount.",
                      lambda: execute("return !!document.querySelector('[data-dm-unified-input]')"))
 
+            wait_for("Linux beta label did not replace the orange developer marker.",
+                     lambda: execute("""return !!document.querySelector('#linux-beta-notice summary')
+                        && !document.querySelector('[data-progress-engine-diagnostic]');"""))
+            ensure(execute("""const beta = document.querySelector('#linux-beta-notice');
+                       beta.querySelector('summary').click();
+                       return beta.open && !beta.querySelector('[data-linux-beta-report]').disabled;"""),
+                   "Linux beta feedback is not accessible from its toggle.")
+            execute("document.querySelector('#linux-beta-notice summary').click();")
+
             def enter(query):
                 execute("""const input = document.querySelector('[data-dm-unified-input]');
                     input.focus();

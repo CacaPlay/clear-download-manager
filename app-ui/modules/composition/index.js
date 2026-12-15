@@ -1,3 +1,4 @@
+import { linuxBetaNoticeMarkup } from './linux-beta-notice.js';
 import { runDocumentTransition, runSettingsCategoryTransition } from '../motion/coordinator.js';
 import { runtimeState as downloadManagerState } from '../../download-manager/state.js';
 
@@ -82,12 +83,40 @@ function renderUnsafe() {
   const themeTransitioning = document.documentElement.dataset.themeTransitioning === 'true';
   app.dataset.motionNavigation = (!themeTransitioning && navigationChanged) ? 'true' : 'false';
   app.dataset.motionSection = activeSection;
-  app.innerHTML = `${activeWorkspaceMarkup()}<div class="toast-region" aria-live="polite"></div>`;
+  const locale = contextValue('locale', () => 'es')();
+  const keepBetaOpen = app.querySelector('#linux-beta-notice')?.open;
+  app.innerHTML = `${activeWorkspaceMarkup()}${linuxBetaNoticeMarkup(appState.progressEngineStatus, locale)}<div class="toast-region" aria-live="polite"></div>`;
+  const betaNotice = app.querySelector('#linux-beta-notice');
+  if (betaNotice) {
+    betaNotice.open = Boolean(keepBetaOpen);
+    betaNotice.querySelector('[data-linux-beta-report]').addEventListener('click', () => {
+      void compositionContext.onReportLinuxBeta?.();
+    });
+    const discordName = betaNotice.querySelector('.linux-beta-discord input');
+    const copyDiscord = betaNotice.querySelector('[data-linux-beta-copy]');
+    copyDiscord.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(discordName.value);
+      } catch {
+        discordName.focus();
+        discordName.select();
+        if (!document.execCommand?.('copy')) return;
+      }
+      copyDiscord.textContent = copyDiscord.dataset.copied;
+    });
+    betaNotice.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && betaNotice.open) {
+        event.preventDefault();
+        betaNotice.open = false;
+        betaNotice.querySelector('summary').focus();
+      }
+    });
+  }
   // Legacy templates still contain a small set of literal UI phrases. Apply
   // the central locale pass after every render so switching language updates
   // the complete visible surface without touching internal values or user
   // content.
-  localizeDom(app, contextValue('locale', () => 'es')());
+  localizeDom(app, locale);
   document.body.classList.add('app-ready');
   document.body.classList.toggle('download-manager-standalone', activeSection === 'Descargas');
   document.body.classList.remove('download-workspace-window');

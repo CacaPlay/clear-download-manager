@@ -1,3 +1,4 @@
+import { showProgressDiagnostic } from '../modules/composition/linux-beta-notice.js';
 import { setTorrentSource, torrentSourceKind } from './view/torrent-files.js';
 import { torrentDetailsDialog } from './view/torrent-details.js';
 import { jobsForSection, normalizeJobs, normalizePreferences, regularDownloadJobs, resolveTheme, sectionForLayout, selectedJob } from './core/model.js';
@@ -187,7 +188,7 @@ export function renderDownloadManager(context = {}) {
   const body = renderZenSidebar(sharedContext);
   const diagnosticLabel = String(context.progressEngineStatus?.ui_source || context.progressEngineStatus?.mode || 'unknown')
     .replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
-  const diagnosticMarker = context.progressEngineStatus?.diagnostic
+  const diagnosticMarker = showProgressDiagnostic(context.progressEngineStatus)
     ? `<span data-progress-engine-diagnostic="1" style="position:fixed;right:12px;bottom:10px;z-index:1000;padding:4px 8px;border:1px solid #e5a900;border-radius:999px;background:#241d08;color:#ffd66b;font:11px/1.2 ui-monospace,Consolas,monospace;pointer-events:none;">DEV · UI: ${diagnosticLabel}</span>`
     : '';
   return `<div class="dm-host" data-dm-theme="${theme}" data-dm-layout="zen-sidebar" data-dm-density="${density}" style="${css}">${body}${runtimeState.modal ? renderModal(jobs, sharedContext) : sharedContext.clipboardPrompt ? clipboardPreviewDialog(sharedContext.clipboardPrompt) : ''}${diagnosticMarker}</div>`;

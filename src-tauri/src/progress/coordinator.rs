@@ -174,6 +174,7 @@ pub(crate) fn status() -> serde_json::Value {
         "persistence": "legacy_sqlite_plus_v2_coordinator",
         "ui_source": ui_source,
         "diagnostic": cfg!(debug_assertions),
+        "linux_beta": cfg!(target_os = "linux") && crate::is_test_edition(),
         "event": PROGRESS_V2_EVENT,
         "publish_interval_ms": PUBLISH_INTERVAL.as_millis(),
         "persistence_interval_ms": PERSIST_INTERVAL.as_millis()

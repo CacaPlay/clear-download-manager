@@ -1,3 +1,4 @@
+import { LINUX_BETA_ISSUES_URL } from './modules/composition/linux-beta-notice.js';
 import { LOCAL_VIDEO_PLAYER_KEY, loadLocalVideoPlayerPreference, openDownloadedMedia, saveLocalVideoPlayerPreference } from './modules/media/local-video-player.js';
 import { bandwidthProfileTarget, bandwidthStorage, isValidBandwidthLimit, rememberBandwidthLimit } from './modules/settings/bandwidth-profile.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
@@ -798,6 +799,8 @@ configureRuntime({
 });
 
 configureComposition({
+  onReportLinuxBeta: () => invoke('open_external_url', { url: LINUX_BETA_ISSUES_URL })
+    .catch((error) => showToast(friendlyError(error), 'error')),
   getAppState: () => appState,
   previewMode,
   icon,
