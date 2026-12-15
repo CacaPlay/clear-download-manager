@@ -20,7 +20,7 @@ import {
   LOCAL_VIDEO_PLAYER_KEY, loadLocalVideoPlayerPreference, openDownloadedMedia, saveLocalVideoPlayerPreference
 } from '../../app-ui/modules/media/local-video-player.js';
 
-test('only successful choice persists; cancel, failures and unrelated files do not use it', async (t) => {
+test('only successful Always choice persists; cancel, failures and unrelated files do not use it', async (t) => {
   const storage = new Map([[LOCAL_VIDEO_PLAYER_KEY, 'unexpected']]);
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', {
@@ -42,12 +42,17 @@ test('only successful choice persists; cancel, failures and unrelated files do n
   assert.deepEqual(calls, []);
   await assert.rejects(openDownloadedMedia(11, clip, {
     invoke: () => { throw new Error('Missing file'); },
-    choose: () => 'windows'
+    choose: () => ({ choice: 'windows', remember: true })
   }), /Missing file/);
   assert.equal(loadLocalVideoPlayerPreference(), 'ask');
-  await openDownloadedMedia(11, clip, { invoke, choose: () => 'windows' });
+  await openDownloadedMedia(11, clip, { invoke, choose: () => ({ choice: 'windows', remember: true }) });
   assert.deepEqual(calls.pop(), ['open_local_video_with_windows', { path: clip.destination }]);
   assert.equal(loadLocalVideoPlayerPreference(), 'windows');
+  saveLocalVideoPlayerPreference('ask');
+  await openDownloadedMedia(11, clip, { invoke, choose: () => ({ choice: 'builtin', remember: false }) });
+  assert.deepEqual(calls.pop(), ['open_media_player', { jobId: 11 }]);
+  assert.equal(loadLocalVideoPlayerPreference(), 'ask');
+  saveLocalVideoPlayerPreference('windows');
   const unexpectedPrompt = () => { throw new Error('Unexpected prompt'); };
   await openDownloadedMedia(11, clip, { invoke, choose: unexpectedPrompt });
   assert.deepEqual(calls.pop(), ['open_local_video_with_windows', { path: clip.destination }]);
@@ -68,7 +73,7 @@ test('self association is explained and is never retried in the integrated playe
   const calls = [];
   await assert.rejects(openDownloadedMedia(11, clip, {
     invoke: async (command) => { calls.push(command); throw 'WINDOWS_VIDEO_HANDLER_IS_CDM'; },
-    choose: () => 'windows',
+    choose: () => ({ choice: 'windows', remember: true }),
     translate: (key) => key === 'localVideoPlayerWindowsSelfAssociation' ? 'Change the default app for this extension in Windows.' : key
   }), /Change the default app for this extension in Windows/);
   assert.deepEqual(calls, ['open_local_video_with_windows']);

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { configureSettings, settingsMarkup } from '../../app-ui/modules/settings/index.js';
 import * as settingsModule from '../../app-ui/modules/settings/index.js';
 import { torrentDialog, updateDialog } from '../../app-ui/download-manager/view/dialogs.js';
-import { downloadRowMarkup, downloadRowState, truncateDownloadTitle } from '../../app-ui/download-manager/view/unified.js';
+import { downloadRowMarkup, downloadRowState } from '../../app-ui/download-manager/view/unified.js';
 import { newsPanel } from '../../app-ui/download-manager/view/sections.js';
 import { jobsForSection, normalizePreferences } from '../../app-ui/download-manager/core/model.js';
 import { translate } from '../../app-ui/modules/i18n/index.js';
@@ -458,16 +458,13 @@ test('Active rows keep stacked transfer amounts; completed rows put date by stat
   assert.doesNotMatch(pausedMarkup, /data-dm-row-menu/);
 });
 
-test('download titles stop at 25 visible characters plus three dots while full titles remain available', () => {
-  assert.equal(truncateDownloadTitle('1234567890123456789012345'), '1234567890123456789012345');
-  assert.equal(truncateDownloadTitle('12345678901234567890123456'), '1234567890123456789012345...');
-  assert.equal(Array.from(truncateDownloadTitle('á'.repeat(40))).length, 28);
+test('download rows preserve the full title for width-dependent ellipsis', () => {
   const title = '12345678901234567890123456-tail.mp4';
   const markup = downloadRowMarkup({
     id: 88, status: 'completed', title, kind: 'file', category: 'Archivos', origin: 'HTTP',
     extension: 'mp4', progress: 100, finalSize: 100, destination: 'C:\\Downloads\\video.mp4'
   }, 0, null, null, null, null, false, new Set(), 'es');
-  assert.match(markup, /<strong title="12345678901234567890123456-tail\.mp4">1234567890123456789012345\.\.\.<\/strong>/);
+  assert.match(markup, /<strong title="12345678901234567890123456-tail\.mp4">12345678901234567890123456-tail\.mp4<\/strong>/);
 });
 
 test('active and completed rows share the progress and action columns, including missing destinations', () => {

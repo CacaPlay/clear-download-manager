@@ -150,6 +150,7 @@ let fullscreenTransitionPending = false;
 let fullscreenBackdropFrame = 0;
 let currentAppearance = loadStoredAppearance();
 const PLAYER_UI_IDLE_DELAY = 1800;
+let playerUiPointerFocus = false;
 let playerEntryStarted = false;
 let playerEntryStartTimer = 0;
 let playerEntryFinishTimer = 0;
@@ -280,7 +281,9 @@ function schedulePlayerUiIdle() {
   clearPlayerUiIdleTimer();
   if (shell.dataset.playerState !== 'ready') return;
   playerUiIdleTimer = window.setTimeout(() => {
-    if (playerControls?.matches(':hover') || playerControls?.contains(document.activeElement)) {
+    // Clicking a control leaves it focused after the pointer moves away.
+    const keyboardFocus = !playerUiPointerFocus && playerControls?.contains(document.activeElement);
+    if (playerControls?.matches(':hover') || keyboardFocus) {
       schedulePlayerUiIdle();
       return;
     }
@@ -1832,6 +1835,14 @@ audio.addEventListener('play', () => {
     if (dualPreviewState) dualPreviewState.syncingPlayback = false;
   });
 });
+
+shell.addEventListener('pointerdown', () => { playerUiPointerFocus = true; }, { capture: true });
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab' || playerControls?.contains(event.target)) {
+    playerUiPointerFocus = false;
+    wakePlayerUi();
+  }
+}, { capture: true });
 
 ['pointermove', 'pointerdown', 'wheel', 'touchstart', 'focusin'].forEach((eventName) => {
   shell.addEventListener(eventName, wakePlayerUi, { passive: eventName !== 'pointerdown' });

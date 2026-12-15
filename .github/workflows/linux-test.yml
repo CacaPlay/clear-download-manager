@@ -2,7 +2,7 @@ name: Debian Test
 
 on:
   push:
-    branches: [test/cdm-linux, test/cdm-1.1.5]
+    branches: [test/cdm-linux, test/cdm-1.1.5, test/cdm-1.1.5-debian]
 
 permissions:
   contents: read

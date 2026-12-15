@@ -112,6 +112,13 @@ jobs:
           python scripts/build-nsis-artwork.py
           npm run check:manifest
           npm run version:check
+      - name: Verify responsive download rows and player choice
+        shell: pwsh
+        run: |
+          python scripts/validation/main-width-smoke.py
+          if ($LASTEXITCODE -ne 0) { throw 'Expanded download row verification failed.' }
+          python scripts/validation/local-video-player-browser-smoke.py
+          if ($LASTEXITCODE -ne 0) { throw 'Downloaded video player choice verification failed.' }
       - name: Run the complete project release gate
         run: npm run check:release
       - name: Test release artifact contracts

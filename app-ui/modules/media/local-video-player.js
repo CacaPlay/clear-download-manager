@@ -6,6 +6,9 @@ export const LOCAL_VIDEO_PLAYERS = Object.freeze([
   ['builtin', 'localVideoPlayerBuiltIn'],
   ['windows', 'localVideoPlayerWindows']
 ]);
+export const localVideoPlayerLabelKey = (key) => key === 'localVideoPlayerWindows'
+  && !/^Win/i.test(globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || '')
+  ? 'localVideoPlayerSystem' : key;
 const isPlayerChoice = (value) => value === 'builtin' || value === 'windows';
 
 export function loadLocalVideoPlayerPreference() {
@@ -25,33 +28,59 @@ function askPlayer(translate) {
   const dialog = document.createElement('dialog');
   dialog.className = 'optional-component-dialog local-video-player-dialog';
   dialog.setAttribute('aria-labelledby', 'local-video-player-title');
-  dialog.setAttribute('aria-describedby', 'local-video-player-note');
 
   const title = document.createElement('h2');
   title.id = 'local-video-player-title';
   title.textContent = translate('localVideoPlayerDialog');
-  const note = document.createElement('p');
-  note.id = 'local-video-player-note';
-  note.textContent = translate('localVideoPlayerNote');
-  const actions = document.createElement('form');
-  actions.method = 'dialog';
-  actions.className = 'optional-component-dialog-actions';
-  for (const [value, key] of [...LOCAL_VIDEO_PLAYERS.slice(1), ['cancel', 'localVideoPlayerCancel']]) {
+  const form = document.createElement('form');
+  form.method = 'dialog';
+  const choices = document.createElement('div');
+  choices.className = 'local-video-player-choices';
+  const actions = document.createElement('div');
+  actions.className = 'optional-component-dialog-actions local-video-player-actions';
+  const confirmButtons = [];
+  for (const [value, key] of LOCAL_VIDEO_PLAYERS.slice(1)) {
+    const option = document.createElement('label');
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'local-video-player';
+    radio.value = value;
+    radio.autofocus = value === 'builtin';
+    radio.addEventListener('change', () => {
+      for (const button of confirmButtons) button.disabled = false;
+    });
+    const label = document.createElement('span');
+    label.textContent = translate(localVideoPlayerLabelKey(key));
+    option.append(radio, label);
+    choices.append(option);
+  }
+  for (const [key, remember] of [['localVideoPlayerOnce', false], ['localVideoPlayerAlways', true]]) {
     const button = document.createElement('button');
-    button.type = 'submit';
-    button.value = value;
+    button.type = 'button';
+    button.disabled = true;
     button.textContent = translate(key);
-    if (value === 'cancel') button.autofocus = true;
+    button.addEventListener('click', () => {
+      const choice = form.elements.namedItem('local-video-player').value;
+      if (isPlayerChoice(choice)) dialog.close(`${remember ? 'always' : 'once'}:${choice}`);
+    });
+    confirmButtons.push(button);
     actions.append(button);
   }
-  dialog.append(title, note, actions);
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'local-video-player-cancel';
+  cancel.textContent = translate('localVideoPlayerCancel');
+  cancel.addEventListener('click', () => dialog.close());
+  form.append(choices, actions, cancel);
+  form.addEventListener('submit', (event) => event.preventDefault());
+  dialog.append(title, form);
   document.body.append(dialog);
 
   return new Promise((resolve, reject) => {
     dialog.addEventListener('close', () => {
-      const choice = dialog.returnValue;
+      const [mode, choice] = dialog.returnValue.split(':');
       dialog.remove();
-      resolve(choice);
+      resolve({ choice, remember: mode === 'always' });
     }, { once: true });
     try { dialog.showModal(); }
     catch (error) { dialog.remove(); reject(error); }
@@ -76,7 +105,10 @@ export async function openDownloadedMedia(jobId, job, { invoke, translate, choos
     } catch (error) {
       const code = error?.message || error;
       const key = Object.hasOwn(WINDOWS_PLAYER_ERRORS, code) && WINDOWS_PLAYER_ERRORS[code];
-      if (key) throw new Error(translate(key));
+      if (key) throw new Error(translate(key === 'localVideoPlayerWindowsOpenFailed'
+        ? localVideoPlayerLabelKey('localVideoPlayerWindows') === 'localVideoPlayerSystem'
+          ? 'localVideoPlayerSystemOpenFailed' : key
+        : key));
       throw error;
     }
   };
@@ -85,11 +117,11 @@ export async function openDownloadedMedia(jobId, job, { invoke, translate, choos
   if (choosingPlayer) return;
   choosingPlayer = true;
   try {
-    const choice = await choose(translate);
+    const { choice, remember } = (await choose(translate)) || {};
     if (!isPlayerChoice(choice)) return;
     // Failed launches shouldn't make the user fall back to Settings to try the other player.
     await open(choice);
-    saveLocalVideoPlayerPreference(choice);
+    if (remember === true) saveLocalVideoPlayerPreference(choice);
   } finally {
     choosingPlayer = false;
   }

@@ -1,4 +1,4 @@
-import { LOCAL_VIDEO_PLAYERS, loadLocalVideoPlayerPreference } from '../media/local-video-player.js';
+import { LOCAL_VIDEO_PLAYERS, loadLocalVideoPlayerPreference, localVideoPlayerLabelKey } from '../media/local-video-player.js';
 import { bandwidthProfileTarget, bandwidthStorage } from './bandwidth-profile.js';
 import { DEFAULT_ICON_COLOR, DEFAULT_ICON_COLOR_MODE } from '../appearance/tokens.js';
 import { iconVariantForColor } from '../appearance/index.js';
@@ -226,7 +226,7 @@ function multimediaPage() {
   const preference = appState.selectedVideoQuality;
   const height = String(preference || '').match(/^(\d+)p?$/)?.[1];
   const visibleQuality = height ? `${height}p` : 'Mejor disponible';
-  return `<div class="settings-page settings-page-multimedia">${pageIntro('Multimedia', 'Motores y preferencias')}<section class="settings-section">${sectionHeading('Disponibilidad')}${statusRow('Sesión', session)} ${statusRow('yt-dlp', ytdlp ? 'Disponible' : 'No detectado', ytdlp ? 'ok' : 'warn')} ${statusRow('FFmpeg', ffmpeg ? 'Disponible' : 'No detectado', ffmpeg ? 'ok' : 'warn')} ${statusRow('Calidad preferida', escapeHtml(visibleQuality))}</section><section class="settings-section settings-section-compact">${sectionHeading(tr('localVideoPlayback'))}${selectControl('local-video-player-select', '', tr('localVideoPlayerLabel'), loadLocalVideoPlayerPreference(), LOCAL_VIDEO_PLAYERS.map(([value, key]) => [value, tr(key)]))}</section></div>`;
+  return `<div class="settings-page settings-page-multimedia">${pageIntro('Multimedia', 'Motores y preferencias')}<section class="settings-section">${sectionHeading('Disponibilidad')}${statusRow('Sesión', session)} ${statusRow('yt-dlp', ytdlp ? 'Disponible' : 'No detectado', ytdlp ? 'ok' : 'warn')} ${statusRow('FFmpeg', ffmpeg ? 'Disponible' : 'No detectado', ffmpeg ? 'ok' : 'warn')} ${statusRow('Calidad preferida', escapeHtml(visibleQuality))}</section><section class="settings-section settings-section-compact">${sectionHeading(tr('localVideoPlayback'))}${selectControl('local-video-player-select', '', tr('localVideoPlayerLabel'), loadLocalVideoPlayerPreference(), LOCAL_VIDEO_PLAYERS.map(([value, key]) => [value, tr(localVideoPlayerLabelKey(key))]))}</section></div>`;
 }
 
 function progressColorRow(id, label, value) {

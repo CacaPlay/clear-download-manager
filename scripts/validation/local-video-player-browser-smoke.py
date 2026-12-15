@@ -31,6 +31,8 @@ with FixtureServer(
         page.set_default_timeout(5000)
         page.on('pageerror', lambda error: print(error))
         page.add_init_script(r"""(() => {
+          Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'Win32' });
+          Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined });
           const snapshot = {jobs: [
             {id:11,title:'Downloaded clip',kind:'video',status:'completed',destination:'C:/Downloads/clip.mp4'},
             {id:12,title:'Downloaded sound',kind:'audio',status:'completed',destination:'C:/Downloads/sound.mp3'},
@@ -56,7 +58,8 @@ with FixtureServer(
         dialog.wait_for(state='hidden')
         assert page.evaluate('window.playerCalls') == []
         play.click()
-        dialog.get_by_role('button', name='Windows default player').click()
+        dialog.get_by_role('radio', name='Windows default player').check()
+        dialog.get_by_role('button', name='Always').click()
         page.wait_for_function('window.playerCalls.length === 1')
         assert page.evaluate('window.playerCalls') == [['open_local_video_with_windows', {'path': 'C:/Downloads/clip.mp4'}]], page.evaluate('window.playerCalls')
         page.reload()
@@ -72,10 +75,15 @@ with FixtureServer(
         # Context menu and thumbnail/double-click share the same dispatcher.
         row.get_by_text('Downloaded clip', exact=True).click(button='right')
         page.locator('.dm-row-menu-floating [data-dm-open-player="11"]').click()
-        dialog.get_by_role('button', name='Built-in player').click()
+        dialog.get_by_role('radio', name='Built-in player').check()
+        dialog.get_by_role('button', name='Just once').click()
         page.wait_for_function('window.playerCalls.length === 2')
         assert page.evaluate('window.playerCalls.at(-1)') == ['open_media_player', {'jobId': 11}]
         play.click()
+        dialog.wait_for()
+        dialog.get_by_role('radio', name='Built-in player').check()
+        dialog.get_by_role('button', name='Always').click()
+        page.wait_for_function('window.playerCalls.length === 3')
         assert page.evaluate('window.playerCalls.slice(-2)') == [['open_media_player', {'jobId': 11}]] * 2
         assert dialog.count() == 0
         page.locator('[data-dm-select-job="12"] [data-dm-open-player]').click()

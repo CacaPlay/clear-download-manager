@@ -2970,7 +2970,7 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 /* The desktop rail keeps its collapsed hit areas; expansion gives the same
    controls labels, rather than swapping navigation trees or actions. */
 .dm-host > .dm-zen-sidebar {
-  --dm-rail-width: clamp(13rem, 14vw, 14rem);
+  --dm-rail-width: clamp(13.5rem, 14vw, 14.5rem);
   grid-template-columns: var(--dm-rail-width) minmax(0, 1fr) !important;
 }
 .dm-host > .dm-zen-sidebar.has-collapsed-sidebar { --dm-rail-width: 80px; }
@@ -2991,9 +2991,10 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 .dm-host .dm-zen-nav .dm-nav-wordmark strong > span { display: block; white-space: nowrap; }
 .dm-host .dm-zen-nav .dm-nav-wordmark strong {
   color: var(--dm-text);
-  font-size: 1rem;
+  font-family: 'Segoe UI', 'DejaVu Sans', sans-serif;
+  font-size: .94rem;
   font-weight: 700;
-  letter-spacing: -.02em;
+  letter-spacing: -.025em;
 }
 .dm-host .dm-zen-nav > .dm-nav-brand .dm-nav-close {
   display: grid !important;

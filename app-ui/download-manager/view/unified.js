@@ -433,17 +433,6 @@ export function directDownloadErrorHint(job, locale = 'es') {
   return '';
 }
 
-export function truncateDownloadTitle(title) {
-  const value = String(title ?? '');
-  let characters;
-  try {
-    characters = Array.from(new Intl.Segmenter('es', { granularity: 'grapheme' }).segment(value), ({ segment }) => segment);
-  } catch {
-    characters = Array.from(value);
-  }
-  return characters.length > 25 ? `${characters.slice(0, 25).join('')}...` : value;
-}
-
 export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuPosition, recovery, selectionMode = false, selectedJobIds = new Set(), locale = 'es') {
   const { transferPrimary, transferSecondary, completedDate, remainingText, processing, statusText, visualState, structureSignature, liveSignature } = downloadRowState(job, locale);
   const contentSignature = stableRowContentSignature(job);
@@ -454,7 +443,6 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
   const taskAction = jobActionButton(job);
   const taskActionMarkup = /\bdata-dm-(?:job|playlist)-action=|\bdata-dm-reveal-path=|\bdata-dm-open-download-directory\b/.test(taskAction)
     ? `<div class="dm-item-actions">${taskAction}</div>` : '';
-  const displayTitle = truncateDownloadTitle(job.title);
   const errorHint = directDownloadErrorHint(job, locale);
   const errorDetail = job.status === 'failed' ? String(job.detail || '').trim() : '';
   return `<article class="dm-download-item ${isSingleSelected ? 'is-selected' : ''} ${isVisualSelected ? 'is-visually-selected' : ''} ${selectionMode ? 'has-selection' : ''} ${batchSelected ? 'is-batch-selected' : ''} is-${escapeHtml(job.status)} kind-${escapeHtml(job.kind)}" data-dm-select-job="${job.id}" data-dm-state="${escapeHtml(job.status)}" data-dm-visual-state="${escapeHtml(visualState)}" data-dm-stage="${escapeHtml(job.stage || '')}" data-dm-processing="${processing ? 'true' : 'false'}" data-dm-row-structure="${structureSignature}" data-dm-row-content="${contentSignature}" data-dm-row-live="${escapeHtml(liveSignature)}" data-dm-drag-path="${job.status === 'completed' && job.destination ? escapeHtml(job.destination) : ''}" draggable="${job.status === 'completed' && job.destination ? 'true' : 'false'}" aria-selected="${isVisualSelected ? 'true' : 'false'}" tabindex="0">
@@ -463,7 +451,7 @@ export function downloadRowMarkup(job, index, selectedId, rowMenuJobId, rowMenuP
     ${jobVisual(job)}
     <div class="dm-item-body">
       <div class="dm-item-name">
-        <strong title="${escapeHtml(job.title)}">${escapeHtml(displayTitle)}</strong>
+        <strong title="${escapeHtml(job.title)}">${escapeHtml(job.title)}</strong>
         ${errorDetail ? `<small class="dm-item-error-detail" title="${escapeHtml(errorDetail)}">${escapeHtml(errorHint || errorDetail)}</small>` : ''}
         <div class="dm-item-subline">
           <span class="dm-item-type">${rowTypeIcon(job, type)}<span>${escapeHtml(rowTypeLabel(job, type))}</span></span>

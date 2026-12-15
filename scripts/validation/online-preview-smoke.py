@@ -55,4 +55,15 @@ with TemporaryDirectory(prefix='cdm-preview-test-') as test_dir, sync_playwright
     }""")
     assert result == ['true',None,True],result
     print('PASS: two resolutions, failed 1080p candidate falls back to second 1080p at current position; simulated waiting/playing does not seek')
+    mute = page.locator('[data-player-action="mute"]')
+    mute.click()
+    page.wait_for_timeout(2050)
+    shell = page.locator('main')
+    assert not shell.evaluate("node => node.classList.contains('is-ui-idle')"), 'hover must retain controls'
+    stage = page.locator('video').bounding_box()
+    page.mouse.move(stage['x'] + stage['width'] / 2, stage['y'] + stage['height'] / 2)
+    page.wait_for_function("document.querySelector('main').classList.contains('is-ui-idle')", timeout=3500)
+    page.keyboard.press('Tab')
+    page.wait_for_function("!document.querySelector('main').classList.contains('is-ui-idle')")
+    print('PASS: clicking a control does not pin it when the pointer leaves')
     browser.close()

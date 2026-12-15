@@ -42,7 +42,7 @@ with running_server(handler) as server, sync_playwright() as p:
       const {localizeDom} = await import('/app-ui/modules/i18n/runtime.js');
       const {saveLocale} = await import('/app-ui/modules/i18n/index.js');
       document.body.innerHTML = '<link rel="stylesheet" href="/app-ui/styles.css"><div id="app" style="height:100vh"></div>';
-      const job = {id:1, title:'Long example title',status:'completed',kind:'video', downloaded_bytes:500,total_bytes:500};
+      const job = {id:1, title:'Long example title with enough characters to verify that widening the window reveals much more of the original download name',status:'completed',kind:'video', downloaded_bytes:500,total_bytes:500};
       const processing = {id:2,title:'Processing sample',status:'running',stage:'Convirtiendo',kind:'video',downloaded_bytes:0};
       const context = {snapshot:{jobs:[job, processing]},locale:'es',appearance:{theme:'dark'},
         invoke: async () => {}, onRerender: () => draw()};
@@ -64,6 +64,7 @@ with running_server(handler) as server, sync_playwright() as p:
     page.locator('[data-dm-nav-toggle]').click()
     assert page.locator('.dm-zen-nav').evaluate('(nav) => !nav.classList.contains("is-collapsed")')
     for theme, locale, text_scale in (('dark', 'es', 100), ('light', 'en', 100), ('light', 'es', 120)):
+        title_widths = []
         for width in (900, 1123, 1220, 1400, 2048):
             page.set_viewport_size({'width':width, 'height':714})
             page.evaluate('args => drawWidthFixture(...args)', [theme, locale, text_scale])
@@ -121,6 +122,20 @@ with running_server(handler) as server, sync_playwright() as p:
                 Math.abs(now[1].right - old[1].right) < 1 &&
                 Math.abs(now[2].left - old[2].left) < 1 && Math.abs(now[3].right - old[3].right) < 1;
             })'''), (theme, width, 'progress must shorten from the left')
+            title = page.locator('[data-dm-select-job="1"] .dm-item-name > strong')
+            # Keep full, accessible text in the DOM; CSS, not a character limit,
+            # determines what fits while retaining a gap to the progress track.
+            assert 'more of the original download name' in title.text_content()
+            cap = title.evaluate('''node => {
+              const style = getComputedStyle(node);
+              const progress = node.closest('article').querySelector('.dm-item-progress .dm-progress');
+              return [node.clientWidth, node.scrollWidth, style.textOverflow,
+                progress.getBoundingClientRect().left - node.getBoundingClientRect().right];
+            }''')
+            assert cap[2] == 'ellipsis' and cap[3] >= 5, (theme, width, cap)
+            title_widths.append(cap)
+        assert title_widths[-1][0] - title_widths[1][0] > 150, title_widths
+        assert title_widths[1][1] > title_widths[1][0], title_widths
         processing_row = page.locator('.dm-download-item').filter(has_text='Processing sample')
         assert processing_row.locator('.dm-item-transfer').inner_text().strip() == '—'
         assert processing_row.locator('.dm-item-status').inner_text() == ('Processing…' if locale == 'en' else 'Procesando…')
