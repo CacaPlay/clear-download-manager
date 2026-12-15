@@ -9,9 +9,20 @@ import subprocess
 import sys
 import tempfile
 from time import sleep
+from urllib.error import HTTPError
 
 native = runpy.run_path(str(Path(__file__).with_name("linux-chromium-capture.py")))
-wd, session, wait = (native[key] for key in ("webdriver", "app_session", "wait_for"))
+raw_wd, session, wait = (native[key] for key in ("webdriver", "app_session", "wait_for"))
+
+
+def wd(route, body=None, method=None):
+    try:
+        return raw_wd(route, body, method)
+    except HTTPError as error:
+        detail = error.read(1500).decode(errors="replace")
+        endpoint = "/".join(route.split("/")[3:])
+        raise RuntimeError(f"Desktop test step {method or ('POST' if body is not None else 'GET')} /{endpoint}: "
+                           f"HTTP {error.code} {detail}") from error
 PROFILE = "lat.cacaplay.cacatools.downloadmanager.test"
 SOURCES = {
     "Vimeo": "https://vimeo.com/1084537",
@@ -63,11 +74,13 @@ def check(source, runtime):
                     e.focus(); e.value=arguments[1];
                     e.dispatchEvent(new Event('input',{bubbles:true})); return true;""", selector, value)
 
-            main = wd(route + "/window")
+            main = handles()[0]
+            print("Desktop ready; analyzing provider URL.", flush=True)
             wait("The installed CDM toolbar did not appear.",
                  lambda: js("return !!document.querySelector('[data-dm-unified-input]');"))
             require(input_value("[data-dm-unified-input]", source), "Could not enter the URL.")
-            require(click("[data-dm-unified-submit]"), "Could not click Analyze.")
+            require(js("""const b=document.querySelector('[data-dm-unified-submit]');
+                if (!b || b.disabled) return false; b.click(); return true;"""), "Could not click Analyze.")
             prep = wait("The preparation window did not open.",
                         lambda: select_window({main}, "[data-role=url]"))
             def analysis():
@@ -138,11 +151,10 @@ def check(source, runtime):
                         "select j.id,j.status,j.progress,m.output_path,m.error from jobs j "
                         "join media_jobs m on m.job_id = j.id where m.requested_filename = ?",
                         ("CDM live QA",)).fetchone()
-                if row and row[1] == "failed":
-                    raise RuntimeError("Download failed: " + str(row[4] or "")[:200])
-                return row if row and row[1] == "completed" and row[2] == 100 and row[3] else None
+                return row if row and (row[1] == "failed" or (row[1] == "completed" and row[2] == 100 and row[3])) else None
 
             job = wait("Video did not complete at 100%.", downloaded, timeout=150)
+            require(job[1] == "completed", "Download failed: " + str(job[4] or "")[:200])
             path = Path(job[3])
             require(path.is_file() and path.stat().st_size > 0, "No final video file was written.")
             result = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
