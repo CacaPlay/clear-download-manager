@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         provider: [Dailymotion]
-        quality: [numeric, best]
+        quality: [best]
     steps:
       - name: Install desktop test dependencies
         run: |

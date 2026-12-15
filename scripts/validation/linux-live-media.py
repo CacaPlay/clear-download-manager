@@ -186,13 +186,22 @@ def check(source, runtime, quality):
 
             phase("FINAL VIDEO HEIGHT", next(s["height"] for s in meta["streams"] if s["codec_type"] == "video"))
             require(click(f'[data-dm-open-player="{job[0]}"]'), "No player control on the completed download.")
-            require(js("""const radio=[...document.querySelectorAll('input[type=radio]')]
-                .find(x=>x.closest('label')?.textContent.match(/built-in|integrado/i));
-                if(!radio) return false;
-                radio.click();
-                const once=[...document.querySelectorAll('button')].find(b=>/^(just once|solo una vez)$/i.test(b.textContent.trim()));
-                if(!once || once.disabled) return false; once.click(); return true;"""), "No integrated player chooser.")
-            wait("No local player window.", lambda: select_window({main}, ".player-shell"))
+            def local_player_or_chooser():
+                player = select_window({main}, ".player-shell")
+                if player:
+                    return "player"
+                switch(main)
+                return "chooser" if js("return !!document.querySelector('dialog.local-video-player-dialog[open]')") else None
+
+            ready = wait("Neither the local player nor its chooser opened.", local_player_or_chooser, timeout=12)
+            if ready == "chooser":
+                radio = 'dialog.local-video-player-dialog input[value="builtin"]'
+                require(click(radio), "Could not choose the built-in player.")
+                once = 'dialog.local-video-player-dialog .local-video-player-actions button:first-child'
+                wait("The Just once action did not become enabled.", lambda: js(
+                    "return document.querySelector(arguments[0])?.disabled === false;", once))
+                require(click(once), "Could not open the built-in player.")
+                wait("No local player window.", lambda: select_window({main}, ".player-shell"))
             sleep(1)
             if js("return document.querySelector('.player-video')?.paused;"):
                 click("[data-player-action=play]")
