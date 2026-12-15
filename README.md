@@ -33,13 +33,13 @@ Clear Download Manager (CDM) keeps direct downloads, media, and torrents in one 
 
 ## Download
 
-<p align="center">
-  <a href="https://github.com/CacaPlay/clear-download-manager/releases/latest/download/ClearDownloadManagerSetup.exe"><img src="docs/readme-art/download-windows.svg" width="218" height="58" alt="Download for Windows x64 (stable)"></a>
-</p>
+- **Windows x64:** [Download installer (.exe)](https://github.com/CacaPlay/clear-download-manager/releases/latest/download/ClearDownloadManagerSetup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9NSTJ7JXM843)
+- **Linux:** Debian 13 x86-64 beta · Not yet publicly available ([Releases](https://github.com/CacaPlay/clear-download-manager/releases))
+- **Browser extension:** [Chrome Web Store](https://chromewebstore.google.com/detail/clear-download-manager/aonppfnabjnicjjeoofkfjofolfibggp) · Optional
 
-**Windows:** Run `ClearDownloadManagerSetup.exe`. CDM uses Microsoft Edge WebView2. The release includes `SHA256SUMS.txt` if you want to verify the download. Also available from the [Microsoft Store](https://apps.microsoft.com/detail/9NSTJ7JXM843). The optional [Chrome extension](https://chromewebstore.google.com/detail/clear-download-manager/aonppfnabjnicjjeoofkfjofolfibggp) is separate.
+**Windows:** Run `ClearDownloadManagerSetup.exe`. CDM uses Microsoft Edge WebView2. The release includes `SHA256SUMS.txt` if you want to verify the download.
 
-**Linux beta:** The package is not yet publicly available. When published, it will be listed under [GitHub Releases](https://github.com/CacaPlay/clear-download-manager/releases). The first package targets **Debian 13 x86-64**. Ubuntu and other Debian-based systems are untested; the package may not install if required libraries differ. This is not a native package for Arch-based distributions (including CachyOS), and ARM is not supported by this build. Windows auto-updates and the public browser extension are not part of this beta.
+**Linux beta:** The first package targets **Debian 13 x86-64**. Ubuntu and other Debian-based systems are untested; the package may not install if required libraries differ. This is not a native package for Arch-based distributions (including CachyOS), and ARM is not supported by this build. Windows auto-updates and the public browser extension are not part of this beta.
 
 Once the beta is available, extract the ZIP, then open the included `.deb` in your package manager or run this in the extracted folder:
 
