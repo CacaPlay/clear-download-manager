@@ -2,6 +2,7 @@
 import functools
 import os
 import threading
+from contextlib import contextmanager
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -13,10 +14,22 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
 
+@contextmanager
+def running_server(handler):
+    with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            yield server
+        finally:
+            # Stop polling before the context closes the socket (notably on Windows).
+            server.shutdown()
+            worker.join()
+
+
 root = Path(__file__).resolve().parents[2] / 'dist'
 handler = functools.partial(Handler, directory=root)
-with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server, sync_playwright() as p:
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+with running_server(handler) as server, sync_playwright() as p:
     origin = f'http://127.0.0.1:{server.server_port}'
     browser = p.chromium.launch(executable_path=os.environ.get('CDM_PW_BINARY'), args=['--no-sandbox'])
     page = browser.new_page(reduced_motion='reduce')
