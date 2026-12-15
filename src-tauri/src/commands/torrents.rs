@@ -2,11 +2,15 @@ use crate::app::state::finish_window_operation;
 use crate::*;
 
 #[tauri::command]
-pub(crate) fn choose_torrent_file(
+pub(crate) async fn choose_torrent_file(
     app: AppHandle,
     locale: Option<String>,
 ) -> Result<Option<String>, String> {
-    crate::torrents::choose_torrent_file(app, locale.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::torrents::choose_torrent_file(app, locale.as_deref())
+    })
+    .await
+    .map_err(|_| "Could not open the torrent file picker.".to_string())?
 }
 
 #[tauri::command]

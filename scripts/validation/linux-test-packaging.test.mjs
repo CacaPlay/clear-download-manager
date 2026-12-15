@@ -32,3 +32,10 @@ test("Linux CDM windows can subscribe and unsubscribe from native events without
   assert.deepEqual(linux.windows, ["main", "player", "media-prep", "playlist-prep", "http-prep"]);
   assert.deepEqual(linux.permissions.sort(), ["core:event:allow-listen", "core:event:allow-unlisten"]);
 });
+
+test("the native torrent file picker runs off the UI thread", () => {
+  const source = readFileSync(new URL("../../src-tauri/src/commands/torrents.rs", import.meta.url), "utf8");
+  const filePicker = source.split("#[tauri::command]")[1];
+  assert.match(filePicker, /async fn choose_torrent_file\b/);
+  assert.match(filePicker, /spawn_blocking\(move \|\| \{\s*crate::torrents::choose_torrent_file/);
+});
