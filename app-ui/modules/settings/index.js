@@ -293,7 +293,7 @@ function componentManagerSection() {
     const verifyHidden = !['installed', 'corrupted'].includes(state);
     const verifyAction = `<button type="button" class="settings-component-action" data-component-action="verify" data-component-id="${id}"${verifyHidden ? ' hidden' : ''}>${tr('Verificar')}</button>`;
     const reclaimable = Number.isSafeInteger(component.reclaimableBytes) && component.reclaimableBytes >= 0
-      ? ` · Libera ${formatComponentBytes(component.reclaimableBytes)}` : '';
+      ? ` · ${tr('Libera')} ${formatComponentBytes(component.reclaimableBytes)}` : '';
     const removeHidden = !['installed', 'corrupted'].includes(state);
     const removeAction = `<button type="button" class="settings-component-action" data-component-action="remove" data-component-id="${id}"${removeHidden ? ' hidden' : ''}${activeOperation ? ' disabled' : ''}>${tr('Quitar')}${reclaimable}</button>`;
     const ratio = Number.isFinite(operation?.progressRatio) && operation.progressRatio >= 0 && operation.progressRatio <= 1
@@ -340,17 +340,19 @@ function updatesPage() {
     return { label: tr('Aún no comprobado'), tone: 'neutral' };
   };
   const appVersion = compactVersion(runtime.version || appState.updaterStatus?.currentVersion || APP_VERSION) || APP_VERSION;
+  const legacyTorrentEngine = runtime.aria2_available && runtime.torrent_engine === 'aria2c';
+  const torrentEngineName = legacyTorrentEngine ? 'aria2c' : 'libtorrent';
   const runtimeRows = [
     { name: 'Clear Download Manager', version: appVersion, ...applicationStatus() },
     { name: 'yt-dlp', version: compactVersion(media.yt_dlp_version) || '—', ...installed(media.yt_dlp) },
     { name: 'FFmpeg', version: compactVersion(media.ffmpeg_version) || '—', ...installed(media.ffmpeg) },
     { name: 'FFprobe', version: compactVersion(media.ffprobe_version) || '—', ...installed(media.ffprobe) },
-    { name: runtime.torrent_engine === 'libtorrent' ? 'libtorrent' : 'aria2c', version: compactVersion(runtime.aria2_version) || '—', ...installed(runtime.aria2_available) }
+    { name: torrentEngineName, version: compactVersion(runtime.aria2_version) || '—', ...installed(runtime.aria2_available) }
   ];
   const runtimeTable = `<div class="settings-runtime-table-wrap"><table class="settings-runtime-table"><thead><tr><th scope="col">${tr('Nombre')}</th><th scope="col">${tr('Versión')}</th><th scope="col">${tr('Estado')}</th></tr></thead><tbody>${runtimeRows.map((row) => `<tr><th scope="row">${row.name}</th><td>${escapeHtml(row.version)}</td><td><span class="settings-runtime-status" data-status-tone="${row.tone}">${row.label}</span></td></tr>`).join('')}</tbody></table></div>`;
   const repositoryButton = (toolId, label) => `<button type="button" class="settings-tool-repo" data-settings-tool-repo="${toolId}" title="${tr('Abrir repositorio')}">${icon('link', 15)}<span>${label}</span></button>`;
-  const repositories = `<div class="settings-tool-repos"><h4>${tr('Repositorios oficiales')}</h4><div>${repositoryButton('yt-dlp', 'yt-dlp')}${repositoryButton('ffmpeg', 'FFmpeg / FFprobe')}${repositoryButton('deno', 'Deno')}${repositoryButton('aria2', 'aria2c')}</div></div>`;
-  const licenseRows = `<ul class="settings-open-source-list"><li><strong>yt-dlp</strong><span>${tr('licenseYtdlp')}</span></li><li><strong>Deno</strong><span>${tr('licenseDeno')}</span></li><li><strong>FFmpeg / FFprobe</strong><span>${tr('licenseFfmpeg')}</span></li><li><strong>aria2c</strong><span>${tr('licenseAria2')}</span></li></ul>`;
+  const repositories = `<div class="settings-tool-repos"><h4>${tr('Repositorios oficiales')}</h4><div>${repositoryButton('yt-dlp', 'yt-dlp')}${repositoryButton('ffmpeg', 'FFmpeg / FFprobe')}${repositoryButton('deno', 'Deno')}${repositoryButton(legacyTorrentEngine ? 'aria2' : 'libtorrent', torrentEngineName)}</div></div>`;
+  const licenseRows = `<ul class="settings-open-source-list"><li><strong>yt-dlp</strong><span>${tr('licenseYtdlp')}</span></li><li><strong>Deno</strong><span>${tr('licenseDeno')}</span></li><li><strong>FFmpeg / FFprobe</strong><span>${tr('licenseFfmpeg')}</span></li><li><strong>${torrentEngineName}</strong><span>${tr(legacyTorrentEngine ? 'licenseAria2' : 'licenseLibtorrent')}</span></li></ul>`;
   const openSourceLicenses = `<details class="settings-open-source"><summary>${tr('openSourceLicenses')}</summary><p>${tr('licensesSummary')}</p>${licenseRows}<small>${tr('licenseBundleInfo')}</small></details>`;
   const diagnostics = `<button type="button" class="copy-visual-diagnostics">${tr('Copiar diagnóstico')}</button>`;
   return `<div class="settings-page settings-page-updates">${pageIntro(tr('Actualizaciones y diagnóstico'), tr('Consulta versiones, estado de herramientas y diagnóstico visual.'))}<section class="settings-section settings-section-runtime">${sectionHeading(tr('Aplicación y herramientas'))}${runtimeTable}</section><section class="settings-section settings-section-tools">${repositories}${openSourceLicenses}</section><section class="settings-section settings-section-visual">${sectionHeading(tr('Diagnóstico visual'))}${diagnostics}</section></div>`;

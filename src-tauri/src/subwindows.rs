@@ -347,25 +347,28 @@ pub(crate) fn remembered_window_size(
     if label == HTTP_PREPARATION_LABEL {
         return (680.0, 320.0, 680.0, 320.0);
     }
-    // The main manager has a fixed readable minimum. Preparation windows keep
-    // their monitor-aware fitting, but the manager must not start below the
-    // size needed to show its header statistics and row actions.
+    let stored = persisted_preparation_settings(app);
+    let geometry = geometry_for_label(&stored, label);
+    let work_area = remembered_work_area(app, geometry);
     let (width, height, fitted_min_width, fitted_min_height) = if label == "main" {
+        let (room_width, room_height) = work_area.unwrap_or((f64::INFINITY, f64::INFINITY));
+        // Allow for decorations when a scaled or small display is narrower
+        // than the normal desktop minimum.
+        let room_width = (room_width - 16.0).max(1.0);
+        let room_height = (room_height - 48.0).max(1.0);
+        let min_width = min_width.min(room_width);
+        let min_height = min_height.min(room_height);
         (
-            default_width.max(min_width),
-            default_height.max(min_height),
+            default_width.min(room_width).max(min_width),
+            default_height.min(room_height).max(min_height),
             min_width,
             min_height,
         )
     } else {
         fit_preparation_size(app, default_width, default_height, min_width, min_height)
     };
-    let stored = persisted_preparation_settings(app);
-    let geometry = geometry_for_label(&stored, label);
-    // Defaults are fallback sizes, not limits. Only main and multimedia
-    // change policy here; playlist/player retain their earlier sizing.
     let (max_width, max_height) = if label == "main" || label == MEDIA_PREPARATION_LABEL {
-        remembered_work_area(app, geometry).unwrap_or((f64::INFINITY, f64::INFINITY))
+        work_area.unwrap_or((f64::INFINITY, f64::INFINITY))
     } else {
         (width, height)
     };
@@ -432,7 +435,9 @@ pub(crate) fn install_main_window_geometry(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let (width, height, _, _) = remembered_window_size(app, "main", 1123.0, 714.0, 1123.0, 714.0);
+    let (width, height, min_width, min_height) =
+        remembered_window_size(app, "main", 1240.0, 740.0, 1160.0, 714.0);
+    let _ = window.set_min_size(Some(tauri::LogicalSize::new(min_width, min_height)));
     let _ = window.unmaximize();
     restore_window_geometry(app, "main", &window, width, height);
     let app_for_event = app.clone();

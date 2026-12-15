@@ -16,6 +16,7 @@ const copy = {
     prioritySaved: 'File priority saved.', priorityError: 'Could not save the file priority.',
     trackersNone: 'No declared trackers are available.', trackersNote: 'Declared tracker origins. Current tracker health is not reported.',
     file: 'File', name: 'Name', size: 'Size', percentage: 'Progress', speed: 'Speed', eta: 'ETA', actions: 'Actions', info: 'Info', savedTo: 'Save location', statusLabel: 'Status', selected: 'Selected', yes: 'Yes', no: 'No', tracker: 'Tracker', tier: 'Tier', resizePanels: 'Resize transfers and details', resizeColumn: 'Resize column', verify: 'Verify files', verifying: 'Verifying locally…', verifyError: 'Could not verify files right now.', verification: {verified:'All pieces match. Files were not modified.', missing:'At least one file is missing or inaccessible.', mismatch:'At least one file does not match the torrent.'},
+    pieces: 'Verified pieces', pieceCoverage: (full, partial, total) => `${full} full, ${partial} partial groups of ${total}`, phases: {metadata:'Fetching metadata', checking:'Checking files', no_peers:'Looking for peers', waiting:'Connected, waiting for data'},
     waiting: 'Waiting for data', connecting: 'Finding peers', checking: 'Checking files', downloaded: 'Downloaded', activity: 'Activity', ratio: 'Share ratio', noSamples: 'No speed samples yet.', noConnectedPeers: 'No peers are connected right now. A web seed may still supply data.', downloadRate: 'Download speed',
     status: { queued: 'Queued', running: 'Downloading', seeding: 'Seeding', paused: 'Paused', completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed' }
   },
@@ -28,6 +29,7 @@ const copy = {
     prioritySaved: 'Prioridad del archivo guardada.', priorityError: 'No se pudo guardar la prioridad del archivo.',
     trackersNone: 'No hay rastreadores declarados disponibles.', trackersNote: 'Orígenes de los rastreadores declarados. No se informa de su estado actual.',
     file: 'Archivo', name: 'Nombre', size: 'Tamaño', percentage: 'Progreso', speed: 'Velocidad', eta: 'Restante', actions: 'Acciones', info: 'Información', savedTo: 'Destino', statusLabel: 'Estado', selected: 'Seleccionado', yes: 'Sí', no: 'No', tracker: 'Rastreador', tier: 'Nivel', resizePanels: 'Ajustar altura de transferencias y detalles', resizeColumn: 'Ajustar ancho de columna', verify: 'Verificar archivos', verifying: 'Verificando en el disco…', verifyError: 'No se pudieron verificar los archivos ahora mismo.', verification: {verified:'Todas las piezas coinciden. No se modificaron los archivos.', missing:'Falta al menos un archivo o no es accesible.', mismatch:'Al menos un archivo no coincide con el torrent.'},
+    pieces: 'Piezas verificadas', pieceCoverage: (full, partial, total) => `${full} grupos completos y ${partial} parciales de ${total}`, phases: {metadata:'Obteniendo metadatos', checking:'Verificando archivos', no_peers:'Buscando pares', waiting:'Conectado, esperando datos'},
     waiting: 'Esperando datos', connecting: 'Buscando pares', checking: 'Verificando archivos', downloaded: 'Descargado', activity: 'Actividad', ratio: 'Ratio de compartición', noSamples: 'Todavía no hay muestras de velocidad.', noConnectedPeers: 'No hay pares conectados ahora mismo. Una semilla web todavía puede aportar datos.', downloadRate: 'Velocidad de descarga',
     status: { queued: 'En cola', running: 'Descargando', seeding: 'Compartiendo', paused: 'En pausa', completed: 'Completado', cancelled: 'Cancelado', failed: 'Fallido' }
   }
@@ -43,11 +45,20 @@ const displayStatus = (job) => {
   const state = viewStatus(job);
   if (state !== 'running') return state;
   if (job.stage === 'Validando') return 'checking';
+  if (job.stage === 'Obteniendo metadatos') return 'metadata';
+  if (job.stage === 'Buscando pares') return 'no_peers';
+  if (job.stage === 'Pares conectados') return 'waiting_with_peers';
   if (job.speedBps > 0) return state;
   if (['Analizando', 'Conectando'].includes(job.stage)) return 'connecting';
   return 'waiting';
 };
-const statusOf = (job, labels) => labels[displayStatus(job)] || labels.status[viewStatus(job)] || '—';
+const statusOf = (job, labels, telemetry) => {
+  const phase = viewStatus(job) === 'running' && telemetry?.phase;
+  if (phase && Object.hasOwn(labels.phases, phase)) return labels.phases[phase];
+  const fallback = displayStatus(job);
+  if (fallback === 'waiting_with_peers') return labels.phases.waiting;
+  return labels.phases[fallback] || labels[fallback] || labels.status[viewStatus(job)] || '—';
+};
 const sizeOf = (value) => Number.isSafeInteger(value) && value >= 0 ? formatBytes(value) : '—';
 
 export function torrentWorkspaceJobs(jobs) {
@@ -88,6 +99,15 @@ function table(headers, rows) {
   return `<table><thead><tr>${headers.map((value) => `<th scope="col">${esc(value)}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((value) => `<td data-i18n-skip>${esc(value)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
 }
 
+export function torrentPieceMarkup(map, locale) {
+  if (typeof map !== 'string' || !/^[012]{1,96}$/.test(map)) return '';
+  const labels = labelsFor(locale);
+  const full = [...map].filter(cell => cell === '2').length;
+  const partial = [...map].filter(cell => cell === '1').length;
+  const note = labels.pieceCoverage(full, partial, map.length);
+  return `<figure class="dm-torrent-pieces"><figcaption>${labels.pieces}</figcaption><div class="dm-torrent-piece-track" role="img" aria-label="${esc(note)}" title="${esc(note)}">${[...map].map(cell => `<i class="piece-${cell}"></i>`).join('')}</div></figure>`;
+}
+
 export function torrentPanelMarkup(tab, details, locale) {
   const labels = labelsFor(locale);
   if (tab === 'connections') {
@@ -114,7 +134,7 @@ export function torrentPanelMarkup(tab, details, locale) {
     const priority = known && priorityFingerprint
       ? `<select data-dm-torrent-file-priority="${esc(item.index)}" data-fingerprint="${priorityFingerprint}" data-saved="${item.priority}" aria-label="${esc(labels.priorityName(item.path))}">${Object.entries(labels.priorityValues).map(([value,label]) => `<option value="${value}"${value === item.priority ? ' selected' : ''}>${label}</option>`).join('')}</select>`
       : known ? labels.priorityValues[item.priority] : '—';
-    return `<tr><td><span class="dm-torrent-file-name">${dmFileAsset(torrentFileGlyphType(item.path), 'is-torrent-detail-file')}<span data-i18n-skip>${path}</span></span></td><td data-i18n-skip>${size}</td><td>${selection}</td>${hasPriorities ? `<td class="dm-torrent-file-priority">${priority}</td>` : ''}</tr>`;
+    return `<tr><td><span class="dm-torrent-file-name">${dmFileAsset(torrentFileGlyphType(item.path), 'is-torrent-detail-file')}<span tabindex="0" data-i18n-skip title="${path}">${path}</span></span></td><td data-i18n-skip>${size}</td><td>${selection}</td>${hasPriorities ? `<td class="dm-torrent-file-priority">${priority}</td>` : ''}</tr>`;
   }).join('');
   const files = `<table class="dm-torrent-file-table${hasPriorities ? ' has-file-priorities' : ''}">${headers}<tbody>${rows}</tbody></table>`;
   if (editable) {
@@ -127,22 +147,17 @@ export function torrentPanelMarkup(tab, details, locale) {
 
 }
 
-export function torrentWorkspaceHeading(locale) {
-  const labels = labelsFor(locale);
-  return `<header class="dm-torrent-heading"><h1>Torrents</h1><button type="button" title="${labels.engine}" data-dm-open-complements>${labels.engine}</button><button type="button" class="dm-primary-button" data-dm-add-torrent>${torrentActionIcon('plus')} ${labels.add}</button></header>`;
-}
-
 export function torrentWorkspaceMarkup(locale) {
   const labels = labelsFor(locale);
   const columns = ['name', 'statusLabel', 'size', 'percentage', 'speed', 'eta', 'actions'];
-  return `<section class="dm-torrent-workspace">
+  return `<section class="dm-torrent-workspace"><h1 class="dm-visually-hidden">Torrents</h1>
     <section class="dm-torrent-jobs" id="dm-torrent-transfers" aria-label="${labels.jobs}">
       <div class="dm-torrent-filters"><label class="dm-torrent-search">${torrentActionIcon('search')}<input type="search" data-dm-torrent-search aria-label="${labels.search}" placeholder="${labels.search}" maxlength="120"></label>
       <select data-dm-torrent-filter aria-label="${labels.state}"><option value="all">${labels.all}</option>${Object.entries(labels.status).map(([status, name]) => `<option value="${status}">${name}</option>`).join('')}</select>
       <div class="dm-torrent-toolbar" role="group" aria-label="${labels.actions}">
         <button type="button" data-dm-torrent-toolbar="resume" aria-label="${labels.resume}" title="${labels.resume}" disabled>${torrentActionIcon('play')}</button>
         <button type="button" data-dm-torrent-toolbar="pause" aria-label="${labels.pause}" title="${labels.pause}" disabled>${torrentActionIcon('pause')}</button>
-      </div><span data-dm-torrent-count title="${labels.jobs}"></span></div>
+      </div><span data-dm-torrent-count title="${labels.jobs}"></span><button type="button" class="dm-primary-button" data-dm-add-torrent>${torrentActionIcon('plus')} ${labels.add}</button></div>
       <div class="dm-torrent-queue-scroll"><table class="dm-torrent-queue" aria-label="${labels.jobs}">
         <colgroup>${columns.map(column => `<col data-col="${column}">`).join('')}</colgroup>
         <thead><tr>${columns.map((column, i) => `<th scope="col" data-col="${column}"><span>${labels[column]}</span>${i < columns.length - 2 ? `<span class="dm-torrent-column-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="${labels.resizeColumn}: ${labels[column]}" data-dm-torrent-column-resize></span>` : ''}</th>`).join('')}</tr></thead>
@@ -151,7 +166,7 @@ export function torrentWorkspaceMarkup(locale) {
     </section>
     <div class="dm-torrent-split-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="dm-torrent-transfers" aria-label="${labels.resizePanels}" data-dm-torrent-split hidden></div>
     <section class="dm-torrent-inspector" data-dm-torrent-inspector hidden>
-      <header><h2 data-dm-torrent-title data-i18n-skip></h2><div class="dm-torrent-inspector-actions"><button type="button" data-dm-torrent-folder hidden>${torrentActionIcon('folder')}${labels.folder}</button><button type="button" data-dm-torrent-open-limits>${labels.limits}</button><button type="button" data-dm-delete-job aria-label="${labels.remove}" title="${labels.remove}">${torrentActionIcon('trash')}</button></div></header>
+      <header><h2 data-dm-torrent-title data-i18n-skip></h2><details class="dm-torrent-action-menu"><summary aria-label="${labels.actions}" title="${labels.actions}">⋯</summary><div class="dm-torrent-inspector-actions"><button type="button" data-dm-torrent-folder hidden>${torrentActionIcon('folder')}${labels.folder}</button><button type="button" data-dm-torrent-open-limits>${labels.limits}</button><button type="button" data-dm-delete-job aria-label="${labels.remove}" title="${labels.remove}">${torrentActionIcon('trash')} ${labels.remove}</button></div></details></header>
       <div class="dm-torrent-tabs" role="tablist" aria-label="Torrents">${tabs.map((tab) => `<button id="dm-torrent-tab-${tab}" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="dm-torrent-panel" data-dm-torrent-tab="${tab}">${labels[tab]}</button>`).join('')}</div>
       <div class="dm-torrent-panel" id="dm-torrent-panel" role="tabpanel" tabindex="0"></div>
     </section>
@@ -285,11 +300,11 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
             const downloaded = currentJob.downloadedBytes;
             const ratio = downloaded > 0 && Number.isSafeInteger(uploaded) && uploaded >= 0
               ? new Intl.NumberFormat(locale, {maximumFractionDigits: 2}).format(uploaded / downloaded) : '—';
-            paint(metrics([[labels.statusLabel, statusOf(currentJob, labels)],
+            paint(metrics([[labels.statusLabel, statusOf(currentJob, labels, details.swarm)],
               [labels.downloaded, sizeOf(downloaded)], [labels.size, sizeOf(currentJob.finalSize ?? currentJob.totalBytes)],
               [labels.eta, currentJob.speedBps > 0 ? formatEta(currentJob.etaSeconds) : '—'],
               [torrentDetailsCopy(locale).uploaded, swarm.uploaded], [labels.ratio, ratio],
-              [torrentDetailsCopy(locale).seeders, swarm.seeders], [labels.savedTo, currentJob.destination || '—']]));
+              [torrentDetailsCopy(locale).seeders, swarm.seeders], [labels.savedTo, currentJob.destination || '—']]) + torrentPieceMarkup(details.swarm?.pieceMap, locale));
           } else if (tab === 'activity') paint(activityMarkup(activitySamples.get(id) || [], labels, locale));
           else paint(torrentPanelMarkup(tab, details, locale));
         }
@@ -435,7 +450,7 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
     select(visible.find((job) => job.id === state.torrentWorkspaceId) || visible[0]);
     scheduleGlyphLookup();
     if (restoreFocus && !list.contains(document.activeElement)) {
-      (restoreFocus.isConnected && !restoreFocus.hidden ? restoreFocus : nodes.get(currentId)?.querySelector('[data-dm-workspace-torrent]') || root.querySelector('.dm-torrent-heading [data-dm-add-torrent]'))?.focus({ preventScroll: true });
+      (restoreFocus.isConnected && !restoreFocus.hidden ? restoreFocus : nodes.get(currentId)?.querySelector('[data-dm-workspace-torrent]') || root.querySelector('.dm-torrent-filters [data-dm-add-torrent]'))?.focus({ preventScroll: true });
     }
   };
   const toolbarButtons = [...workspace.querySelectorAll('[data-dm-torrent-toolbar]')];
@@ -477,6 +492,39 @@ export function bindTorrentWorkspace(root, context, state, openLimits, setStatus
     if (completed) { void revealJob(Number(completed.dataset.dmTorrentRowFolder)); return; }
     const button = event.target.closest('tr')?.querySelector('[data-dm-workspace-torrent]');
     if (button) select(visible.find((job) => job.id === Number(button.dataset.dmWorkspaceTorrent)));
+  });
+  const actionsMenu = inspector.querySelector('.dm-torrent-action-menu');
+  const actionsToggle = actionsMenu.querySelector('summary');
+  actionsToggle.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    actionsMenu.open = !actionsMenu.open;
+  });
+  actionsToggle.addEventListener('keydown', (event) => {
+    if (!['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+    actionsToggle.click();
+  });
+  list.addEventListener('contextmenu', event => {
+    const button = event.target.closest('tr')?.querySelector('[data-dm-workspace-torrent]');
+    if (!button) return;
+    const job = visible.find(item => item.id === Number(button.dataset.dmWorkspaceTorrent));
+    if (!job) return;
+    event.preventDefault();
+    select(job);
+    actionsMenu.open = true;
+    actionsToggle.focus({ preventScroll: true });
+  });
+  actionsMenu.addEventListener('click', event => {
+    if (!event.target.closest('button')) return;
+    actionsMenu.open = false;
+    actionsToggle.focus({ preventScroll: true });
+  });
+  actionsMenu.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !actionsMenu.open) return;
+    event.stopPropagation();
+    actionsMenu.open = false;
+    actionsToggle.focus();
   });
   for (const [i, control] of tabButtons.entries()) {
     control.addEventListener('click', () => select(visible.find((job) => job.id === currentId), control.dataset.dmTorrentTab));

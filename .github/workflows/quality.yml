@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, test/cdm-1.1.5]
 
 permissions:
   contents: read
@@ -52,6 +52,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'yt-dlp source fetch tests failed.' }
           npm run test:media-download-regressions
           if ($LASTEXITCODE -ne 0) { throw 'media download regression tests failed.' }
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'Web build failed.' }
+          python scripts/validation/main-width-smoke.py
+          if ($LASTEXITCODE -ne 0) { throw 'Expanded search and queue layout verification failed.' }
           npm run check:quality
           if ($LASTEXITCODE -ne 0) { throw 'check:quality failed.' }
           npm run build:web
@@ -78,16 +82,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'HTTP link renewal browser smoke failed.' }
           python scripts/validation/download-live-dom-stability.py
           if ($LASTEXITCODE -ne 0) { throw 'Download Manager live DOM regression.' }
+      - name: Validate pinned yt-dlp digest without relying on API availability
+        shell: pwsh
+        run: ./scripts/validation/yt-dlp-windows-pin.ps1
       - name: Prepare pinned SAFE LEAN MSYS2 toolchain
         shell: pwsh
         run: ./scripts/prepare-safe-lean-toolchain.ps1
-      - name: Rust gates
+      - name: Prepare and verify Windows runtimes and source evidence
         shell: pwsh
         run: |
           npm run prepare:windows-binaries
           if ($LASTEXITCODE -ne 0) { throw 'prepare:windows-binaries failed.' }
           npm run verify:binaries
           if ($LASTEXITCODE -ne 0) { throw 'verify:binaries failed.' }
+          npm run check:gpl-source
+          if ($LASTEXITCODE -ne 0) { throw 'Exact runtime source evidence failed before native compilation.' }
+      - name: Rust gates
+        shell: pwsh
+        run: |
           $env:CDM_MEDIA_E2E_PAUSE_RESUME = '1'
           $env:CDM_MEDIA_E2E_FORMAT = 'MP3 320 kbps'
           npm run check:media-e2e
@@ -110,7 +122,7 @@ jobs:
           cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --no-default-features --features microsoft-store
           if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store feature check failed.' }
       - name: Build and verify optional Test torrent engine
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/test/cdm-1.1.5'
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'cdm-libtorrent'
@@ -124,13 +136,40 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Torrent engine private loopback transfer or pause failed.' }
           python tools/torrent-engine/tests/loopback.py $binary --existing-files-only
           if ($LASTEXITCODE -ne 0) { throw 'Torrent engine could not resume from verified existing pieces.' }
-          python tools/torrent-engine/make-test-component.py $raw (Join-Path $out 'torrent-engine-2.0.0.cdmcomponent') --github-env $env:GITHUB_ENV
+          python tools/torrent-engine/make-test-component.py $raw (Join-Path $out 'torrent-engine-2.0.1.cdmcomponent') --component-version 2.0.1 --github-env $env:GITHUB_ENV
           if ($LASTEXITCODE -ne 0) { throw 'Could not pin the exact Windows component.' }
+      - name: Validate stable v2 catalog and build the non-publishing Windows release candidate
+        if: github.event_name == 'pull_request' && github.head_ref == 'release/cdm-1.1.0-preflight' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: pwsh
+        run: |
+          $legacyPath = 'distribution/components/component-catalog-v1.json'
+          cargo run --locked --manifest-path src-tauri/Cargo.toml --features maintainer-tooling --example component-catalog-tool -- verify-production --input $legacyPath
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify the published v1 catalog.' }
+          $legacy = Get-Content $legacyPath -Raw | ConvertFrom-Json
+          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          $sequence = [UInt64]$legacy.payload.sequence + 1
+          $futureTag = "components-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          python tools/torrent-engine/stage-stable-catalog.py output/windows-torrent-engine/cdm-torrent-engine-2.1.3-win-x64.zip $legacyPath output/component-v2-preflight --tag $futureTag --minimum-cdm-version 1.1.0 --sequence $sequence --issued-at $now --expires-at ($now + 7776000)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not stage the unsigned v2 catalog.' }
+          $new = Get-Content output/component-v2-preflight/component-catalog-v2.unsigned.json -Raw | ConvertFrom-Json
+          $oldMedia = @($legacy.payload.components | Where-Object id -eq 'media-tools')[0]
+          $newMedia = @($new.components | Where-Object id -eq 'media-tools')[0]
+          if (($oldMedia | ConvertTo-Json -Depth 20 -Compress) -cne ($newMedia | ConvertTo-Json -Depth 20 -Compress)) {
+            throw 'MediaTools must stay identical to the v1 catalog.'
+          }
+          ./scripts/build-windows-beta.ps1 -Bundle nsis -StableLibtorrent -SkipTests -SkipRustGate -SkipMediaRuntime -UnsignedPreflight
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned stable installer construction failed.' }
+          $report = Get-Content output/windows-beta/build-report.json -Raw | ConvertFrom-Json
+          if ($report.componentCatalogVersion -ne 2 -or $report.unsignedPreflight -ne $true) { throw 'Upgrade rehearsal requires the unsigned catalog v2 candidate.' }
+          $installers = @(Get-ChildItem output/windows-beta -File -Filter '*x64-setup.exe')
+          if ($installers.Count -ne 1) { throw 'Expected one Windows stable installer.' }
+          ./scripts/validation/windows-stable-upgrade.ps1 -Candidate $installers[0].FullName
       - name: Build isolated Windows test installer
+        if: "github.head_ref != 'release/cdm-1.1.0-preflight'"
         shell: pwsh
         run: ./scripts/build-windows-beta.ps1 -Bundle nsis -TestInstaller -SkipTests -SkipRustGate -SkipMediaRuntime
       - name: Package the isolated browser extension for CDM Test
-        if: github.event_name == 'pull_request'
+        if: (github.event_name == 'pull_request' && github.head_ref != 'release/cdm-1.1.0-preflight') || github.ref == 'refs/heads/test/cdm-1.1.5'
         shell: pwsh
         run: |
           cargo build --manifest-path extension/native-host/Cargo.toml --release --locked --features test-host-name --target-dir output/windows-extension-test-build
@@ -141,7 +180,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Test browser extension packaging failed.' }
           node scripts/validation/native-host-handshake.mjs output/windows-extension-test/clear-download-manager-test-native-host.exe
           if ($LASTEXITCODE -ne 0) { throw 'Test browser bridge handshake failed.' }
+      - name: Archive stable upgrade preflight (not signed or public)
+        if: github.event_name == 'pull_request' && github.head_ref == 'release/cdm-1.1.0-preflight' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cdm-v110-stable-preflight-${{ github.sha }}
+          path: |
+            output/windows-beta/*x64-setup.exe
+            output/windows-beta/*x64-setup.exe.sha256
+            output/windows-beta/build-report.json
+            output/component-v2-preflight/*
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload Windows test installer
+        if: "github.head_ref != 'release/cdm-1.1.0-preflight'"
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: clear-download-manager-windows-test-${{ github.sha }}

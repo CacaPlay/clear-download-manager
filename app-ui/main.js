@@ -68,7 +68,7 @@ const previewView = qs.get('view') || 'home';
 const previewAccent = qs.get('accent') || '';
 const previewPreset = qs.get('preset') || '';
 configureAppearance({ previewAccent, previewPreset, getAppState: () => appState, onDownloadManagerAppearance: patchDownloadManagerAppearance });
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.5';
 const APP_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const storeManagedDistribution = document.querySelector('meta[name="cdm-distribution"]')?.content === 'microsoft-store';
 const initialLocale = loadLocale();
@@ -1627,7 +1627,8 @@ function bindEvents() {
     'yt-dlp': 'https://github.com/yt-dlp/yt-dlp',
     ffmpeg: 'https://github.com/FFmpeg/FFmpeg',
     deno: 'https://github.com/denoland/deno',
-    aria2: 'https://github.com/aria2/aria2'
+    aria2: 'https://github.com/aria2/aria2',
+    libtorrent: 'https://github.com/arvidn/libtorrent'
   };
   document.querySelectorAll('[data-settings-tool-repo]').forEach((button) => button.addEventListener('click', () => {
     const url = toolRepositories[button.dataset.settingsToolRepo];

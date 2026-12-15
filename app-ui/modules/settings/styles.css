@@ -7,7 +7,7 @@
   --settings-divider: #1a2631;
   --settings-border: color-mix(in srgb, var(--settings-divider) 86%, transparent);
   --settings-nav-item-ink: #fff;
-  --settings-nav-active-surface: #102a3b;
+  --settings-nav-active-surface: color-mix(in srgb, var(--accent) 10%, var(--settings-elevated));
   --ui-icon-neutral: #fff;
   display: flex;
   min-width: 0;
@@ -26,7 +26,6 @@
   --settings-divider: #d7dfe7;
   --settings-border: color-mix(in srgb, var(--settings-divider) 88%, transparent);
   --settings-nav-item-ink: #1f2b38;
-  --settings-nav-active-surface: #e8f4fb;
   --ui-icon-neutral: #1f2b38;
 }
 
@@ -168,17 +167,6 @@
   color: var(--settings-nav-item-ink);
   border-color: transparent;
   background: var(--settings-nav-active-surface);
-}
-
-.settings-category-button.is-active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 4px;
-  border-radius: 999px;
-  background: var(--accent);
 }
 
 .settings-category-button:focus-visible,
@@ -499,11 +487,10 @@
 .settings-choice-options label:last-of-type { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
 .settings-choice-options label:has(input:checked) { overflow: hidden; }
 
-/* A selected preference keeps the same neutral surface as its siblings;
-   the accent appears on its outline and the navigation marker only. */
+/* Selected category and keyboard focus are separate states. */
 #app .settings-workspace .settings-category-button.is-active {
   color: var(--settings-nav-item-ink) !important;
-  border-color: transparent !important;
+  border-color: color-mix(in srgb, var(--accent) 25%, var(--settings-border)) !important;
   background: var(--settings-nav-active-surface) !important;
 }
 #app .settings-workspace .settings-choice-options label:has(input:checked) {

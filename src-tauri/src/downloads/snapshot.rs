@@ -341,6 +341,13 @@ pub(crate) fn read_download_activity(
                 && processing_progress.is_none()
                 && (stage.as_str() != "Descargando"
                     || (total_bytes.is_none() && !progress_estimated));
+            let stage = if kind == "torrent" && status == "running" && stage != "Compartiendo" {
+                crate::torrents::torrent_wait_stage(row.get(0)?)
+                    .map(str::to_owned)
+                    .unwrap_or(stage)
+            } else {
+                stage
+            };
             let final_size = (status == "completed").then_some(total_bytes).flatten();
             let speed_bps = if status == "running" {
                 row.get::<_, f64>(9)?.max(0.0)

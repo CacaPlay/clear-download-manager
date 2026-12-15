@@ -47,6 +47,13 @@ with sync_playwright() as p:
  window.statusFailure = false;
  const context = {snapshot:{jobs},locale:'en',appearance:{theme:'dark'},invoke:async (command,args) => {
   calls.push([command,args]);
+  if(command==='component_prompt_info') return {installed: !window.engineMissing,
+    componentId:'torrent-engine', packageBytes:2048};
+  if(command==='install_component_from_catalog') {
+    if(args.id!=='torrent-engine') throw Error('Unexpected component transfer');
+    window.engineMissing = false;
+    return {state:'installed'};
+  }
   if(command==='set_job_status') {
    await new Promise((resolve) => window.finishStatus = resolve);
    if (window.statusFailure) throw new Error('Fixture status error');
@@ -127,6 +134,7 @@ with sync_playwright() as p:
     page.get_by_role('searchbox', name='Search torrents').fill('')
     col.dblclick()
     assert abs(name_header.bounding_box()['width'] - name_before) < 2
+    page.locator('[data-dm-workspace-torrent="3"]').click(button='right')
     page.get_by_role('button', name='Open folder').click()
     assert ['reveal_local_file', {'path': 'C:/Downloads/Torrents/Local fixture A'}] in page.evaluate('calls')
     search = page.get_by_role('searchbox', name='Search torrents')
@@ -186,12 +194,20 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Save selection').click()
     expect(page.get_by_role('checkbox',name='fake.txt')).not_to_be_checked()
     assert ['set_torrent_file_selection', {'id':2,'selection':{'fingerprint':'c'*64,'indexes':[2]}}] in page.evaluate('calls')
+    # Select the same job by keyboard context menu, independent of previous disclosure state.
+    menu = page.locator('.dm-torrent-action-menu')
+    if menu.get_attribute('open') is None:
+        menu.locator('summary').press('Enter')
+    expect(menu).to_have_attribute('open', '')
     page.get_by_role('button',name='Remove torrent').click()
     expect(page.get_by_role('dialog')).to_be_visible()
     expect(page.locator('[data-dm-confirm-delete="storage"]')).to_be_disabled()
     assert ['job_storage_preview', {'id':2}] in page.evaluate('calls')
     assert not any(call[0]=='delete_download_job' for call in page.evaluate('calls'))
     page.keyboard.press('Escape')
+    menu = page.locator('.dm-torrent-action-menu')
+    if menu.get_attribute('open') is None:
+        menu.locator('summary').press('Enter')
     limits=page.get_by_role('button',name='Transfer limits')
     limits.press('Enter')
     expect(page.get_by_role('dialog',name='Torrent details')).to_be_visible()
@@ -203,9 +219,15 @@ with sync_playwright() as p:
     assert ['set_torrent_transfer_limits', {'id': 2, 'settings': {'maxPeers':None,'downloadBytesPerSecond':262144,'uploadBytesPerSecond':131072,'seedMinutes':1}}] in page.evaluate('calls')
     page.keyboard.press('Escape')
     expect(page.get_by_role('dialog')).to_have_count(0)
-    expect(limits).to_be_focused()
+    expect(page.locator('.dm-torrent-action-menu summary')).to_be_focused()
+    page.evaluate("window.engineMissing = true")
     page.get_by_role('button',name='Add torrent').click()
+    optional_dialog = page.locator('dialog:modal')
+    expect(optional_dialog).to_be_visible()
+    expect(page.locator('#dm-torrent-source')).to_have_count(0)
+    optional_dialog.locator('button.primary').click()
     expect(page.locator('#dm-torrent-source')).to_be_visible()
+    assert ['install_component_from_catalog', {'id':'torrent-engine'}] in page.evaluate('calls')
     page.keyboard.press('Escape')
     page.locator('[data-dm-section="downloads"]').press('Enter')
     expect(page.get_by_role('heading',name='Torrents')).to_have_count(0)
@@ -316,7 +338,10 @@ with sync_playwright() as p:
         page.keyboard.press('Tab')
         button.focus()
         assert button.evaluate("e => e.matches(':focus-visible') && getComputedStyle(e).outlineWidth === '2px'")
-        page.locator('.dm-torrent-heading h1').click()
+        job_table = page.locator('.dm-torrent-queue')
+        job_table.evaluate('el => window.testTorrentQueueNode = el')
+        page.locator('.dm-torrent-jobs').click(position={'x': 4, 'y': 4})
+        assert job_table.evaluate('el => window.testTorrentQueueNode === el')
         if os.getenv(screenshot_var):
             page.screenshot(path=os.environ[screenshot_var], animations='disabled')
     page.set_viewport_size({'width': 540, 'height': 700})

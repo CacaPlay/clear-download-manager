@@ -13,13 +13,38 @@ const MAX_LIMIT_BPS: u32 = 1024 * 1024 * 1024;
 static LIVE_SWARMS: LazyLock<Mutex<HashMap<i64, (Instant, SwarmSample)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct EngineTelemetry {
+    piece_map: Option<String>,
+    phase: Option<String>,
+}
+
+impl EngineTelemetry {
+    pub(super) fn from_report(piece_map: Option<String>, phase: Option<String>) -> Self {
+        Self {
+            piece_map: piece_map.filter(|map| {
+                !map.is_empty() && map.len() <= 96 && map.bytes().all(|b| matches!(b, b'0'..=b'2'))
+            }),
+            phase: phase.filter(|phase| {
+                matches!(
+                    phase.as_str(),
+                    "metadata" | "checking" | "finished" | "receiving" | "no_peers" | "waiting"
+                )
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SwarmSample {
     connections: Option<u32>,
     seeders: Option<u32>,
     upload_bytes_per_second: Option<u64>,
     uploaded_bytes: Option<u64>,
+    #[serde(flatten)]
+    telemetry: EngineTelemetry,
 }
 
 fn parse_swarm_sample(line: &str) -> Option<SwarmSample> {
@@ -56,6 +81,7 @@ fn parse_swarm_sample(line: &str) -> Option<SwarmSample> {
         seeders: Some(seeders?),
         upload_bytes_per_second,
         uploaded_bytes,
+        telemetry: EngineTelemetry::default(),
     })
 }
 
@@ -80,12 +106,14 @@ impl ActiveSwarm {
         seeders: Option<u32>,
         upload_bps: u64,
         uploaded_bytes: Option<u64>,
+        telemetry: EngineTelemetry,
     ) {
         self.save_sample(SwarmSample {
             connections,
             seeders,
             upload_bytes_per_second: Some(upload_bps),
             uploaded_bytes,
+            telemetry,
         });
     }
 
@@ -108,10 +136,21 @@ impl Drop for ActiveSwarm {
     }
 }
 
+pub(crate) fn torrent_wait_stage(id: i64) -> Option<&'static str> {
+    let sample = fresh_swarm(id)?;
+    match sample.telemetry.phase.as_deref()? {
+        "metadata" => Some("Obteniendo metadatos"),
+        "checking" => Some("Validando"),
+        "no_peers" => Some("Buscando pares"),
+        "waiting" => Some("Pares conectados"),
+        _ => None,
+    }
+}
+
 fn fresh_swarm(id: i64) -> Option<SwarmSample> {
     let samples = LIVE_SWARMS.lock().ok()?;
     let (observed_at, sample) = samples.get(&id)?;
-    (observed_at.elapsed() <= SWARM_SAMPLE_TTL).then_some(*sample)
+    (observed_at.elapsed() <= SWARM_SAMPLE_TTL).then(|| sample.clone())
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -314,6 +353,7 @@ mod tests {
                 seeders: Some(2),
                 upload_bytes_per_second: Some(0),
                 uploaded_bytes: Some(524_288),
+                telemetry: EngineTelemetry::default(),
             })
         );
         assert_eq!(
@@ -323,6 +363,7 @@ mod tests {
                 seeders: Some(0),
                 upload_bytes_per_second: None,
                 uploaded_bytes: None,
+                telemetry: EngineTelemetry::default(),
             })
         );
         assert_eq!(parse_swarm_sample("[#2089b0 0B/0B CN:1 DL:0B]"), None);

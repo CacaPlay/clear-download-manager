@@ -1,0 +1,138 @@
+name: Release Torrent Engine v2
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: release-torrent-v2
+  cancel-in-progress: false
+env:
+  REHEARSAL_RUN: '49185119083'
+  REHEARSAL_ARTIFACT: '16708314800'
+  REHEARSAL_SHA: c9804c89bd5230981cb2f57b847c6b8fd169a405
+  REHEARSAL_DIGEST: 301a22dd073a9dcd9e2a28c85707f32ac4cfb7f332a4a05983721e70e968b305
+  COMPONENT_TAG: components-49185119083-1
+jobs:
+  sign:
+    if: github.repository == 'CacaPlay/clear-download-manager' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+      - name: Require exact successful Windows upgrade and download its verified asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:REHEARSAL_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne $env:REHEARSAL_SHA -or $run.conclusion -cne 'success' -or $run.name -cne 'Quality') {
+            throw 'The required Windows upgrade rehearsal did not succeed at the approved revision.'
+          }
+          $asset = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:REHEARSAL_ARTIFACT" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $asset.workflow_run.id -ne [long]$env:REHEARSAL_RUN -or $asset.digest -cne "sha256:$env:REHEARSAL_DIGEST" -or $asset.expired) {
+            throw 'Rehearsal artifact missing, mismatched or expired.'
+          }
+          New-Item -ItemType Directory -Force -Path output | Out-Null
+          $url = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:REHEARSAL_ARTIFACT/zip"
+          & curl.exe --fail --silent --show-error --location --max-time 60 --header "Authorization: Bearer $env:GH_TOKEN" --header 'Accept: application/vnd.github+json' $url --output output/rehearsal.zip
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath output/rehearsal.zip -Algorithm SHA256).Hash -ine $env:REHEARSAL_DIGEST) {
+            throw 'Downloaded rehearsal does not match its approved digest.'
+          }
+          Expand-Archive -LiteralPath output/rehearsal.zip -DestinationPath output/rehearsal
+          if (Test-Path distribution/components/component-catalog-v2.json) { throw 'v2 catalog already exists.' }
+          if ((Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version -cne '1.1.0') { throw 'Expected CDM 1.1.0.' }
+      - name: Build the verifier before making the production key available
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Node dependency install failed.' }
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'Web preparation failed.' }
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --features maintainer-tooling --example component-catalog-tool
+          if ($LASTEXITCODE -ne 0) { throw 'Catalog tool build failed.' }
+      - name: Sign and verify the exact Torrent Engine v2 inventory
+        shell: pwsh
+        env:
+          RELEASE_COMPONENT_CATALOG_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_COMPONENT_CATALOG_SIGNING_PRIVATE_KEY }}
+        run: |
+          $legacy = 'distribution/components/component-catalog-v1.json'
+          $dir = 'output/rehearsal/component-v2-preflight'
+          $unsigned = Join-Path $dir 'component-catalog-v2.unsigned.json'
+          $signed = Join-Path $dir 'component-catalog-v2.json'
+          $signer = 'src-tauri/target/debug/examples/component-catalog-tool.exe'
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_COMPONENT_CATALOG_SIGNING_PRIVATE_KEY)) { throw 'Protected production signing key unavailable.' }
+          & $signer verify-production --input $legacy
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy catalog signature failed.' }
+          & $signer sign --input $unsigned --output $signed
+          if ($LASTEXITCODE -ne 0) { throw 'v2 signing failed.' }
+          & $signer verify-production --input $signed
+          if ($LASTEXITCODE -ne 0) { throw 'v2 signature does not match production trust.' }
+          python tools/torrent-engine/verify-stable-release-assets.py $dir $legacy --tag $env:COMPONENT_TAG --minimum-cdm-version 1.1.0
+          if ($LASTEXITCODE -ne 0) { throw 'Signed inventory does not match the exact rehearsal assets.' }
+          Remove-Item -LiteralPath $unsigned
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: signed-torrent-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: output/rehearsal/component-v2-preflight/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: sign
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: signed-torrent-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: output/torrent-v2
+      - name: Publish only the v2 component and propose catalog activation
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = 'output/torrent-v2'
+          python tools/torrent-engine/verify-stable-release-assets.py $dir distribution/components/component-catalog-v1.json --tag $env:COMPONENT_TAG --minimum-cdm-version 1.1.0
+          if ($LASTEXITCODE -ne 0) { throw 'Downloaded signed inventory did not match.' }
+          $ref = git ls-remote origin refs/heads/main
+          if ($LASTEXITCODE -ne 0 -or ($ref -split '\s+')[0] -cne $env:GITHUB_SHA) { throw 'main moved.' }
+          $assets = @(Get-ChildItem -LiteralPath $dir -File | Sort-Object Name | ForEach-Object FullName)
+          if ($assets.Count -ne 3) { throw 'Expected only signed catalog, component and notices.' }
+          gh release create $env:COMPONENT_TAG @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest=false --title 'CDM Torrent Engine 2.0.0' --notes 'Signed libtorrent component. Does not change CDM 1.0.2 or MediaTools.'
+          if ($LASTEXITCODE -ne 0) { throw 'Component release failed; existing assets are never overwritten.' }
+          $branch = "component-catalog-v2-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -b $branch
+          Copy-Item -LiteralPath (Join-Path $dir 'component-catalog-v2.json') -Destination distribution/components/component-catalog-v2.json
+          git add -- distribution/components/component-catalog-v2.json
+          npm run manifest:source
+          if ($LASTEXITCODE -ne 0) { throw 'Catalog activation manifest generation failed.' }
+          git add -- MANIFEST.sha256
+          npm run check:manifest
+          if ($LASTEXITCODE -ne 0) { throw 'Catalog activation manifest failed verification.' }
+          git commit -m 'Activate signed Torrent Engine v2 catalog'
+          if ($LASTEXITCODE -ne 0) { throw 'Catalog activation commit failed.' }
+          gh auth setup-git
+          git push origin $branch
+          if ($LASTEXITCODE -ne 0) { throw 'Catalog activation branch push failed.' }
+          gh pr create --base main --head $branch --title 'Activate signed Torrent Engine v2 catalog' --body 'Activates v2 only. The v1 catalog, MediaTools, and the app updater are unchanged.'
+          if ($LASTEXITCODE -ne 0) { throw 'Catalog activation PR failed.' }

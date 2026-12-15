@@ -104,7 +104,7 @@ mod tests {
     fn local_pins_require_package_digest_and_positive_size() {
         let pack = serde_json::json!({
             "package_bytes": 0, "package_sha256": "a".repeat(64),
-            "manifest": {"schemaVersion":1,"id":"torrent-engine","version":"2.0.0",
+            "manifest": {"schemaVersion":1,"id":"torrent-engine","version":"2.0.1",
                          "capabilities":["bittorrent"],"dependencies":[],"files":[]}
         });
         assert!(parse_pins(&serde_json::json!([pack]).to_string()).is_err());
@@ -128,7 +128,7 @@ mod tests {
         for (id, name) in [
             (
                 ComponentId::TorrentEngine,
-                "torrent-engine-2.0.0-linux-x86_64.cdmcomponent",
+                "torrent-engine-2.0.1-linux-x86_64.cdmcomponent",
             ),
             (
                 ComponentId::MediaTools,

@@ -123,6 +123,7 @@ def run(exe, request, stop_early=False, test_priority=False, release_remainder=N
         deadline = monotonic() + TRANSFER_TIMEOUT
         bytes_done = 0
         priority_sent = False
+        saw_pieces = False
         revisions = []
         try:
             while monotonic() < deadline:
@@ -135,6 +136,12 @@ def run(exe, request, stop_early=False, test_priority=False, release_remainder=N
                 if event["event"] == "progress":
                     assert not event["seeding"], event
                     bytes_done = event["downloaded_bytes"]
+                    assert event.get("phase") in {"metadata", "checking", "receiving", "no_peers", "waiting", "finished"}, event
+                    piece_map = event.get("piece_map")
+                    assert isinstance(piece_map, str) and set(piece_map) <= {"0", "2"}, event
+                    if piece_map:
+                        assert len(piece_map) == (len(PAYLOAD) + PIECE - 1) // PIECE, event
+                        saw_pieces = saw_pieces or "2" in piece_map
                     if test_priority and not priority_sent and 0 < bytes_done < len(PAYLOAD):
                         process.stdin.write(json.dumps({"command":"set_priorities","revision":1,"file_priorities":{"0":7}}) + "\n")
                         process.stdin.flush()
@@ -154,6 +161,7 @@ def run(exe, request, stop_early=False, test_priority=False, release_remainder=N
                         assert Path(request["resume_path"]).stat().st_size > 0
                     else:
                         assert event["event"] == "done" and bytes_done == len(PAYLOAD), event
+                    assert saw_pieces, "transfer never reported a verified piece"
                     if test_priority:
                         assert priority_sent and revisions == [0,1], revisions
                     return

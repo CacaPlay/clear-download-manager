@@ -14,6 +14,7 @@ permissions: {}
 
 env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+  CDM_RELEASE_REQUIRE_V2: ${{ startsWith(github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name, 'v1.0.') && '0' || '1' }}
 
 jobs:
   validate-release-ref:
@@ -45,6 +46,17 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         shell: pwsh
         run: |
+          if ($env:CDM_RELEASE_REQUIRE_V2 -eq '1') {
+            $tagCatalog = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:RELEASE_TAG/distribution/components/component-catalog-v2.json"
+            $liveCatalog = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/main/distribution/components/component-catalog-v2.json"
+            $tagPath = Join-Path $env:RUNNER_TEMP 'cdm-tag-v2.json'
+            $livePath = Join-Path $env:RUNNER_TEMP 'cdm-live-v2.json'
+            Invoke-WebRequest -Uri $tagCatalog -TimeoutSec 20 -OutFile $tagPath
+            Invoke-WebRequest -Uri $liveCatalog -TimeoutSec 20 -OutFile $livePath
+            if ((Get-Item -LiteralPath $tagPath).Length -le 0 -or (Get-FileHash -LiteralPath $tagPath).Hash -cne (Get-FileHash -LiteralPath $livePath).Hash) {
+              throw 'Signed v2 must be deployed on main and referenced by the exact tag.'
+            }
+          }
           $encodedTag = [Uri]::EscapeDataString($env:RELEASE_TAG)
           $releasePath = "repos/$($env:REPOSITORY)/releases/tags/$encodedTag"
           $result = gh api $releasePath 2>&1
@@ -146,8 +158,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo fmt failed.' }
           cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --features maintainer-tooling
           if ($LASTEXITCODE -ne 0) { throw 'cargo check failed.' }
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --features maintainer-tooling
-          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed.' }
+          # The legacy worker test still exercises paused jobs from older versions.
+          # Stage its pinned fixture only for tests, never in the signed package job.
+          $fixture = Join-Path $PWD 'src-tauri/resources/bin/aria2c.exe'
+          if (Test-Path -LiteralPath $fixture) { throw 'Unexpected pre-existing aria2 test fixture.' }
+          $fixtureDirectory = Join-Path $env:RUNNER_TEMP ('cdm-legacy-test-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $fixtureDirectory | Out-Null
+          try {
+            $archive = Join-Path $fixtureDirectory 'aria2.zip'
+            Invoke-WebRequest -Uri 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip' -OutFile $archive -TimeoutSec 60
+            $expected = '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288'
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+              throw 'The legacy Rust test fixture failed its pinned SHA-256 check.'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $fixtureDirectory 'unpacked')
+            $binary = Join-Path $fixtureDirectory 'unpacked/aria2-1.37.0-win-64bit-build1/aria2c.exe'
+            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'The pinned aria2 archive is missing its fixture.' }
+            Copy-Item -LiteralPath $binary -Destination $fixture
+            cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --features maintainer-tooling
+            if ($LASTEXITCODE -ne 0) { throw 'cargo test failed.' }
+          } finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Force }
+            Remove-Item -LiteralPath $fixtureDirectory -Recurse -Force
+          }
           cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets --features maintainer-tooling -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed.' }
       - name: Create and validate the exact source archive
@@ -220,6 +253,17 @@ jobs:
         with:
           artifact-ids: ${{ needs.build-test.outputs.yt_dlp_source_artifact_id }}
           path: yt-dlp-source-input
+      - name: Preflight stable corresponding-source evidence before signing
+        if: env.CDM_RELEASE_REQUIRE_V2 == '1'
+        shell: pwsh
+        run: |
+          $source = Get-Item -LiteralPath 'yt-dlp-source-input/yt-dlp-2026.08.19-win64-corresponding-source.tar.xz'
+          $probe = Join-Path $env:RUNNER_TEMP ('cdm-source-evidence-' + [Guid]::NewGuid().ToString('N'))
+          try {
+            ./scripts/assemble-component-release-assets.ps1 -SourceEvidenceOnly -ReleaseTag $env:RELEASE_TAG -Sequence ([UInt64]$env:GITHUB_RUN_NUMBER) -KeyId 'component-catalog-2026-01' -OutputDirectory $probe -YtDlpSourceArchive $source.FullName
+          } finally {
+            if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force }
+          }
       - name: Validate updater target for latest.json
         shell: pwsh
         run: |
@@ -231,6 +275,36 @@ jobs:
           if ($releaseRepository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or
               -not [StringComparer]::OrdinalIgnoreCase.Equals($releaseRepository, $env:GITHUB_REPOSITORY)) {
             throw 'The updater release repository must match GITHUB_REPOSITORY.'
+          }
+      - name: Verify deployed v2 catalog before signing the Windows app
+        if: env.CDM_RELEASE_REQUIRE_V2 == '1'
+        shell: pwsh
+        run: |
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'Web assets failed before production verification.' }
+          ./tools/torrent-engine/fetch-published-v2.ps1 -OutputDirectory output/published-torrent-v2
+      # The tagged native builder runs its own Rust gate before preparing runtimes.
+      # The generated executable is not a Tauri bundle resource.
+      - name: Stage the pinned Rust test fixture for the native builder
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $PWD 'src-tauri/resources/bin/aria2c.exe'
+          if (Test-Path -LiteralPath $fixture) { throw 'Unexpected pre-existing aria2 test fixture.' }
+          $fixtureDirectory = Join-Path $env:RUNNER_TEMP ('cdm-legacy-test-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $fixtureDirectory | Out-Null
+          try {
+            $archive = Join-Path $fixtureDirectory 'aria2.zip'
+            Invoke-WebRequest -Uri 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip' -OutFile $archive -TimeoutSec 60
+            $expected = '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288'
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+              throw 'The legacy Rust test fixture failed its pinned SHA-256 check.'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $fixtureDirectory 'unpacked')
+            $binary = Join-Path $fixtureDirectory 'unpacked/aria2-1.37.0-win-64bit-build1/aria2c.exe'
+            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'The pinned aria2 archive is missing its fixture.' }
+            Copy-Item -LiteralPath $binary -Destination $fixture
+          } finally {
+            Remove-Item -LiteralPath $fixtureDirectory -Recurse -Force
           }
       - name: Build and sign the Windows package once
         env:
@@ -258,6 +332,7 @@ jobs:
             throw "The yt-dlp corresponding-source artifact failed its exact size/hash check (bytes=$($ytDlpSources[0].Length), sha256=$ytDlpSourceSha256)."
           }
       - name: Assemble exact optional component packages and release evidence
+        if: env.CDM_RELEASE_REQUIRE_V2 == '0'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -273,6 +348,7 @@ jobs:
           ./scripts/assemble-component-release-assets.ps1 -ReleaseTag $env:RELEASE_TAG -Sequence ([UInt64]$env:GITHUB_RUN_NUMBER) -KeyId 'component-catalog-2026-01' -OutputDirectory 'output/component-release-assets' -YtDlpSourceArchive $ytDlpSources[0].FullName
           ./scripts/validation/inspect-component-packages.ps1 -PackageDirectory 'output/component-release-assets' -RuntimeManifestPath 'src-tauri/resources/bin/runtime-manifest.json'
       - name: Sign inline Component Manager catalog
+        if: env.CDM_RELEASE_REQUIRE_V2 == '0'
         env:
           RELEASE_COMPONENT_CATALOG_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_COMPONENT_CATALOG_SIGNING_PRIVATE_KEY }}
         shell: pwsh
@@ -283,6 +359,7 @@ jobs:
           cargo run --manifest-path src-tauri/Cargo.toml --locked --quiet --features maintainer-tooling --example component-catalog-tool -- sign --input 'output/component-release-assets/component-catalog-payload.json' --output 'output/component-release-assets/component-catalog-v1.json'
           if ($LASTEXITCODE -ne 0) { throw 'Inline Component Manager catalog signing failed.' }
       - name: Verify catalog with the production public key embedded in Core
+        if: env.CDM_RELEASE_REQUIRE_V2 == '0'
         shell: pwsh
         run: |
           cargo run --manifest-path src-tauri/Cargo.toml --locked --quiet --features maintainer-tooling --example component-catalog-tool -- verify-production --input 'output/component-release-assets/component-catalog-v1.json'
@@ -293,6 +370,16 @@ jobs:
           Get-ChildItem output/component-release-assets -File | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path 'output/update-release' $_.Name)
           }
+      - name: Preserve corresponding-source evidence without bundling optional runtimes
+        if: env.CDM_RELEASE_REQUIRE_V2 == '1'
+        shell: pwsh
+        run: |
+          $source = Get-Item -LiteralPath 'yt-dlp-source-input/yt-dlp-2026.08.19-win64-corresponding-source.tar.xz'
+          ./scripts/assemble-component-release-assets.ps1 -SourceEvidenceOnly -ReleaseTag $env:RELEASE_TAG -Sequence ([UInt64]$env:GITHUB_RUN_NUMBER) -KeyId 'component-catalog-2026-01' -OutputDirectory 'output/release-license-evidence' -YtDlpSourceArchive $source.FullName
+          Get-ChildItem -LiteralPath 'output/release-license-evidence' -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path 'output/update-release' $_.Name)
+          }
+          if (Get-ChildItem -LiteralPath 'output/update-release' -Filter '*.cdmcomponent') { throw 'The app release must not publish optional packages.' }
       - name: Generate and verify SHA256SUMS for the exact release artifact
         shell: pwsh
         run: |
@@ -338,6 +425,7 @@ jobs:
       - name: Verify the downloaded artifact inventory and SHA-256 values
         run: node scripts/validation/verify-release-artifact.mjs --directory output/update-release --stable-tag "$env:RELEASE_TAG"
       - name: Verify exact component assets, source links, notices, and inline signature
+        if: env.CDM_RELEASE_REQUIRE_V2 == '0'
         shell: pwsh
         run: |
           $componentCatalogPath = 'output/update-release/component-catalog-v1.json'
@@ -360,6 +448,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The downloaded component release assets failed validation.' }
           cargo run --manifest-path src-tauri/Cargo.toml --locked --quiet --features maintainer-tooling --example component-catalog-tool -- verify-production --input $componentCatalogPath
           if ($LASTEXITCODE -ne 0) { throw 'The downloaded catalog signature did not verify against Core production trust.' }
+      - name: Independently verify the effective production v2 installation source
+        if: env.CDM_RELEASE_REQUIRE_V2 == '1'
+        shell: pwsh
+        run: |
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'Web assets failed before production verification.' }
+          ./tools/torrent-engine/fetch-published-v2.ps1 -OutputDirectory output/published-torrent-v2
       - name: Prepare pinned SAFE LEAN MSYS2 toolchain
         shell: pwsh
         run: ./scripts/prepare-safe-lean-toolchain.ps1
@@ -379,7 +474,11 @@ jobs:
           $inspection = Join-Path $PWD 'output/binary-package-inspection'
           New-Item -ItemType Directory -Force -Path $inspection | Out-Null
           Expand-Archive -LiteralPath $packages[0].FullName -DestinationPath $inspection -Force
-          npm run check:binary-release -- --source-archive $sourceArchives[0].FullName --package $packages[0].FullName --inspection-dir $inspection --release-assets-dir output/update-release --component-assets-dir output/component-assets-verify --component-packages-dir output/update-release
+          if ($env:CDM_RELEASE_REQUIRE_V2 -eq '1') {
+            npm run check:binary-release -- --source-archive $sourceArchives[0].FullName --package $packages[0].FullName --inspection-dir $inspection --release-assets-dir output/update-release --component-assets-dir output/published-torrent-v2 --stable-v2
+          } else {
+            npm run check:binary-release -- --source-archive $sourceArchives[0].FullName --package $packages[0].FullName --inspection-dir $inspection --release-assets-dir output/update-release --component-assets-dir output/component-assets-verify --component-packages-dir output/update-release
+          }
           if ($LASTEXITCODE -ne 0) { throw 'The final binary release gate did not pass; publication is blocked.' }
 
   publish:

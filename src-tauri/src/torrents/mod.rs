@@ -7,6 +7,7 @@ mod file_priority;
 mod files;
 mod manifest;
 mod swarm;
+pub(crate) use swarm::torrent_wait_stage;
 
 pub(crate) use file_priority::{save as save_file_priority, FilePriority};
 pub(crate) use files::{

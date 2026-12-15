@@ -7,9 +7,9 @@
     "windows": [{
       "label": "main",
       "title": "Clear Download Manager Test",
-      "width": 1123,
-      "height": 714,
-      "minWidth": 1123,
+      "width": 1240,
+      "height": 740,
+      "minWidth": 1160,
       "minHeight": 714,
       "decorations": true,
       "resizable": true,

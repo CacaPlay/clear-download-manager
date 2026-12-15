@@ -1,0 +1,74 @@
+/* The non-scrolling ancestors must not reserve a second scrollbar gutter. */
+.dm-host .dm-zen-main:has(.dm-zen-workspace),
+.dm-host .dm-zen-content:has(.dm-zen-workspace) { scrollbar-gutter: auto; }
+
+/* Align the queue with the same content edge used by the controls above it. */
+#app .dm-host .dm-zen-workspace > .dm-download-area > .dm-download-scroll {
+  padding-inline: 0 !important;
+  scrollbar-gutter: auto;
+}
+
+#app .dm-host .dm-unified-input-wrap {
+  padding-block: 0 !important;
+  padding-inline-end: 0 !important;
+  overflow: hidden;
+  box-shadow: none !important;
+}
+#app .dm-host .dm-unified-input-wrap:has(input:focus) {
+  border-color: var(--dm-accent-detail) !important;
+}
+#app .dm-host .dm-unified-input-wrap:has(input:focus-visible) {
+  outline: 1px solid var(--dm-accent-detail);
+  outline-offset: 1px;
+}
+#app .dm-host .dm-unified-input-wrap > .dm-unified-submit {
+  align-self: stretch;
+  height: auto !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+}
+#app .dm-host .dm-unified-input-wrap > .dm-unified-submit:focus-visible {
+  outline-offset: -4px;
+}
+.dm-unified-suggestions footer {
+  flex-wrap: wrap;
+  column-gap: .75rem;
+  row-gap: .25rem;
+}
+.dm-host .dm-inspector-tabs {
+  grid-template-columns: repeat(4, minmax(0, max-content));
+  justify-content: space-between;
+  padding-inline: .65rem;
+}
+.dm-host .dm-inspector-tabs button { overflow: hidden; text-overflow: ellipsis; }
+.dm-host .dm-inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+.dm-host .dm-inspector-actions > button {
+  min-height: 2rem;
+  padding: .35rem .55rem;
+  text-align: start;
+  justify-content: flex-start;
+}
+.dm-host .dm-inspector-actions > button > svg,
+.dm-host :is(.dm-inspector-files,.dm-inspector-connections,.dm-inspector-log) > header > svg {
+  display: none;
+}
+.dm-host .dm-inspector-actions > .dm-speed-menu { flex-basis: 100%; }
+.dm-host .dm-source-address code { overflow: hidden; text-overflow: ellipsis; }
+
+@media (forced-colors: active) {
+  #app .dm-host .dm-unified-input-wrap:has(input:focus-visible) { outline-color: Highlight; }
+}
+
+/* Keep live progress and text stationary; use the shared timings for feedback. */
+html[data-motion-mode="on"] #app :is(.dm-unified-input-wrap, .dm-torrent-queue td),
+html[data-motion-mode="system"][data-reduced-motion="false"] #app :is(.dm-unified-input-wrap, .dm-torrent-queue td) {
+  transition: background-color var(--motion-duration-fast) var(--motion-ease-standard),
+              border-color var(--motion-duration-fast) var(--motion-ease-standard);
+}
+@media (prefers-reduced-motion: reduce) {
+  #app :is(.dm-unified-input-wrap, .dm-torrent-queue td) { transition: none !important; }
+}

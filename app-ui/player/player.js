@@ -5,7 +5,7 @@ import { applyBrandIconVariant, iconVariantForColor } from '../modules/appearanc
 import { LOCALE_STORAGE_KEY, loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { localizeDom } from '../modules/i18n/runtime.js';
 import { freshPreviewCapacityMbps } from './quality-policy.js';
-import { classifyPreviewFailure, previewFailureMessage, selectPreviewAttempt } from './preview-failure.js';
+import { classifyPreviewFailure, previewFailureMessage, selectPreviewAttempt, groupPreviewQualities } from './preview-failure.js';
 
 migrateLegacyStorageNamespace();
 
@@ -140,7 +140,8 @@ let playerCloseRequested = false;
 let playerUiIdleTimer = 0;
 let playlistAdvancePending = false;
 let previewResumeTime = 0;
-let previewRecoveryTimer = 0;
+let selectedPreviewHeight = 0;
+let selectedPreviewIntent = null;
 let playerResizeObserver = null;
 let releaseNativeFullscreenListener = null;
 let releaseAppearanceListener = null;
@@ -710,7 +711,8 @@ function renderQualityMenu() {
     qualityList.innerHTML = '<p class="player-quality-empty">La fuente no expuso más flujos directos seleccionables.</p>';
     return;
   }
-  qualityList.innerHTML = qualities.map((quality) => `<button type="button" class="player-quality-option ${quality.id === activePreviewQualityId ? 'is-active' : ''}" data-quality-id="${escapeHtml(quality.id)}"><strong>${escapeHtml(quality.label)}</strong><small>${quality.has_audio ? 'Video y audio en un solo flujo' : 'Video adaptativo · audio sincronizado'}</small><span>${quality.id === activePreviewQualityId ? 'Activa' : 'Seleccionar'}</span></button>`).join('');
+  const choices = [...groupPreviewQualities(qualities).values()].map((group) => group.find((quality) => quality.id === activePreviewQualityId) || group[0]);
+  qualityList.innerHTML = choices.map((quality) => `<button type="button" class="player-quality-option ${quality.id === activePreviewQualityId ? 'is-active' : ''}" data-quality-id="${escapeHtml(quality.id)}"><strong>${escapeHtml(quality.label)}</strong><small>${quality.has_audio ? 'Video y audio en un solo flujo' : 'Video adaptativo · audio sincronizado'}</small><span>${quality.id === activePreviewQualityId ? 'Activa' : 'Seleccionar'}</span></button>`).join('');
 }
 
 function applyPreviewQuality(qualityId) {
@@ -729,32 +731,24 @@ function applyPreviewQuality(qualityId) {
     return;
   }
   rememberPreviewPosition();
-  const wasPlaying = !video.paused || (Boolean(activePreviewAudioUrl) && !audio.paused);
-  const wasMuted = Boolean(activePreviewAudioUrl ? audio.muted : video.muted);
-  const generation = ++loadGeneration;
-  activePreviewQualityId = quality.id;
-  persistPreviewDesiredQuality(quality.height);
-  const selectedSnapshot = {
-    ...currentSnapshot,
-    stream_url: quality.url,
-    audio_stream_url: quality.has_audio ? '' : (quality.audio_url || currentSnapshot.audio_stream_url || ''),
-    width: quality.width || currentSnapshot.width,
-    height: quality.height || currentSnapshot.height,
-    preview_quality: quality,
-    progressive_stream_url: quality.has_audio ? quality.url : '',
-    progressive_width: quality.has_audio ? quality.width : null,
-    progressive_height: quality.has_audio ? quality.height : null,
-    progressive_technical: quality.has_audio ? currentSnapshot.technical : null
+  selectedPreviewHeight = previewQualityHeight(quality);
+  selectedPreviewIntent = {
+    play: !video.paused || Boolean(activePreviewAudioUrl && !audio.paused),
+    muted: Boolean(activePreviewAudioUrl ? audio.muted : video.muted)
   };
-  currentSnapshot = selectedSnapshot;
+  attemptedPreviewStreams = new Set();
+  persistPreviewDesiredQuality(quality.height);
   setQualityMenuOpen(false);
-  if (quality.has_audio) {
-    prepareSinglePreview(selectedSnapshot, generation, `Vista previa · ${quality.label}`, 'progressive', wasPlaying, wasMuted);
-  } else {
-    applySnapshotHeading({ title: selectedSnapshot.title, subtitle: `Vista previa adaptativa · ${quality.label}`, source: 'VISTA PREVIA' });
-    prepareDualPreview(selectedSnapshot, generation, wasPlaying, wasMuted);
+  void retrySelectedPreview(++loadGeneration);
+}
+
+async function retrySelectedPreview(generation, previousError = null) {
+  if (generation !== loadGeneration || onlinePreviewStage === 'failed') return;
+  try {
+    await loadDirectPreview(activePreviewUrl, generation);
+  } catch (error) {
+    showYoutubeManualFallback(activePreviewUrl, generation, previousError || error);
   }
-  renderQualityMenu();
 }
 
 function openQualityMenu() {
@@ -956,8 +950,7 @@ function scheduleFullscreenBackdropCapture() {
 function bindMediaElement(next) {
   const generation = ++mediaGeneration;
   activeMedia = next;
-  window.clearTimeout(previewRecoveryTimer);
-  previewRecoveryTimer = 0;
+  delete shell.dataset.previewBuffering;
   activePreviewAudioUrl = '';
   dualPreviewState = null;
   window.clearTimeout(youtubeFallbackTimer);
@@ -1018,28 +1011,20 @@ function isCurrentMediaBinding(element, generation = mediaGeneration) {
 function rememberPreviewPosition() {
   if (currentSource !== 'preview' || activeMedia !== video || video.ended) return;
   const position = Number(video.currentTime || 0);
-  if (Number.isFinite(position) && position > 0.5) previewResumeTime = position;
+  // A candidate that fails before metadata must not overwrite the previous
+  // playhead with the new element's initial zero. A usable stream may be at 0.
+  if (Number.isFinite(position) && (position > 0 || shell.dataset.playerState === 'ready')) previewResumeTime = position;
 }
 
 function restorePreviewPosition() {
   const position = Number(previewResumeTime || 0);
   const duration = Number(video.duration || 0);
-  if (!Number.isFinite(position) || position <= 0.5) return;
+  if (!Number.isFinite(position) || position <= 0) return;
   if (Number.isFinite(duration) && duration > 0 && position >= duration - 0.25) {
     previewResumeTime = 0;
     return;
   }
   try { video.currentTime = position; } catch {}
-  previewResumeTime = 0;
-}
-
-function schedulePreviewRecovery() {
-  if (currentSource !== 'preview' || video.paused || video.ended || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
-  window.clearTimeout(previewRecoveryTimer);
-  previewRecoveryTimer = window.setTimeout(() => {
-    if (currentSource !== 'preview' || video.paused || video.ended) return;
-    void video.play().catch(() => {});
-  }, 350);
 }
 
 async function startPlayback(element, generation = mediaGeneration, { allowMutedFallback = true } = {}) {
@@ -1170,6 +1155,7 @@ function prepareSinglePreview(snapshot, generation, reason = '', streamKind = 'p
     if (shouldPlay) void startPlayback(video, mediaBinding);
   }, { once: true });
   armPreviewStageTimeout(generation, lowQuality ? 'low' : 'progressive', 10000, () => {
+    if (retryPreviewHeight(generation, { code: 'PREVIEW_TIMEOUT' })) return;
     if (lowQuality) {
       showYoutubeManualFallback(activePreviewUrl, generation, { code: 'PREVIEW_TIMEOUT' });
       return;
@@ -1277,7 +1263,7 @@ async function startPreviewPlayback({ userInitiated = false } = {}) {
         } else {
           // A temporary/expired CDN audio URL must not restart the preview.
           // Keep the already-playing video at its current position.
-          disablePreviewAudioForCurrentBinding(state);
+          if (!retryPreviewHeight(state.generation, error)) disablePreviewAudioForCurrentBinding(state);
         }
       }
     }
@@ -1382,8 +1368,9 @@ async function loadDirectPreview(sourceUrl, generation, reason = '', streamKind 
   const progressive = { video: snapshot.progressive_stream_url, kind: 'progressive' };
   const low = { video: snapshot.low_progressive_stream_url, kind: 'low' };
   const adaptive = { video: snapshot.stream_url, audio: snapshot.audio_stream_url, kind: 'adaptive' };
-  const best = chooseInitialPreviewQuality(snapshot);
-  const qualities = [...(snapshot.qualities || [])];
+  const groups = groupPreviewQualities(snapshot.qualities);
+  const best = selectedPreviewHeight ? null : chooseInitialPreviewQuality(snapshot);
+  const qualities = selectedPreviewHeight ? (groups.get(selectedPreviewHeight) || []).slice() : [...groups.values()].flat();
   if (best) {
     const index = qualities.indexOf(best);
     if (index >= 0) qualities.splice(index, 1);
@@ -1395,7 +1382,7 @@ async function loadDirectPreview(sourceUrl, generation, reason = '', streamKind 
     kind: quality.has_audio ? 'progressive' : 'adaptive',
     quality
   }));
-  const options = streamKind === 'low' ? [low, progressive, adaptive, ...variants]
+  const options = selectedPreviewHeight ? variants : streamKind === 'low' ? [low, progressive, adaptive, ...variants]
     : reason === 'adaptive' ? [adaptive, ...variants, progressive, low]
       : [...variants, progressive, adaptive, low];
   const candidate = attemptedPreviewStreams.size < 3 ? selectPreviewAttempt(attemptedPreviewStreams, options) : null;
@@ -1427,13 +1414,13 @@ async function loadDirectPreview(sourceUrl, generation, reason = '', streamKind 
     });
     setTechnical(chosen.technical || {}, false);
     showLowPreviewNotice(chosen);
-    prepareDualPreview(chosen, generation);
+    prepareDualPreview(chosen, generation, selectedPreviewIntent?.play, selectedPreviewIntent?.muted);
     return;
   }
   const lowQuality = candidate.kind === 'low';
   naturalWidth = Number((lowQuality ? chosen.low_progressive_width : chosen.progressive_width) || chosen.width || 854);
   naturalHeight = Number((lowQuality ? chosen.low_progressive_height : chosen.progressive_height) || chosen.height || 480);
-  prepareSinglePreview(chosen, generation, quality ? `Vista previa · ${quality.label}` : '', candidate.kind);
+  prepareSinglePreview(chosen, generation, quality ? `Vista previa · ${quality.label}` : '', candidate.kind, selectedPreviewIntent?.play, selectedPreviewIntent?.muted);
 }
 
 function fallbackFromYoutube(sourceUrl, generation, nativeError) {
@@ -1442,8 +1429,25 @@ function fallbackFromYoutube(sourceUrl, generation, nativeError) {
   showYoutubeManualFallback(sourceUrl, generation, nativeError);
 }
 
+function retryPreviewHeight(generation, error) {
+  if (!selectedPreviewHeight || generation !== loadGeneration) return false;
+  if (onlinePreviewStage === 'quality-retrying') return true;
+  if (shell.dataset.playerState === 'ready') {
+    selectedPreviewIntent = {
+      play: !video.paused || Boolean(activePreviewAudioUrl && !audio.paused),
+      muted: Boolean(activePreviewAudioUrl ? audio.muted : video.muted)
+    };
+  }
+  rememberPreviewPosition();
+  clearPreviewStageTimeout();
+  onlinePreviewStage = 'quality-retrying';
+  void retrySelectedPreview(++loadGeneration, error);
+  return true;
+}
+
 async function fallbackFromProgressive(sourceUrl, generation, previousError = null) {
   if (generation !== loadGeneration || onlinePreviewStage === 'adaptive' || onlinePreviewStage === 'failed') return;
+  if (retryPreviewHeight(generation, previousError)) return;
   rememberPreviewPosition();
   onlinePreviewStage = 'adaptive';
   setState('Preparando reproducción…', 'Probando otro flujo disponible.', 'loading');
@@ -1457,6 +1461,7 @@ async function fallbackFromProgressive(sourceUrl, generation, previousError = nu
 
 async function fallbackFromLowProgressive(sourceUrl, generation, previousError = null) {
   if (generation !== loadGeneration || onlinePreviewStage === 'failed') return;
+  if (retryPreviewHeight(generation, previousError)) return;
   rememberPreviewPosition();
   onlinePreviewStage = 'low';
   setState('Preparando reproducción…', 'Probando otro flujo disponible.', 'loading');
@@ -1559,6 +1564,8 @@ async function loadPreview(url) {
   activeJobId = 0;
   previewNotice.hidden = true;
   previewResolution = null;
+  selectedPreviewHeight = 0;
+  selectedPreviewIntent = null;
   attemptedPreviewStreams = new Set();
   delete shell.dataset.playerNativeError;
   const generation = ++loadGeneration;
@@ -1750,7 +1757,7 @@ function updateTimeline() {
       // already playing. Do not restart the whole preview and repeat the
       // first seconds; keep the video position and continue without that
       // optional audio track.
-      disablePreviewAudioForCurrentBinding();
+      if (!retryPreviewHeight(loadGeneration, element.error)) disablePreviewAudioForCurrentBinding();
       return;
     }
     const online = currentSource === 'preview';
@@ -1798,9 +1805,21 @@ video.addEventListener('seeking', () => {
 ['stalled', 'waiting'].forEach((eventName) => {
   video.addEventListener(eventName, () => {
     if (previewNetworkState) previewNetworkState.stalls += 1;
-    schedulePreviewRecovery();
+    if (currentSource !== 'preview' || activeMedia !== video || video.paused || video.ended
+      || shell.dataset.playerState !== 'ready' || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    shell.dataset.previewBuffering = 'true';
+    if (activePreviewAudioUrl && !audio.paused) audio.pause();
   });
 });
+video.addEventListener('playing', () => {
+  if (!shell.dataset.previewBuffering) return;
+  delete shell.dataset.previewBuffering;
+  if (activePreviewAudioUrl) {
+    syncPreviewAudio(true);
+    void audio.play().catch(() => {});
+  }
+});
+video.addEventListener('pause', () => { delete shell.dataset.previewBuffering; });
 video.addEventListener('timeupdate', () => {
   syncPreviewAudio(false);
   samplePreviewNetworkCapacity();
@@ -2077,7 +2096,6 @@ window.addEventListener('beforeunload', () => {
   window.clearTimeout(refreshTimer);
   window.clearTimeout(youtubeFallbackTimer);
   window.clearTimeout(previewStageTimer);
-  window.clearTimeout(previewRecoveryTimer);
   window.clearInterval(youtubeTimelineTimer);
   [video, audio].forEach((element) => { element.pause(); element.removeAttribute('src'); element.load(); });
   youtubePlayer?.destroy?.();

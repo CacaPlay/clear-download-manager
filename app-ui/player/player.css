@@ -1393,3 +1393,25 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .player-ready .playe
   .player-playlist-item:active,
   .player-play:active { transform: none !important; }
 }
+
+/* Leave the last decoded frame and controls visible while the CDN buffers. */
+.player-preview-buffer-indicator {display:none}
+.player-shell[data-preview-buffering="true"] .player-preview-buffer-indicator {
+  display:block;
+  position:absolute;
+  z-index:2;
+  top:50%;
+  left:50%;
+  width:24px;
+  height:24px;
+  margin:-12px;
+  border:3px solid #fff6;
+  border-top-color:#fff;
+  border-radius:50%;
+  box-shadow:0 0 12px #0009;
+  pointer-events:none;
+  animation:player-state-spin .85s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .player-shell[data-preview-buffering="true"] .player-preview-buffer-indicator {animation:none}
+}

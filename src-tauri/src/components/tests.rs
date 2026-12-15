@@ -1755,6 +1755,49 @@ fn optional_test_engine_replaces_aria_pin_and_rejects_old_package() {
     assert!(next.set_test_torrent_pin(&digest, "0").is_err());
 }
 
+#[test]
+fn torrent_disk_usage_accepts_the_verified_engine_pin_without_allowing_unknown_files() {
+    let temp = tempdir().unwrap();
+    let legacy = fixture_pins();
+    let mut verified = legacy.clone();
+    verified
+        .set_test_torrent_pin(&sha256_bytes(b"engine"), "6")
+        .unwrap();
+    let versions = temp.path().join("versions");
+    for (name, runtime) in [
+        ("1.0.0-0123456789abcdef", RuntimeArtifact::Aria2),
+        ("2.0.0-0123456789abcdef", RuntimeArtifact::Libtorrent),
+    ] {
+        let path = versions.join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join(MANIFEST_NAME), "{}").unwrap();
+        fs::write(path.join(runtime.filename()), b"engine").unwrap();
+    }
+    assert_eq!(
+        managed_tree_bytes(
+            temp.path(),
+            ComponentId::TorrentEngine,
+            &legacy,
+            Some(&verified)
+        ),
+        Some(16)
+    );
+    fs::write(
+        versions.join("2.0.0-0123456789abcdef").join("user.txt"),
+        "keep",
+    )
+    .unwrap();
+    assert_eq!(
+        managed_tree_bytes(
+            temp.path(),
+            ComponentId::TorrentEngine,
+            &legacy,
+            Some(&verified)
+        ),
+        None
+    );
+}
+
 #[cfg(all(
     feature = "stable-libtorrent-component",
     not(feature = "qa-component-manager")

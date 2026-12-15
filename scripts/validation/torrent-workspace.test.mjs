@@ -78,3 +78,22 @@ test('only selected engine-backed files get a live localized priority control', 
   assert.match(html, /<option value="low" selected>Baja/);
   assert.doesNotMatch(torrentPanelMarkup('files', { ...details, priorityFingerprint: null }, 'en'), /<select/);
 });
+
+test('compact torrent workspace keeps Add in the queue toolbar and no repeated heading', () => {
+  const preferences = normalizePreferences({ section: 'torrents' });
+  const markup = renderZenSidebar({jobs: [], preferences, locale:'en'});
+  assert.doesNotMatch(markup, /<h1>Torrents<\/h1>/);
+  assert.match(markup, /class="dm-torrent-filters"[\s\S]*?data-dm-add-torrent[\s\S]*?dm-torrent-queue-scroll/);
+});
+
+test('torrent secondary actions remain reachable in a native disclosure', () => {
+  const preferences = normalizePreferences({ section: 'torrents' });
+  const markup = renderZenSidebar({jobs: [], preferences, locale: 'en'});
+  assert.match(markup, /<details class="dm-torrent-action-menu"><summary aria-label="[^"]+".*data-dm-torrent-folder.*data-dm-torrent-open-limits.*data-dm-delete-job.*<\/details>/);
+});
+
+test('verified piece map keeps reported ordering and rejects unknown or invalid maps', async () => {
+  const { torrentPieceMarkup } = await import('../../app-ui/download-manager/view/torrent-workspace.js');
+  assert.match(torrentPieceMarkup('20102','en'), /piece-2.*piece-0.*piece-1.*piece-0.*piece-2/);
+  for (const value of [undefined, '', '199', '0'.repeat(97)]) assert.equal(torrentPieceMarkup(value, 'en'), '');
+});

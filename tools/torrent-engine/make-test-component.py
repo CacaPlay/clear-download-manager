@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 import struct
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -21,7 +22,10 @@ def main():
     cli.add_argument("build_zip", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument("--github-env", type=Path)
+    cli.add_argument("--component-version", default=COMPONENT_VERSION)
     args = cli.parse_args()
+    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", args.component_version):
+        cli.error("component version must be a semantic version")
     metadata = json.loads(args.build_zip.with_suffix(".json").read_text(encoding="utf-8-sig"))
     if metadata["libtorrent_version"] != ENGINE_VERSION or metadata["target"] != "windows-x86_64":
         raise ValueError("wrong component input")
@@ -41,7 +45,7 @@ def main():
     manifest = {
         "schemaVersion": 1,
         "id": "torrent-engine",
-        "version": COMPONENT_VERSION,
+        "version": args.component_version,
         "capabilities": ["bittorrent"],
         "dependencies": [],
         "files": [{"artifact": "libtorrent", "name": ENGINE, "version": ENGINE_VERSION,
@@ -52,7 +56,7 @@ def main():
         package.writestr("component.json", json.dumps(manifest, separators=(",", ":")))
         package.writestr(ENGINE, binary)
     notes = {
-        "component_version": COMPONENT_VERSION,
+        "component_version": args.component_version,
         "libtorrent_version": ENGINE_VERSION,
         "component_bytes": args.output.stat().st_size,
         "component_sha256": sha(args.output.read_bytes()),

@@ -106,3 +106,37 @@ test('first-page search errors are not cached or mistaken for valid empty result
   assert.equal(runtimeState.unifiedComponentError, '');
   assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.title), ['Found']);
 });
+
+test('MediaTools installation resumes only the current suggestion query', async (t) => {
+  const original = [globalThis.window, globalThis.document];
+  t.after(() => { [globalThis.window, globalThis.document] = original; searchState.cache.clear(); });
+  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.document = { querySelector: () => null };
+  for (const changeQuery of [false, true]) {
+    const query = changeQuery ? 'old install query' : 'resume install query';
+    let finishInstall;
+    let installed = false;
+    const attempts = [];
+    const context = { async invoke(name, args) {
+      if (name === 'component_prompt_info') return { localTestPackage: true };
+      if (name === 'install_component_from_package') {
+        return new Promise(resolve => { finishInstall = () => { installed = true; resolve(true); }; });
+      }
+      if (name !== 'search_video_suggestions_page') return [];
+      attempts.push([args.query, args.offset]);
+      if (!installed) throw Error('CDM_MISSING_CAPABILITY:media-extraction');
+      return args.offset ? [] : [{ title: args.query, source_url: 'https://example.test/video' }];
+    } };
+    scheduleUnifiedSuggestions(context, { value: query });
+    const request = submitUnifiedInput(context, query);
+    await new Promise(setImmediate);
+    runtimeState.unifiedComponentPromptResolve?.(true);
+    await new Promise(setImmediate);
+    assert.equal(typeof finishInstall, 'function');
+    if (changeQuery) scheduleUnifiedSuggestions(context, { value: '' });
+    finishInstall();
+    await request;
+    assert.deepEqual(attempts, changeQuery ? [[query, 0]] : [[query, 0], [query, 0], [query, 10]]);
+    assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.title), changeQuery ? [] : [query]);
+  }
+});

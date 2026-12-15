@@ -115,7 +115,7 @@ export function unifiedSearchMarkup(context, variant = 'zen') {
       ${dmIcon('search', 24)}
       <input data-dm-unified-input value="${escapeHtml(query)}" placeholder="${placeholder}" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="dm-unified-suggestion-list" aria-expanded="${Boolean(context.unifiedFocused && query.trim())}" aria-activedescendant="${Number(context.unifiedActiveIndex) >= 0 ? `dm-suggestion-${Number(context.unifiedActiveIndex)}` : ''}" aria-label="Entrada universal de descarga">
       <button type="button" class="dm-unified-clear" data-dm-unified-clear aria-label="Limpiar" ${query ? '' : 'hidden'}>${dmIcon('x', 19)}</button>
-      <button type="button" class="dm-unified-submit" data-dm-unified-submit ${context.unifiedBusy ? 'disabled' : ''}>${context.unifiedBusy ? '<i></i><span>Analizando…</span>' : `${dmIcon('sparkles', 19)}<span>Analizar</span>`}</button>
+      <button type="button" class="dm-unified-submit" data-dm-unified-submit ${context.unifiedBusy ? 'disabled' : ''}>${context.unifiedBusy ? '<i></i><span>Analizando…</span>' : `<span>Analizar</span>`}</button>
     </div>
     ${unifiedDetectionMarkup(query)}
     ${unifiedSuggestionPanelMarkup(context, query)}

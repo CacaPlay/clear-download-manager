@@ -34,3 +34,19 @@ export function previewFailureMessage(kind, language, official) {
   const fallback = official ? (en ? 'You can open the official link.' : 'Puedes abrir el enlace oficial.') : '';
   return [messages[kind] || messages.internal, fallback].filter(Boolean).join(' ');
 }
+
+// Prefer a single muxed stream when available; it avoids a second network
+// request and a separately buffered audio clock.
+export function groupPreviewQualities(qualities) {
+  const groups = new Map();
+  for (const quality of qualities || []) {
+    const height = Number(quality?.height);
+    if (!quality?.url || !Number.isFinite(height) || height <= 0) continue;
+    if (!groups.has(height)) groups.set(height, []);
+    groups.get(height).push(quality);
+  }
+  for (const candidates of groups.values()) {
+    candidates.sort((left, right) => Number(Boolean(right.has_audio)) - Number(Boolean(left.has_audio)) || Number(Boolean(right.audio_url)) - Number(Boolean(left.audio_url)));
+  }
+  return new Map([...groups].sort(([left], [right]) => right - left));
+}

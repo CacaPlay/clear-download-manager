@@ -1,4 +1,4 @@
-import { torrentWorkspaceHeading, torrentWorkspaceMarkup } from './torrent-workspace.js';
+import { torrentWorkspaceMarkup } from './torrent-workspace.js';
 import { ZEN_NAV_ITEMS } from '../core/constants.js';
 import { escapeHtml, jobsForSection, regularDownloadJobs, sectionForLayout, selectedJob, statusCounts } from '../core/model.js';
 import { dmIcon, dmNavIcon } from './icons.js';
@@ -25,7 +25,7 @@ function zenSidebar(jobs, preferences, activeSection, context = {}) {
   return `<aside id="dm-main-navigation" class="dm-zen-nav ${collapsed ? 'is-collapsed' : ''}">
     <header class="dm-nav-brand">
       <img class="dm-brand-logo dm-brand-mark" data-cdm-brand-logo data-brand-icon-base="./app-ui/assets/brand" src="./app-ui/assets/brand/clear-download-manager-${brandIconVariant}.webp" alt="Clear Download Manager">
-      <div class="dm-nav-wordmark" aria-hidden="true"><strong>Clear Download</strong><small>Manager</small></div>
+      <div class="dm-nav-wordmark" aria-hidden="true"><strong>Clear Download<br>Manager</strong></div>
       <button type="button" class="dm-nav-toggle" data-dm-toggle="sidebar" data-dm-nav-toggle aria-controls="dm-main-navigation" aria-expanded="${!collapsed}" aria-label="${toggleLabel}" title="${toggleLabel}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M9 5v14"/></svg></button>
       <button type="button" class="dm-nav-close" data-dm-toggle="sidebar" data-dm-nav-close aria-controls="dm-main-navigation" aria-label="${closeLabel}" title="${closeLabel}">${dmIcon('x', 18)}</button>
     </header>
@@ -108,7 +108,7 @@ export function renderZenSidebar(context) {
   return `<section class="dm-root dm-zen-sidebar ${isNews ? 'is-news-surface' : ''} ${isTorrents ? 'is-torrent-surface' : ''} ${preferences.sidebarCollapsed ? 'has-collapsed-sidebar' : ''} ${preferences.inspectorCollapsed ? 'has-collapsed-inspector' : ''} ${preferences.compactRows ? 'is-compact' : ''} ${mobileSidebarOpen ? 'dm-mobile-sidebar-open' : ''} ${mobileInspectorOpen ? 'dm-mobile-inspector-open' : ''}">
     ${zenSidebar(downloads, preferences, activeSection, context)}
     <main class="dm-zen-main">
-       ${isTorrents ? `<div class="dm-mobile-nav-heading">${mobileNavigation}${torrentWorkspaceHeading(context.locale)}</div>` : isNews ? `<div class="dm-mobile-nav-news">${mobileNavigation}</div>` : `<header class="dm-zen-top">${mobileNavigation}${unifiedSearchMarkup(context, 'zen')}<div class="dm-zen-head-actions">${compactStatsMarkup(downloads)}</div>${downloadToolbarMarkup({ ...context, jobs: downloads, visible })}</header>`}
+       ${isTorrents ? `<div class="dm-mobile-nav-heading">${mobileNavigation}</div>` : isNews ? `<div class="dm-mobile-nav-news">${mobileNavigation}</div>` : `<header class="dm-zen-top">${mobileNavigation}${unifiedSearchMarkup(context, 'zen')}<div class="dm-zen-head-actions">${compactStatsMarkup(downloads)}</div>${downloadToolbarMarkup({ ...context, jobs: downloads, visible })}</header>`}
       <div class="dm-zen-content ${isNews ? 'dm-news-content' : ''}">${activeSection === 'downloads' || activeSection === 'queue' || activeSection === 'running' || activeSection === 'completed' || activeSection === 'history' || isNews || isTorrents ? '' : sectionHeading(activeSection, visible.length)}${content}</div>
     </main>
     ${isTorrents || (preferences.inspectorCollapsed && !mobileInspectorOpen) ? '' : selectedInspector(selected, preferences)}

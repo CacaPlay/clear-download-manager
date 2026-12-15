@@ -49,9 +49,9 @@
 .dm-host[data-dm-theme="dark"][data-dm-layout="command-center"] .dm-download-item:hover{background:var(--dm-surface-2)!important}
 
 /* 0.21.0 · resultados con miniatura grande y desplazamiento interno. */
-.dm-unified-suggestions{width:min(58rem,calc(100vw - 6rem))!important;max-height:min(44rem,78vh)!important}
-.dm-unified-suggestions>button{min-height:7.5rem!important;grid-template-columns:12rem minmax(0,1fr) auto!important;gap:1.1rem!important;padding:.8rem 1rem!important}
-.dm-unified-suggestions>button>span:first-child{width:12rem!important;height:6.75rem!important;aspect-ratio:16/9!important;border-radius:.68rem!important;overflow:hidden!important}
+.dm-unified-suggestions{width:100%!important;max-height:min(44rem,78vh)!important}
+.dm-unified-suggestions>button{min-height:0!important;grid-template-columns:minmax(0,clamp(4.5rem,32%,12rem)) minmax(0,1fr) auto!important;gap:.75rem!important;padding:.65rem .8rem!important}
+.dm-unified-suggestions>button>span:first-child{width:100%!important;height:auto!important;aspect-ratio:16/9!important;border-radius:.55rem!important;overflow:hidden!important}
 .dm-unified-suggestions>button>span:first-child img{width:100%!important;height:100%!important;object-fit:cover!important;display:block!important}
 .dm-unified-suggestions strong{font-size:1rem!important;line-height:1.35!important;white-space:normal!important;display:-webkit-box!important;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .dm-unified-suggestions>button>span:nth-child(2)>small{font-size:.86rem!important;line-height:1.35!important;white-space:normal!important}
@@ -2946,7 +2946,6 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 #app .dm-host[data-dm-theme="light"] .dm-unified-input-wrap {
   border-color: var(--border-control) !important;
 }
-#app .dm-host[data-dm-theme="light"] .dm-unified-input-wrap:has(input:focus-visible),
 #app .dm-host[data-dm-theme="light"] :is(.dm-zen-top, .dm-zen-toolbar-actions, .dm-add-split, .dm-modal, .dm-video-search-box)
   :is(button, select, textarea):focus-visible {
   outline: 2px solid var(--dm-accent-detail) !important;
@@ -2955,8 +2954,7 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 #app .dm-host[data-dm-theme="light"] .dm-add-menu-toggle:is(:hover,:focus-visible) { filter: none; }
 #app .dm-host[data-dm-theme="light"] .dm-add-menu-toggle:hover:not(:focus-visible) { outline: none; }
 @media (forced-colors: active) {
-  #app .dm-host[data-dm-theme="light"] .dm-unified-input-wrap:has(input:focus-visible),
-  #app .dm-host[data-dm-theme="light"] :is(.dm-zen-top, .dm-zen-toolbar-actions, .dm-add-split, .dm-modal, .dm-video-search-box)
+    #app .dm-host[data-dm-theme="light"] :is(.dm-zen-top, .dm-zen-toolbar-actions, .dm-add-split, .dm-modal, .dm-video-search-box)
     :is(button, select, textarea):focus-visible {
     outline-color: Highlight !important;
   }
@@ -2965,7 +2963,7 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
 /* The desktop rail keeps its collapsed hit areas; expansion gives the same
    controls labels, rather than swapping navigation trees or actions. */
 .dm-host > .dm-zen-sidebar {
-  --dm-rail-width: clamp(11.5rem, 12vw, 13rem);
+  --dm-rail-width: clamp(10.925rem, 11.4vw, 12.35rem);
   grid-template-columns: var(--dm-rail-width) minmax(0, 1fr) !important;
 }
 .dm-host > .dm-zen-sidebar.has-collapsed-sidebar { --dm-rail-width: 80px; }
@@ -2984,8 +2982,12 @@ html[data-motion-mode="system"][data-reduced-motion="true"] .dm-host .dm-theme-t
   overflow-wrap: anywhere;
   line-height: 1.18;
 }
-.dm-nav-wordmark strong { font-size: .87rem; }
-.dm-nav-wordmark small { color: var(--dm-muted) !important; font-size: .78rem !important; }
+.dm-host .dm-zen-nav .dm-nav-wordmark strong {
+  color: var(--dm-text);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -.02em;
+}
 .dm-host .dm-zen-nav > .dm-nav-brand .dm-nav-close {
   display: grid !important;
   place-items: center;

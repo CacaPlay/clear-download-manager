@@ -1224,3 +1224,40 @@ test('Windows size report accepts an NSIS-only bundle and an empty installed Cor
     if (!outputRootExisted && fs.readdirSync(outputRoot).length === 0) fs.rmdirSync(outputRoot);
   }
 });
+
+
+test('the unsigned stable upgrade rehearsal disables only updater artifact generation', () => {
+  const read = (file) => fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
+  const overlay = JSON.parse(read('src-tauri/tauri.stable-preflight.conf.json'));
+  const { $schema, ...configOverrides } = overlay;
+  assert.deepEqual(configOverrides, { bundle: { createUpdaterArtifacts: false } });
+  const stable = JSON.parse(read('src-tauri/tauri.conf.json'));
+  assert.equal(stable.bundle.createUpdaterArtifacts, 'v1Compatible');
+  assert.ok(stable.plugins.updater.pubkey);
+  const build = read('scripts/build-windows-beta.ps1');
+  assert.match(build, /if \(\$UnsignedPreflight -and \(-not \$StableLibtorrent -or \$TestInstaller -or/);
+  assert.match(build, /\$env:GITHUB_HEAD_REF -ne "release\/cdm-1\.1\.0-preflight"/);
+  assert.match(build, /if \(\$UnsignedPreflight\) \{\s*\$PreflightConfig = Join-Path[^\n]*tauri\.stable-preflight\.conf\.json/);
+  const quality = read('.github/workflows/quality.yml');
+  assert.match(quality, /build-windows-beta\.ps1[^\n]*-StableLibtorrent[^\n]*-UnsignedPreflight/);
+  for (const path of ['scripts/first-native-build.ps1', 'scripts/final-windows-build.ps1', '.github/workflows/release-windows.yml']) {
+    assert.doesNotMatch(read(path), /UnsignedPreflight|tauri\.stable-preflight\.conf\.json/);
+  }
+  assert.match(read('.github/workflows/release-windows.yml'), /secrets\.RELEASE_TAURI_SIGNING_PRIVATE_KEY/);
+});
+
+test('public v2 update retains signature and source gates without republishing old engines', () => {
+  const read = (file) => fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
+  const workflow = read('.github/workflows/release-windows.yml');
+  assert.match(workflow, /Verify deployed v2 catalog before signing the Windows app/);
+  assert.match(workflow, /fetch-published-v2\.ps1 -OutputDirectory output\/published-torrent-v2/g);
+  assert.match(workflow, /-SourceEvidenceOnly/);
+  assert.match(workflow, /--component-assets-dir output\/published-torrent-v2 --stable-v2/);
+  assert.match(workflow, /Signed v2 must be deployed on main and referenced by the exact tag/);
+  const fetch = read('tools/torrent-engine/fetch-published-v2.ps1');
+  assert.match(fetch, /verify-production --input \$catalog/);
+  assert.match(fetch, /Get-FileHash -LiteralPath \$checked/);
+  assert.ok(fetch.indexOf('verify-production --input') < fetch.indexOf('foreach ($name'));
+  const stable = read('scripts/final-windows-build.ps1');
+  assert.match(stable, /CDM_RELEASE_REQUIRE_V2[\s\S]+TAURI_SIGNING_PRIVATE_KEY[\s\S]+\$StableLibtorrent = \$true/);
+});

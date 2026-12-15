@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Clear Download Manager",
-  "version": "1.1.0",
+  "version": "1.1.5",
   "identifier": "lat.cacaplay.cacatools.downloadmanager",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -14,9 +14,9 @@
     "windows": [
       {
         "title": "Clear Download Manager",
-        "width": 1123,
-        "height": 714,
-        "minWidth": 1123,
+        "width": 1240,
+        "height": 740,
+        "minWidth": 1160,
         "minHeight": 714,
         "decorations": true,
         "resizable": true,

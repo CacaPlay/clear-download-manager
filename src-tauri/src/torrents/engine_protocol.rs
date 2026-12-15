@@ -33,6 +33,8 @@ pub(super) enum EngineEvent {
         seeders: Option<u32>,
         uploaded_bytes: Option<u64>,
         seeding: bool,
+        piece_map: Option<String>,
+        phase: Option<String>,
     },
     PriorityApplied {
         revision: u64,

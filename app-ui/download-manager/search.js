@@ -3,7 +3,7 @@ import { runtimeState, searchState, syncPreferences, UNIFIED_SUGGESTION_CACHE_LI
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
 import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { localizeDom } from '../modules/i18n/runtime.js';
-import { invokeWithOptionalComponent, requestComponentManagerInstall } from '../modules/components/optional-install.js';
+import { invokeWithOptionalComponent } from '../modules/components/optional-install.js';
 import { unifiedDetectionMarkup, unifiedSuggestionPanelMarkup } from './view/unified.js?v=0.45.1-runtime-20260903';
 function looksLikeUnifiedSource(value = '') {
   const input = String(value || '').trim();
@@ -137,14 +137,24 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10,
   const cacheKey = suggestionCacheKey(query, limit, offset);
   const cached = readCachedSuggestionPage(query, limit, offset);
   if (cached !== undefined) return cached;
-  let timeoutId;
-  const timeout = new Promise((_, reject) => {
-    timeoutId = window.setTimeout(() => reject(new Error('suggestion-timeout')), UNIFIED_SUGGESTION_TIMEOUT_MS);
-  });
-  // The query passed to the provider is trimmed; the input retains whitespace.
+  // This identity also guards the retry after installation completes.
   const isCurrent = () => requestId === runtimeState.unifiedRequestId;
   const invokePage = () => invokeWithOptionalComponent(
-    (command, args) => context.invoke?.(command, args),
+    async (command, args) => {
+      if (!isCurrent()) throw new Error('search_cancelled');
+      if (command !== 'search_video_suggestions_page') return context.invoke?.(command, args);
+      let timer;
+      try {
+        return await Promise.race([
+          context.invoke?.(command, args),
+          new Promise((_, reject) => {
+            timer = window.setTimeout(() => reject(new Error('suggestion-timeout')), UNIFIED_SUGGESTION_TIMEOUT_MS);
+          })
+        ]);
+      } finally {
+        window.clearTimeout(timer);
+      }
+    },
     'search_video_suggestions_page',
     { query, limit, offset },
     {
@@ -167,16 +177,6 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10,
           };
         })
         : false,
-      onInstallRequested: info => {
-        runtimeState.unifiedRequestId += 1;
-        runtimeState.unifiedComponentPromptResolve = null;
-        runtimeState.unifiedComponentPrompt = null;
-        runtimeState.unifiedComponentPromptAccepted = false;
-        runtimeState.unifiedComponentPromptDeclined = false;
-        runtimeState.unifiedComponentProgress = null;
-        runtimeState.unifiedComponentError = '';
-        return requestComponentManagerInstall(info.componentId);
-      },
       onProgress: progress => {
         if (!isCurrent()) return;
         runtimeState.unifiedComponentPrompt = null;
@@ -188,20 +188,16 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 10,
       }
     }
   );
-  try {
-    // Native search deduplicates equivalent in-flight calls. Keep UI callbacks
-    // (notably installation prompts) bound to this specific input request.
-    const response = await Promise.race([Promise.resolve(invokePage()), timeout]);
-    if (isCurrent() && !Array.isArray(response)) throw new Error("invalid search response");
-    const result = Array.isArray(response) ? response : [];
-    if (isCurrent()) {
-      searchState.cache.set(cacheKey, { value: result, expiresAt: Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS });
-      while (searchState.cache.size > UNIFIED_SUGGESTION_CACHE_LIMIT) searchState.cache.delete(searchState.cache.keys().next().value);
-    }
-    return result;
-  } finally {
-    window.clearTimeout(timeoutId);
+  // Consent and installation can take much longer than a search. Only the
+  // actual provider calls are timed, not the user's decision or the download.
+  const response = await invokePage();
+  if (isCurrent() && !Array.isArray(response)) throw new Error('invalid search response');
+  const result = Array.isArray(response) ? response : [];
+  if (isCurrent()) {
+    searchState.cache.set(cacheKey, { value: result, expiresAt: Date.now() + UNIFIED_SUGGESTION_CACHE_TTL_MS });
+    while (searchState.cache.size > UNIFIED_SUGGESTION_CACHE_LIMIT) searchState.cache.delete(searchState.cache.keys().next().value);
   }
+  return result;
 }
 
 function suggestionFailureMessage(error) {
@@ -271,6 +267,7 @@ async function drainUnifiedSuggestionRequest(request) {
     if (!stale) {
       runtimeState.unifiedSuggestionBusy = false;
       runtimeState.unifiedComponentPromptAccepted = false;
+      if (runtimeState.unifiedComponentProgress?.phase === 'done') runtimeState.unifiedComponentProgress = null;
       const liveInput = document.querySelector('[data-dm-unified-input]');
       if (liveInput && liveInput.value === query) paintUnifiedSearch(context, liveInput);
     }

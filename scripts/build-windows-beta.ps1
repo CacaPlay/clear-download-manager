@@ -2,6 +2,8 @@ param(
   [ValidateSet("nsis", "msi", "both")]
   [string]$Bundle = "nsis",
   [switch]$TestInstaller,
+  [switch]$StableLibtorrent,
+  [switch]$UnsignedPreflight,
   [switch]$SkipMediaRuntime,
   [switch]$SkipTests,
   [switch]$SkipRustGate
@@ -9,6 +11,14 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
+if ($TestInstaller -and $StableLibtorrent) {
+  throw "Stable libtorrent cannot be enabled for an isolated Test installer."
+}
+if ($UnsignedPreflight -and (-not $StableLibtorrent -or $TestInstaller -or
+    $env:GITHUB_ACTIONS -ne "true" -or $env:RUNNER_ENVIRONMENT -ne "github-hosted" -or
+    $env:GITHUB_EVENT_NAME -ne "pull_request" -or $env:GITHUB_HEAD_REF -ne "release/cdm-1.1.0-preflight")) {
+  throw "Unsigned preflight is only for the stable libtorrent upgrade rehearsal on its isolated GitHub pull request."
+}
 $Root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "powershell-hash-compat.ps1")
 $Package = Get-Content (Join-Path $Root "package.json") -Raw | ConvertFrom-Json
@@ -207,6 +217,16 @@ if ($TestInstaller) {
   }
   $TauriBuildArgs += @("--config", $TestConfig)
 }
+if ($StableLibtorrent) {
+  $TauriBuildArgs += @("--features", "stable-libtorrent-component")
+}
+if ($UnsignedPreflight) {
+  $PreflightConfig = Join-Path $Root "src-tauri\tauri.stable-preflight.conf.json"
+  if (-not (Test-Path -LiteralPath $PreflightConfig -PathType Leaf)) {
+    throw "Unsigned stable preflight configuration is missing."
+  }
+  $TauriBuildArgs += @("--config", $PreflightConfig)
+}
 $PreviousTestEdition = $env:CDM_TEST_EDITION
 try {
   $env:CDM_TEST_EDITION = if ($TestInstaller) { "1" } else { "0" }
@@ -250,6 +270,8 @@ $Report = [ordered]@{
   version = $Version
   buildId = $BuildId
   bundle = $Bundle
+  unsignedPreflight = [bool]$UnsignedPreflight
+  componentCatalogVersion = if ($StableLibtorrent) { 2 } else { 1 }
   sourceDirectory = $Root
   rust = Get-NativeVersion "rustc"
   cargo = Get-NativeVersion "cargo"

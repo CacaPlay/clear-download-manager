@@ -754,7 +754,18 @@ impl ComponentManager {
                     .map(|component| component.version.clone())
             })
         };
-        let mut status = match self.read_active(id) {
+        let active = self.read_active(id);
+        let reclaimable_bytes = managed_tree_bytes(
+            &self.component_root(id),
+            id,
+            &self.pins,
+            active
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .map(|(_, _, pins)| pins),
+        );
+        let mut status = match active {
             Ok(Some((directory, manifest, pins))) => {
                 match self.verify_directory(id, &directory, &manifest, &pins) {
                     Ok(()) => ComponentStatus {
@@ -837,7 +848,7 @@ impl ComponentManager {
             }
         }
         status.local_test_package_bytes = test_package_bytes;
-        status.reclaimable_bytes = managed_tree_bytes(&self.component_root(id), id, &self.pins);
+        status.reclaimable_bytes = reclaimable_bytes;
         status
     }
 
@@ -1465,8 +1476,10 @@ impl ComponentManager {
         if !component_root.exists() {
             return Ok(());
         }
+        let active = self.read_active(id).ok().flatten();
+        let active_pins = active.as_ref().map(|(_, _, pins)| pins);
         let (files, version_directories) =
-            inspect_managed_component_tree(&component_root, id, &self.pins)?;
+            inspect_managed_component_tree(&component_root, id, &self.pins, active_pins)?;
         for file in files {
             fs::remove_file(file)?;
         }
@@ -2246,8 +2259,13 @@ fn is_regular_file_without_reparse(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn managed_tree_bytes(path: &Path, id: ComponentId, pins: &RuntimePins) -> Option<u64> {
-    let (files, _) = inspect_managed_component_tree(path, id, pins).ok()?;
+fn managed_tree_bytes(
+    path: &Path,
+    id: ComponentId,
+    pins: &RuntimePins,
+    active_pins: Option<&RuntimePins>,
+) -> Option<u64> {
+    let (files, _) = inspect_managed_component_tree(path, id, pins, active_pins).ok()?;
     files.into_iter().try_fold(0_u64, |total, file| {
         let metadata = fs::symlink_metadata(file).ok()?;
         total.checked_add(metadata.len())
@@ -2258,6 +2276,7 @@ fn inspect_managed_component_tree(
     component_root: &Path,
     id: ComponentId,
     pins: &RuntimePins,
+    active_pins: Option<&RuntimePins>,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ComponentError> {
     reject_reparse_path(component_root)?;
     let root_metadata = fs::symlink_metadata(component_root)?;
@@ -2317,6 +2336,12 @@ fn inspect_managed_component_tree(
         .files_for(id)
         .iter()
         .map(|file| file.name.to_ascii_lowercase())
+        .chain(
+            active_pins
+                .into_iter()
+                .flat_map(|trusted| trusted.files_for(id))
+                .map(|file| file.name.to_ascii_lowercase()),
+        )
         .chain([
             MANIFEST_NAME.to_ascii_lowercase(),
             CATALOG_PROOF_NAME.to_ascii_lowercase(),

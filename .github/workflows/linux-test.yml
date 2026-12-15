@@ -2,7 +2,7 @@ name: Debian Test
 
 on:
   push:
-    branches: [test/cdm-linux]
+    branches: [test/cdm-linux, test/cdm-1.1.5]
 
 permissions:
   contents: read
@@ -113,6 +113,10 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/cdm-chromium-python"
           "$RUNNER_TEMP/cdm-chromium-python/bin/python" -m pip install --disable-pip-version-check --no-input playwright==1.62.0
+          CDM_PW_BINARY=/usr/bin/chromium "$RUNNER_TEMP/cdm-chromium-python/bin/python" \
+            scripts/validation/main-width-smoke.py
+          CDM_PW_BINARY=/usr/bin/chromium "$RUNNER_TEMP/cdm-chromium-python/bin/python" \
+            scripts/validation/online-preview-smoke.py
           install -d -o cdm-test -g cdm-test -m 700 "$RUNNER_TEMP/cdm-chromium-host"
           cp -a output/linux-extension-test/. "$RUNNER_TEMP/cdm-chromium-host/"
           chown -R cdm-test:cdm-test "$RUNNER_TEMP/cdm-chromium-host"

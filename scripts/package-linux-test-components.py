@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 MAX_FILE_BYTES = 256 * 1024 * 1024
 RULES = {
-    "torrent-engine": ("2.0.0", ["bittorrent"], [("libtorrent", "cdm-torrent-engine")]),
+    "torrent-engine": ("2.0.1", ["bittorrent"], [("libtorrent", "cdm-torrent-engine")]),
     "media-tools": (
         "1.0.1",
         ["media-extraction", "media-merge", "media-probe", "media-transcode", "js-runtime"],

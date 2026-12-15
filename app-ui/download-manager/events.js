@@ -11,7 +11,7 @@ import { runtimeState, syncPreferences } from './state.js';
 import { bindVirtualListScroll } from './live.js';
 import { dmIcon } from './view/icons.js';
 import { mountFloatingMenus } from './floating.js';
-import { invokeWithOptionalComponent, optionalComponentProgressLabel, requestComponentManagerInstall } from '../modules/components/optional-install.js';
+import { invokeWithOptionalComponent, optionalComponentProgressLabel } from '../modules/components/optional-install.js';
 import { runDocumentTransition } from '../modules/motion/coordinator.js';
 function changeUiScale(context, delta) {
   const next = Math.max(50, Math.min(130, Math.round((runtimeState.preferences.uiScale + delta) / 5) * 5));
@@ -207,7 +207,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   }, (id, status) => setDownloadJobStatus(context, id, status));
   if (!runtimeState.modal && runtimeState.torrentWorkspaceReturnFocus) {
     runtimeState.torrentWorkspaceReturnFocus = false;
-    root.querySelector('[data-dm-torrent-open-limits]')?.focus({ preventScroll: true });
+    root.querySelector('.dm-torrent-action-menu summary')?.focus({ preventScroll: true });
   }
   const openAdvancedDetails = (id) => {
     syncPreferences({ selectedJobId: id, inspectorTab: 'connections', inspectorCollapsed: false });
@@ -741,6 +741,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   // rows, sidebars and overlays are intentionally excluded.
   root.addEventListener('click', (event) => {
     if (event.target.closest?.('[data-dm-select-job],button,input,select,textarea,a,.dm-row-menu,.dm-inspector,.dm-settings-popover,.dm-category-menu')) return;
+    if (event.target.closest?.('.is-torrent-surface')) return;
     const blankMain = event.target === root || Boolean(event.target.closest?.('.dm-zen-main,.dm-zen-content,.dm-download-area'));
     const hasSelection = runtimeState.preferences.selectedJobId !== null || runtimeState.selectedJobIds.size > 0;
     if (!blankMain || !hasSelection) return;
@@ -1125,7 +1126,25 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     // Existing resolver decides whether to open media, torrent or direct prep.
     void submitUnifiedInput(context, url, rerender);
   }));
-  root.querySelectorAll('[data-dm-add-torrent]').forEach((button) => button.addEventListener('click', () => {
+  let openingTorrent = false;
+  root.querySelectorAll('[data-dm-add-torrent]').forEach((button) => button.addEventListener('click', async () => {
+    if (openingTorrent) return;
+    openingTorrent = true;
+    const verifyCapability = async (command, args) => {
+      if (command !== 'check_torrent_component') return context.invoke(command, args);
+      const info = await context.invoke('component_prompt_info', { capability: 'bittorrent' });
+      if (info?.installed === false) throw new Error('CDM_MISSING_CAPABILITY:bittorrent');
+      return info;
+    };
+    try {
+      await invokeWithOptionalComponent(verifyCapability, 'check_torrent_component', {});
+    } catch (error) {
+      if (error?.code !== 'CDM_OPTIONAL_COMPONENT_FLOW_STOP') context.onToast?.(String(error), 'error');
+      return;
+    } finally {
+      openingTorrent = false;
+    }
+    if (!root.isConnected || runtimeState.modal) return;
     syncPreferences({ section: 'torrents' });
     runtimeState.addMenuOpen = false;
     runtimeState.modal = 'torrent';
@@ -1146,12 +1165,15 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
       if (runtimeState.torrentBusy && runtimeState.torrentAdoption) void context.invoke?.('cancel_torrent_adoption')?.catch(() => {});
       resetTorrentReview(runtimeState);
     }
-    if (runtimeState.modal === 'video-search' && runtimeState.videoSearchPromptResolve) {
+    if (runtimeState.modal === 'video-search') {
+      runtimeState.videoSearchRequestId += 1;
       const resolvePrompt = runtimeState.videoSearchPromptResolve;
       runtimeState.videoSearchPromptResolve = null;
       runtimeState.videoSearchComponentPrompt = null;
       runtimeState.videoSearchBusy = false;
-      resolvePrompt(false);
+      runtimeState.videoSearchProgress = null;
+      runtimeState.videoSearchComponentError = '';
+      resolvePrompt?.(false);
     }
     runtimeState.modal = '';
     runtimeState.modalJobId = null;
@@ -1343,6 +1365,19 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   // Moving a node preserves direct action listeners while removing it from
   // clipped workspace ancestors.
   mountFloatingMenus(root);
+  root.querySelector('#dm-video-query')?.addEventListener('input', (event) => {
+    runtimeState.videoSearchQuery = event.currentTarget.value;
+    runtimeState.videoSearchRequestId += 1;
+    runtimeState.videoSearchPromptResolve?.(false);
+    runtimeState.videoSearchPromptResolve = null;
+    runtimeState.videoSearchComponentPrompt = null;
+    runtimeState.videoSearchPromptAccepted = false;
+    runtimeState.videoSearchProgress = null;
+    runtimeState.videoSearchComponentError = '';
+    runtimeState.videoSearchBusy = false;
+    runtimeState.videoSearchResults = [];
+    root.querySelector('.dm-search-results')?.replaceChildren();
+  });
   root.querySelector('#dm-video-query')?.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !runtimeState.videoSearchBusy) { event.preventDefault(); root.querySelector('[data-dm-run-video-search]')?.click(); }
   });
@@ -1363,7 +1398,10 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     runtimeState.videoSearchQuery = query; runtimeState.videoSearchBusy = true; rerenderNow();
     let declinedComponentPrompt = false;
     const searchPage = offset => invokeWithOptionalComponent(
-      (command, args) => context.invoke?.(command, args),
+      (command, args) => {
+        if (!isCurrent()) throw new Error('search_cancelled');
+        return context.invoke?.(command, args);
+      },
       'search_media_by_title_page',
       { query, limit: 15, offset },
       {
@@ -1385,19 +1423,6 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
             };
           })
           : false,
-        onInstallRequested: info => {
-          runtimeState.videoSearchRequestId += 1;
-          runtimeState.videoSearchPromptResolve = null;
-          runtimeState.videoSearchComponentPrompt = null;
-          runtimeState.videoSearchPromptAccepted = false;
-          runtimeState.videoSearchProgress = null;
-          runtimeState.videoSearchComponentError = '';
-          runtimeState.videoSearchBusy = false;
-          runtimeState.videoSearchPhase = '';
-          runtimeState.modal = '';
-          rerenderNow();
-          return requestComponentManagerInstall(info.componentId);
-        },
         onProgress: progress => {
           if (!isCurrent()) return;
           runtimeState.videoSearchComponentPrompt = null;
@@ -1499,6 +1524,7 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
     syncPreferences(patch);
     runtimeState.mobileSidebarOpen = false;
     runtimeState.rowMenuJobId = null;
+    if (section !== previousSection) runtimeState.unifiedFocused = false;
     if (section === 'news') context.onNewsOpened?.();
     if (context.onSection?.(section) === true) return;
     const renderSection = () => {

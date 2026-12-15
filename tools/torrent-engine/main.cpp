@@ -424,14 +424,35 @@ void run(const j::object& start) {
     std::uint64_t last_priority_revision = 0;
     auto seed_end = clock_type::time_point::max();
     auto report_at = clock_type::time_point::min();
-    const auto progress = [&](const lt::torrent_status& s) {
-        send({{"event","progress"},{"downloaded_bytes",s.total_wanted_done},{"total_bytes",s.has_metadata?j::value(s.total_wanted):j::value(nullptr)},
+    const auto progress = [&] {
+        // One cell per piece on small torrents, contiguous groups on larger ones.
+        const auto s = h.status(lt::torrent_handle::query_pieces
+                              | lt::torrent_handle::query_accurate_download_counters);
+        const auto& pieces = s.pieces;
+        const int count = pieces.size();
+        const int cells = std::min(count, 96);
+        std::string map;
+        map.reserve(cells);
+        for (int cell = 0; cell < cells; ++cell) {
+            const auto start = static_cast<int>(static_cast<std::int64_t>(cell) * count / cells);
+            const auto end = static_cast<int>(static_cast<std::int64_t>(cell + 1) * count / cells);
+            int present = 0;
+            for (int i = start; i < end; ++i)
+                if (pieces[lt::piece_index_t{i}]) ++present;
+            map.push_back(present == 0 ? '0' : present == end - start ? '2' : '1');
+        }
+        const char* phase = !s.has_metadata ? "metadata"
+            : (s.state == lt::torrent_status::checking_files || s.state == lt::torrent_status::checking_resume_data) ? "checking"
+            : s.is_finished ? "finished"
+            : s.download_payload_rate > 0 ? "receiving"
+            : s.num_peers == 0 ? "no_peers" : "waiting";
+        send({{"event","progress"},{"piece_map",map},{"phase",phase},{"downloaded_bytes",s.total_wanted_done},{"total_bytes",s.has_metadata?j::value(s.total_wanted):j::value(nullptr)},
               {"download_bps",s.download_payload_rate},{"upload_bps",s.upload_payload_rate},
               {"uploaded_bytes",s.total_payload_upload},{"peers",s.num_peers},
               {"seeders",std::max(0,s.num_seeds)},{"seeding",seed_seconds > 0 && seed_end != clock_type::time_point::max()}});
     };
     for (;;) {
-        const auto s = h.status();
+        const auto s = h.status(lt::status_flags_t{});
         if (s.errc) throw std::runtime_error("torrent_transfer_failed");
         if (incoming->stop) {
             h.pause();
@@ -472,13 +493,13 @@ void run(const j::object& start) {
             seed_end = now + std::chrono::seconds(seed_seconds);
         if (now >= seed_end) {
             h.pause();
-            progress(s);
+            progress();
             static_cast<void>(persist(session,h,resume_path));
             send({{"event","done"}});
             return;
         }
         if (now >= report_at) {
-            progress(s);
+            progress();
             report_at = now + 1s;
         }
         std::this_thread::sleep_for(150ms);

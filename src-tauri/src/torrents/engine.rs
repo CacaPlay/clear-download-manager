@@ -300,6 +300,8 @@ pub(super) fn run(db_path: &Path, executable: &Path, id: i64) -> Result<(), Stri
                         seeders,
                         uploaded_bytes,
                         seeding,
+                        piece_map,
+                        phase,
                     } => {
                         if status.is_some() {
                             continue;
@@ -312,7 +314,13 @@ pub(super) fn run(db_path: &Path, executable: &Path, id: i64) -> Result<(), Stri
                         }
                         expected_completion =
                             total_bytes.filter(|&total| total == downloaded_bytes);
-                        swarm.observe_libtorrent(peers, seeders, upload_bps, uploaded_bytes);
+                        swarm.observe_libtorrent(
+                            peers,
+                            seeders,
+                            upload_bps,
+                            uploaded_bytes,
+                            swarm::EngineTelemetry::from_report(piece_map, phase),
+                        );
                         if !sharing {
                             let update = total_bytes.filter(|&total| total > 0).map(|total| {
                                 Aria2ProgressUpdate {

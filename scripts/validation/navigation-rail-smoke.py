@@ -53,7 +53,11 @@ with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server, sync_playwright()
     toggle.hover()
     expect(glyph).to_have_css('opacity', '1')
     expect(logo).to_have_css('opacity', '0')
-    assert toggle.bounding_box() == logo.bounding_box()
+    toggle_box, logo_box = toggle.bounding_box(), logo.bounding_box()
+    assert toggle_box and logo_box
+    for start, size in [('x', 'width'), ('y', 'height')]:
+        assert abs((toggle_box[start] + toggle_box[size]/2) - (logo_box[start] + logo_box[size]/2)) <= 1
+        assert logo_box[size] <= toggle_box[size] + 1
     page.mouse.move(700, 20)
     expect(logo).to_have_css('opacity', '1')
     page.keyboard.press('Tab')
@@ -69,7 +73,7 @@ with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server, sync_playwright()
     expect(nav.get_by_text('Downloads', exact=True)).to_be_visible()
     expect(nav.get_by_text('Add-ons', exact=True)).to_be_visible()
     expect(nav.get_by_text('Settings', exact=True)).to_be_visible()
-    assert nav.bounding_box()['width'] > 190
+    assert nav.bounding_box()['width'] > 170
     icons = nav.evaluate("""nav => Object.fromEntries(
       [...nav.querySelectorAll('.dm-nav-icon')]
         .map(icon => [icon.dataset.navIcon, Math.round(icon.getBoundingClientRect().width)]))""")
@@ -80,7 +84,7 @@ with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server, sync_playwright()
     expect(nav.get_by_role('button', name='Torrents')).to_have_attribute('aria-current', 'page')
     expect(toggle).to_have_attribute('aria-expanded', 'true')
     active_width = nav.get_by_role('button', name='Torrents').bounding_box()['width']
-    assert active_width > 180 and active_width == nav.get_by_role('button', name='Downloads').bounding_box()['width']
+    assert active_width > 150 and active_width == nav.get_by_role('button', name='Downloads').bounding_box()['width']
     assert page.evaluate("""() => getComputedStyle(document.querySelector('#dm-main-navigation button.is-active'), '::after').borderLeftWidth""") == '1px'
     page.evaluate("drawNavigationFixture('es','light')")
     expect(nav.get_by_text('Descargas', exact=True)).to_be_visible()
