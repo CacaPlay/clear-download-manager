@@ -3,6 +3,7 @@ import os
 import subprocess
 from tempfile import TemporaryDirectory
 from pathlib import Path
+from urllib.parse import urlencode
 from playwright.sync_api import sync_playwright
 
 root = Path(__file__).resolve().parents[2] / 'dist'
@@ -66,4 +67,39 @@ with TemporaryDirectory(prefix='cdm-preview-test-') as test_dir, sync_playwright
     page.keyboard.press('Tab')
     page.wait_for_function("!document.querySelector('main').classList.contains('is-ui-idle')")
     print('PASS: clicking a control does not pin it when the pointer leaves')
+
+    # A non-YouTube provider must use the same CDM-owned chrome. An unavailable
+    # stream leaves explicit browser/close actions, not an interactive iframe.
+    for source, playable in [('https://www.pinterest.com/pin/1234/', True),
+                             ('https://www.tiktok.com/@fixture/video/1234', False)]:
+        tab = browser.new_page(locale='en-US')
+        tab.route('**/*', route)
+        tab.add_init_script("""window.cdmCommands = [];
+          window.__TAURI__={event:{listen:async()=>()=>{}},core:{invoke:async (name, args)=>{
+            window.cdmCommands.push([name,args]);
+            if (name==='resolve_online_embed') throw new Error('No embedded player in fixture');
+            if (name==='player_online_preview_snapshot') {
+              if (!new URLSearchParams(location.search).get('preview').includes('pinterest')) throw new Error('HTTP Error 403');
+              return { title:'Fixture', progressive_stream_url: location.origin+'/ok.mp4', progressive_width:320, progressive_height:180 };
+            }
+            return {};
+          }}};""")
+        tab.goto(base + '/app-ui/player/index.html?' + urlencode({'preview':source}))
+        if playable:
+            tab.wait_for_function("document.querySelector('video').currentTime > 0.5")
+            tab.keyboard.press('f')
+            tab.wait_for_function("document.querySelector('main').dataset.playerFullscreen === 'on'")
+            tab.keyboard.press('Escape')
+            tab.wait_for_function("document.querySelector('main').dataset.playerFullscreen === 'off'", timeout=2000)
+        else:
+            tab.wait_for_function("document.querySelector('main').dataset.playerMode === 'fallback'")
+            assert not tab.evaluate("cdmCommands.some(([name]) => name === 'open_external_url')")
+            tab.locator('[data-player-fallback]').click()
+            assert tab.evaluate("cdmCommands.some(([name,args]) => name === 'open_external_url' && args.url === new URLSearchParams(location.search).get('preview'))")
+        assert not tab.evaluate("cdmCommands.some(([name]) => name === 'resolve_online_embed')")
+        tab.mouse.move(600, 100)
+        tab.locator('[data-window-action=close]').click()
+        assert tab.evaluate("cdmCommands.some(([name,args]) => name === 'player_window_action' && args.action === 'close')")
+        tab.close()
+    print('PASS: Pinterest-shaped preview plays natively and Esc exits fullscreen; TikTok-shaped failure has a manual external link and a working close action')
     browser.close()

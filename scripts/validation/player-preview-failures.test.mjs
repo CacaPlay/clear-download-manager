@@ -41,3 +41,24 @@ test('qualities are grouped by resolution, preferring playable candidates and ke
   assert.deepEqual(groups.get(1080).map(quality => quality.url), ['combined', 'split', 'unsupported']);
   assert.deepEqual(groups.get(720).map(quality => quality.url), ['720']);
 });
+
+test('non-YouTube previews resolve native media without opening an embedded page', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { runInNewContext } = await import('node:vm');
+  const source = await readFile(new URL('../../app-ui/player/player.js', import.meta.url), 'utf8');
+  const entry = source.match(/^async function loadPreview\(url\) \{[\s\S]*?^\}/m)[0];
+  for (const reject of [false, true]) {
+    const calls = [];
+    const url = 'https://www.pinterest.com/pin/123/';
+    const c = {
+      activePreviewUrl: '', currentSource: '', refreshTimer: 0, loadGeneration: 0,
+      shell: {dataset:{}}, previewNotice: {}, window: {clearTimeout(){}},
+      youtubeVideoId: () => '', setState(){}, setInfoOpen(){}, setPlaylistPanelOpen(){},
+      applySnapshotHeading(){}, openOfficialOnlineEmbed: () => { calls.push('embed'); },
+      loadDirectPreview: async () => { calls.push('native'); if (reject) throw Error('HTTP Error 403'); },
+      showPreviewManualFallback: (original) => { assert.equal(original, url); calls.push('manual'); }
+    };
+    await runInNewContext(entry + '\nloadPreview(url)', {...c, url});
+    assert.deepEqual(calls, reject ? ['native', 'manual'] : ['native']);
+  }
+});

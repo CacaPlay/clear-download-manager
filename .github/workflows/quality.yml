@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, test/cdm-1.1.5]
+    branches: [main, test/cdm-1.1.5, test/next-preview]
 
 permissions:
   contents: read
@@ -122,7 +122,7 @@ jobs:
           cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --no-default-features --features microsoft-store
           if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store feature check failed.' }
       - name: Build and verify optional Test torrent engine
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/test/cdm-1.1.5'
+        if: github.event_name == 'pull_request' || (github.ref == 'refs/heads/test/cdm-1.1.5' || github.ref == 'refs/heads/test/next-preview')
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'cdm-libtorrent'
@@ -169,7 +169,7 @@ jobs:
         shell: pwsh
         run: ./scripts/build-windows-beta.ps1 -Bundle nsis -TestInstaller -SkipTests -SkipRustGate -SkipMediaRuntime
       - name: Package the isolated browser extension for CDM Test
-        if: (github.event_name == 'pull_request' && github.head_ref != 'release/cdm-1.1.0-preflight') || github.ref == 'refs/heads/test/cdm-1.1.5'
+        if: (github.event_name == 'pull_request' && github.head_ref != 'release/cdm-1.1.0-preflight') || (github.ref == 'refs/heads/test/cdm-1.1.5' || github.ref == 'refs/heads/test/next-preview')
         shell: pwsh
         run: |
           cargo build --manifest-path extension/native-host/Cargo.toml --release --locked --features test-host-name --target-dir output/windows-extension-test-build

@@ -73,7 +73,7 @@ assert.doesNotMatch(activePreviewRust, /bestvideo\[height<=1080\]\[ext=mp4\]/);
 assert.match(rustResolver, /fn preview_complete/);
 assert.match(rustResolver, /resolve_preview/);
 assert.match(rustPreview, /resolver::resolve_preview/);
-assert.match(player, /function showYoutubeManualFallback/);
+assert.match(player, /function showPreviewManualFallback/);
 assert.match(player, /open_external_url/);
 assert.doesNotMatch(player, /youtube-nocookie\.com\/embed/);
 assert.doesNotMatch(player, /openOfficialYoutubePreview/);

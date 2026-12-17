@@ -124,7 +124,6 @@ let youtubePlayer = null;
 let youtubeTimelineTimer = 0;
 let youtubeFallbackTimer = 0;
 let previewStageTimer = 0;
-let onlineEmbedPlatform = '';
 let activePreviewAudioUrl = '';
 let onlinePreviewStage = 'idle';
 let previewResolution = null;
@@ -750,7 +749,7 @@ async function retrySelectedPreview(generation, previousError = null) {
   try {
     await loadDirectPreview(activePreviewUrl, generation);
   } catch (error) {
-    showYoutubeManualFallback(activePreviewUrl, generation, previousError || error);
+    showPreviewManualFallback(activePreviewUrl, generation, previousError || error);
   }
 }
 
@@ -962,7 +961,6 @@ function bindMediaElement(next) {
   youtubeTimelineTimer = 0;
   youtubePlayer?.destroy?.();
   youtubePlayer = null;
-  onlineEmbedPlatform = '';
   setPlayerBackdrop('');
   youtubeFrame.hidden = true;
   youtubeFrame.removeAttribute('src');
@@ -1429,7 +1427,7 @@ async function loadDirectPreview(sourceUrl, generation, reason = '', streamKind 
 function fallbackFromYoutube(sourceUrl, generation, nativeError) {
   // A failure to obtain metadata is not a media error and supplies no
   // candidate to retry. The original reason is shown, with the official link.
-  showYoutubeManualFallback(sourceUrl, generation, nativeError);
+  showPreviewManualFallback(sourceUrl, generation, nativeError);
 }
 
 function retryPreviewHeight(generation, error) {
@@ -1471,16 +1469,24 @@ async function fallbackFromLowProgressive(sourceUrl, generation, previousError =
   try {
     await loadDirectPreview(sourceUrl, generation, '', 'low');
   } catch (error) {
-    showYoutubeManualFallback(sourceUrl, generation, previousError || error);
+    showPreviewManualFallback(sourceUrl, generation, previousError || error);
   }
 }
 
-function showYoutubeManualFallback(sourceUrl, generation, error) {
+function canOpenPreviewExternally(sourceUrl) {
+  try {
+    return ['http:', 'https:'].includes(new URL(sourceUrl).protocol);
+  } catch {
+    return false;
+  }
+}
+
+function showPreviewManualFallback(sourceUrl, generation, error) {
   if (generation !== loadGeneration) return;
   onlinePreviewStage = 'failed';
   clearPreviewStageTimeout();
   const failure = classifyPreviewFailure(error);
-  const official = Boolean(youtubeVideoId(sourceUrl));
+  const official = canOpenPreviewExternally(sourceUrl) && failure !== 'cancelled';
   bindMediaElement(video);
   shell.dataset.playerMode = 'fallback';
   shell.dataset.playerNativeError = failure;
@@ -1490,66 +1496,6 @@ function showYoutubeManualFallback(sourceUrl, generation, error) {
     'error',
     official
   );
-}
-
-async function openOfficialOnlineEmbed(sourceUrl, generation, previousError = null) {
-  const embed = await invokeWithTimeout('resolve_online_embed', { url: sourceUrl }, 10000);
-  if (generation !== loadGeneration) return;
-  const platform = String(embed?.platform || 'plataforma').trim() || 'plataforma';
-  const embedUrl = String(embed?.url || '').trim();
-  if (!embedUrl) throw new Error('La plataforma no devolvió una URL oficial de reproducción.');
-
-  bindMediaElement(video);
-  onlineEmbedPlatform = platform;
-  currentSnapshot = {
-    source: 'preview',
-    title: `${platform} · reproducción online`,
-    creator: platform,
-    width: 854,
-    height: 480,
-    technical: {}
-  };
-  applySnapshotHeading({
-    title: `${platform} · reproducción online`,
-    subtitle: `Reproductor oficial de ${platform}. La plataforma controla sus propios controles y calidad.`,
-    source: 'VISTA PREVIA'
-  });
-  setTechnical({}, false);
-  shell.dataset.playerMode = 'embed';
-  shell.dataset.playerEmbedPlatform = platform.toLowerCase();
-  shell.dataset.playerState = 'loading';
-  youtubeFrame.title = `Reproductor oficial de ${platform}`;
-  youtubeFrame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
-  youtubeFrame.hidden = false;
-  setControlsEnabled(false);
-  resizeForMedia(false);
-
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    let timeout = 0;
-    const onLoad = () => finish();
-    const onError = () => finish(new Error(`El reproductor oficial de ${platform} no pudo cargarse.`));
-    const finish = (error = null) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timeout);
-      youtubeFrame.removeEventListener('load', onLoad);
-      youtubeFrame.removeEventListener('error', onError);
-      error ? reject(error) : resolve();
-    };
-    timeout = window.setTimeout(() => {
-      finish(new Error(`El reproductor oficial de ${platform} tardó demasiado en responder.`));
-    }, 12000);
-    youtubeFrame.addEventListener('load', onLoad, { once: true });
-    youtubeFrame.addEventListener('error', onError, { once: true });
-    youtubeFrame.src = embedUrl;
-  });
-  if (generation !== loadGeneration) return;
-  shell.dataset.playerState = 'ready';
-  setControlsEnabled(false);
-  clearPlayerUiIdleTimer();
-  shell.classList.remove('is-ui-idle');
-  if (previousError) shell.dataset.playerDirectError = String(previousError?.message || previousError);
 }
 
 async function loadPreview(url) {
@@ -1593,19 +1539,11 @@ async function loadPreview(url) {
     }
     return;
   }
-  // Platform embeds are the reliable online path for TikTok, Instagram and
-  // Pinterest because their CDN URLs commonly require request headers that
-  // an HTMLVideoElement cannot attach. Use the official player first and
-  // retain the direct/progressive path below as a fallback.
-  try {
-    await openOfficialOnlineEmbed(sourceUrl, generation);
-    return;
-  } catch {}
   try {
     await loadDirectPreview(sourceUrl, generation, 'Vista previa progresiva');
   } catch (error) {
     if (generation !== loadGeneration) return;
-    showYoutubeManualFallback(sourceUrl, generation, error);
+    showPreviewManualFallback(sourceUrl, generation, error);
   }
 }
 
@@ -1775,7 +1713,7 @@ function updateTimeline() {
       return;
     }
     if (online) {
-      showYoutubeManualFallback(activePreviewUrl, loadGeneration, element.error);
+      showPreviewManualFallback(activePreviewUrl, loadGeneration, element.error);
       return;
     }
     setState(
@@ -1936,7 +1874,7 @@ fallbackButton.addEventListener('click', () => {
     void invoke('open_local_file', { path: currentSnapshot.local_path });
     return;
   }
-  if (currentSource === 'preview' && activePreviewUrl && youtubeVideoId(activePreviewUrl)) {
+  if (currentSource === 'preview' && canOpenPreviewExternally(activePreviewUrl)) {
     void invoke('open_external_url', { url: activePreviewUrl });
   }
 });
@@ -2056,6 +1994,11 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && shell.classList.contains('is-playlist-open')) { setPlaylistPanelOpen(false); return; }
   if (event.key === 'Escape' && shell.classList.contains('is-info-open')) { setInfoOpen(false); return; }
   if (event.key === 'Escape' && shell.classList.contains('is-compact-menu-open')) { setCompactMenuOpen(false); return; }
+  if (event.key === 'Escape' && shell.dataset.playerFullscreen === 'on') {
+    event.preventDefault();
+    void togglePlayerFullscreen().catch(() => {});
+    return;
+  }
   if (event.target instanceof HTMLInputElement && event.target !== timeline && event.target !== volume) return;
   if (event.code === 'Space') { event.preventDefault(); playButton.click(); }
   if (event.key === 'ArrowLeft') activeMedia.currentTime = Math.max(0, activeMedia.currentTime - 5);
