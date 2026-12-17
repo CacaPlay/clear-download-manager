@@ -113,7 +113,7 @@ pub(super) fn run_preview_attempt(
         .arg("--extractor-retries")
         .arg(extractor_retries)
         .arg("--format")
-        .arg("bestvideo[ext=mp4][vcodec^=avc1][protocol^=http]+bestaudio[ext=m4a][protocol^=http]/bestvideo[ext=mp4][protocol^=http]+bestaudio[protocol^=http]/bestvideo[ext=mp4][vcodec^=avc1][protocol^=http]+bestaudio[protocol^=http]/best[ext=mp4][protocol^=http][vcodec!=none][acodec!=none]/best[ext=webm][protocol^=http][vcodec!=none][acodec!=none]/best[protocol^=http][vcodec!=none][acodec!=none]")
+        .arg(preview_format_selector(parsed))
         .arg(parsed.as_str());
     command_output_with_timeout_cancelable_owned(
         &mut command,
@@ -123,13 +123,47 @@ pub(super) fn run_preview_attempt(
         operation,
     )
 }
+// Pinterest often omits codec labels on its downloadable MP4 despite
+// providing the video. Only try that direct MP4 after the usual known tracks.
+fn preview_format_selector(parsed: &Url) -> String {
+    let mut selector = String::from(
+        "bestvideo[ext=mp4][vcodec^=avc1][protocol^=http]+bestaudio[ext=m4a][protocol^=http]/bestvideo[ext=mp4][protocol^=http]+bestaudio[protocol^=http]/bestvideo[ext=mp4][vcodec^=avc1][protocol^=http]+bestaudio[protocol^=http]/best[ext=mp4][protocol^=http][vcodec!=none][acodec!=none]/best[ext=webm][protocol^=http][vcodec!=none][acodec!=none]/best[protocol^=http][vcodec!=none][acodec!=none]",
+    );
+    if media_host_is(parsed, "pinterest.com") || media_host_is(parsed, "pin.it") {
+        selector
+            .push_str("/best*[ext=mp4][protocol^=http][height>0][vcodec!=?none][has_drm!=?true]");
+    }
+    selector
+}
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use url::Url;
 
-use super::{configure_extractor_attempt, configure_session_arguments, MediaSessionOptions};
+use super::{
+    configure_extractor_attempt, configure_session_arguments, media_host_is, MediaSessionOptions,
+};
 use crate::{
     background_command, command_output_with_timeout_cancelable_owned, enable_available_js_runtime,
     WindowOperation,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unlabelled_mp4_is_only_a_last_resort_for_pinterest_preview() {
+        let generic =
+            preview_format_selector(&Url::parse("https://www.youtube.com/watch?v=123").unwrap());
+        for url in ["https://www.pinterest.com/pin/123", "https://pin.it/abc"] {
+            let pinterest = preview_format_selector(&Url::parse(url).unwrap());
+            assert!(pinterest.starts_with(&generic));
+            assert!(pinterest.ends_with(
+                "/best*[ext=mp4][protocol^=http][height>0][vcodec!=?none][has_drm!=?true]"
+            ));
+        }
+        assert!(!generic.contains("vcodec!=?none"));
+    }
+}

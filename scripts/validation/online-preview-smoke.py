@@ -102,4 +102,30 @@ with TemporaryDirectory(prefix='cdm-preview-test-') as test_dir, sync_playwright
         assert tab.evaluate("cdmCommands.some(([name,args]) => name === 'player_window_action' && args.action === 'close')")
         tab.close()
     print('PASS: Pinterest-shaped preview plays natively and Esc exits fullscreen; TikTok-shaped failure has a manual external link and a working close action')
+    switch = browser.new_page(locale='en-US')
+    switch.route('**/*', route)
+    switch.add_init_script("""window.cdmCommands = [];
+      window.__TAURI__={event:{listen:async()=>()=>{}},core:{invoke:async (name, args)=>{
+        window.cdmCommands.push([name,args]);
+        if (name==='player_media_snapshot') {
+          return {title:'Old local file', kind:'video', playable:true, local_path:'/old.mp4', local_url:location.origin+'/old.mp4'};
+        }
+        if (name==='player_online_preview_snapshot') {
+          return new Promise((_,reject)=>{ window.rejectNewPreview=reject; });
+        }
+        return {};
+      }}};""")
+    switch.goto(base+'/app-ui/player/index.html')
+    switch.evaluate('window.cdmPlayerLoadJob(1)')
+    switch.wait_for_function("document.querySelector('video').currentSrc.endsWith('/old.mp4')")
+    switch.evaluate("document.querySelector('video').play()")
+    switch.wait_for_function("document.querySelector('video').currentTime > 0.25")
+    switch.evaluate("window.cdmPlayerLoadPreview('https://www.pinterest.com/pin/1234/')")
+    switch.wait_for_function("typeof window.rejectNewPreview === 'function'")
+    assert switch.evaluate("document.querySelector('video').paused && !document.querySelector('video').getAttribute('src')"), 'previous file must stop while the new link resolves'
+    switch.evaluate("window.rejectNewPreview(new Error('certificate verify failed'))")
+    switch.wait_for_function("document.querySelector('main').dataset.playerNativeError === 'certificate'")
+    switch.locator('[data-player-fallback]').click()
+    assert switch.evaluate("cdmCommands.some(([name,args]) => name === 'open_external_url' && args.url.endsWith('/1234/')) && !cdmCommands.some(([name]) => name === 'open_local_file')")
+    print('PASS: switching from a local file stops it immediately; certificate failure offers the correct online link')
     browser.close()

@@ -1519,6 +1519,10 @@ async function loadPreview(url) {
   delete shell.dataset.playerNativeError;
   const generation = ++loadGeneration;
   window.clearTimeout(refreshTimer);
+  currentSnapshot = null;
+  activePreviewQualityId = '';
+  setQualityMenuOpen(false);
+  bindMediaElement(video);
   if (!sourceUrl) {
     setState('No hay un video para previsualizar', 'Analiza primero un enlace multimedia.', 'error');
     return;
@@ -1870,12 +1874,14 @@ qualityList?.addEventListener('click', (event) => {
 });
 
 fallbackButton.addEventListener('click', () => {
-  if (currentSnapshot?.source === 'local' && currentSnapshot?.local_path) {
-    void invoke('open_local_file', { path: currentSnapshot.local_path });
+  if (currentSource === 'preview') {
+    if (canOpenPreviewExternally(activePreviewUrl)) {
+      void invoke('open_external_url', { url: activePreviewUrl });
+    }
     return;
   }
-  if (currentSource === 'preview' && canOpenPreviewExternally(activePreviewUrl)) {
-    void invoke('open_external_url', { url: activePreviewUrl });
+  if (currentSnapshot?.source === 'local' && currentSnapshot?.local_path) {
+    void invoke('open_local_file', { path: currentSnapshot.local_path });
   }
 });
 revealButton?.addEventListener('click', () => {

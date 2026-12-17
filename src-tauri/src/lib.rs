@@ -767,17 +767,24 @@ fn mode_from_label(value: &str) -> (String, String) {
 }
 
 fn enable_available_js_runtime(command: &mut Command) {
-    enable_js_runtime(
+    configure_yt_dlp_runtime(
         command,
         available_deno_runtime().or_else(available_node_runtime),
     );
 }
 
 pub(crate) fn enable_js_runtime_path(command: &mut Command, path: Option<&Path>) {
-    enable_js_runtime(command, path.map(|path| format!("deno:{}", path.display())));
+    configure_yt_dlp_runtime(command, path.map(|path| format!("deno:{}", path.display())));
 }
 
-fn enable_js_runtime(command: &mut Command, runtime: Option<String>) {
+fn configure_yt_dlp_runtime(command: &mut Command, runtime: Option<String>) {
+    // Use the distribution's trust store for every yt-dlp operation when
+    // available, including when a managed network installs its own CA.
+    // Certificate verification remains enabled.
+    #[cfg(target_os = "linux")]
+    if Path::new("/etc/ssl/certs/ca-certificates.crt").is_file() {
+        command.args(["--compat-options", "no-certifi"]);
+    }
     if let Some(runtime) = runtime {
         command.arg("--js-runtimes").arg(runtime);
     }

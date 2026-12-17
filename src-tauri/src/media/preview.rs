@@ -439,7 +439,19 @@ fn build_preview_with_public_hosts(
         player_preview_audio_entry(&json).filter(|entry| browser_media_protocol(entry));
     let mut audio_stream =
         audio_entry.and_then(|entry| safe_stream(&first_string(entry, &["url"])));
-    let progressive = player_preview_progressive_entry(&json);
+    let progressive = player_preview_progressive_entry(&json).or_else(|| {
+        // The extractor provides a standalone MP4 without codec information.
+        // Let the native media element inspect its tracks; don't advertise
+        // unverified audio or extra qualities.
+        let pinterest = media_host_is(&parsed, "pinterest.com") || media_host_is(&parsed, "pin.it");
+        (pinterest
+            && first_string(&json, &["extractor_key"]).eq_ignore_ascii_case("Pinterest")
+            && browser_media_protocol(primary)
+            && first_string(primary, &["ext"]) == "mp4"
+            && first_string(primary, &["vcodec"]) != "none"
+            && player_u32(primary.get("height")).is_some_and(|height| height > 0))
+        .then_some(primary)
+    });
     let progressive_stream =
         progressive.and_then(|entry| safe_stream(&first_string(entry, &["url"])));
     let low_progressive = player_preview_low_progressive_entry(&json);
@@ -579,6 +591,32 @@ pub(crate) fn player_online_preview_snapshot_with_operation(
 mod browser_preview_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pinterest_can_try_a_public_direct_mp4_without_codec_metadata() {
+        let mut input = json!({
+            "title": "Pinterest sample",
+            "extractor_key": "Pinterest",
+            "url": "https://media.example.test/direct.mp4",
+            "format_id": "V_720P",
+            "protocol": "https",
+            "ext": "mp4",
+            "width": 720,
+            "height": 1280
+        });
+        let page = Url::parse("https://www.pinterest.com/pin/123/").unwrap();
+        let snapshot = build_preview_with_public_hosts(page.clone(), input.clone(), |_| true)
+            .expect("the native player can detect codecs itself");
+        assert_eq!(
+            snapshot.progressive_stream_url,
+            "https://media.example.test/direct.mp4"
+        );
+        assert!(snapshot.audio_stream_url.is_empty());
+        assert!(snapshot.qualities.is_empty());
+        assert!(build_preview_with_public_hosts(page.clone(), input.clone(), |_| false).is_err());
+        input["has_drm"] = json!(true);
+        assert!(build_preview_with_public_hosts(page, input, |_| true).is_err());
+    }
 
     #[test]
     fn rejected_optional_track_keeps_valid_public_native_alternative() {

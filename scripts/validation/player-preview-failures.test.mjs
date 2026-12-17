@@ -54,11 +54,48 @@ test('non-YouTube previews resolve native media without opening an embedded page
       activePreviewUrl: '', currentSource: '', refreshTimer: 0, loadGeneration: 0,
       shell: {dataset:{}}, previewNotice: {}, window: {clearTimeout(){}},
       youtubeVideoId: () => '', setState(){}, setInfoOpen(){}, setPlaylistPanelOpen(){},
+      bindMediaElement(){}, setQualityMenuOpen(){}, video: {},
       applySnapshotHeading(){}, openOfficialOnlineEmbed: () => { calls.push('embed'); },
       loadDirectPreview: async () => { calls.push('native'); if (reject) throw Error('HTTP Error 403'); },
       showPreviewManualFallback: (original) => { assert.equal(original, url); calls.push('manual'); }
     };
     await runInNewContext(entry + '\nloadPreview(url)', {...c, url});
     assert.deepEqual(calls, reject ? ['native', 'manual'] : ['native']);
+  }
+});
+
+test('an HTTPS certificate failure is different from a refusal by the video provider', () => {
+  assert.equal(classifyPreviewFailure('certificate verify failed: self-signed certificate in certificate chain'), 'certificate');
+  assert.equal(classifyPreviewFailure('[SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate'), 'certificate');
+});
+
+test('a stale local snapshot cannot divert an online preview fallback to a local file', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { runInNewContext } = await import('node:vm');
+  const source = await readFile(new URL('../../app-ui/player/player.js', import.meta.url), 'utf8');
+  const handler = source.match(/^fallbackButton\.addEventListener\('click', \(\) => \{[\s\S]*?^\}\);/m)[0];
+  const actions = [];
+  const click = (currentSource) => runInNewContext(handler, {
+    currentSource, currentSnapshot: {source: 'local', local_path: '/old.mp4'},
+    activePreviewUrl: 'https://www.pinterest.com/pin/123/',
+    fallbackButton: {addEventListener: (_, listener) => listener()},
+    invoke: (name) => actions.push(name),
+    canOpenPreviewExternally: () => true
+  });
+  click('preview');
+  click('local');
+  assert.deepEqual(actions, ['open_external_url', 'open_local_file']);
+});
+
+test('search, analysis, preview and downloads share the Linux trust policy for yt-dlp', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const rust = await readFile(new URL('../../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  const common = rust.match(/^fn configure_yt_dlp_runtime\([\s\S]*?^\}/m)?.[0];
+  assert.ok(common, 'a common yt-dlp configuration is required');
+  assert.match(common, /#\[cfg\(target_os = "linux"\)\]/);
+  assert.match(common, /no-certifi/);
+  assert.doesNotMatch(common, /no-check-certificate/);
+  for (const fn of ['enable_available_js_runtime', 'enable_js_runtime_path']) {
+    assert.match(rust.match(new RegExp('fn ' + fn + '\\([\\s\\S]*?^\\}', 'm'))[0], /configure_yt_dlp_runtime\(/);
   }
 });
