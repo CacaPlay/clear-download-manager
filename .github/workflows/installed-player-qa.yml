@@ -1,18 +1,24 @@
-name: Installed-player desktop capability
+name: Installed-player test on Windows
 
 on:
   push:
     branches: [test/installed-player-qa]
-    paths: [.github/workflows/installed-player-qa.yml]
+    paths: [.github/workflows/installed-player-qa.yml, 'scripts/qa-installed-player/**']
 
-permissions: {}
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   desktop:
     runs-on: windows-2025
-    timeout-minutes: 6
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - name: Verify native display and pointer input
+        id: desktop
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms
@@ -67,9 +73,55 @@ jobs:
               Write-Output "DESKTOP_BLOCKED: the window received no native click"
               return
             }
+            "ready=true" >> $env:GITHUB_OUTPUT
             Write-Output "DESKTOP_READY: captured the expected pixel and received real pointer input"
           } finally {
             $graphics.Dispose()
             $bitmap.Dispose()
             $form.Dispose()
+          }
+
+      - name: Fetch and verify the exact existing Test installer
+        if: steps.desktop.outputs.ready == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'cdm-installed-native-qa'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $archive = Join-Path $work 'cdm-test.zip'
+          curl.exe --fail --silent --show-error --location --max-time 40 -H "Authorization: Bearer $env:GH_TOKEN" -o $archive 'https://api.github.com/repos/CacaPlay/clear-download-manager/actions/artifacts/17083175017/zip'
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne '870bfd5294b1c316077a5f4254754103d7facfb7702461c3a751a554071922e7') {
+            throw 'Cannot verify the exact artifact from commit 816122d.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $work
+          $setup = @(Get-ChildItem (Join-Path $work 'windows-beta') -Filter '*TEST-816122d*x64-setup.exe' -File)
+          if ($setup.Count -ne 1) { throw 'Expected the exact Test installer once.' }
+          $declared = ((Get-Content "$($setup[0].FullName).sha256" -Raw).Trim() -split '\s+',2)[0]
+          if ($declared -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -LiteralPath $setup[0].FullName -Algorithm SHA256).Hash -ne $declared) { throw 'Installer hash mismatch.' }
+          "CDM_QA_DIR=$work" >> $env:GITHUB_ENV
+          "CDM_QA_SETUP=$($setup[0].FullName)" >> $env:GITHUB_ENV
+      - name: Test the installed native player without rebuilding
+        if: steps.desktop.outputs.ready == 'true'
+        shell: pwsh
+        run: |
+          $work = $env:CDM_QA_DIR
+          $install = Join-Path $work 'app'
+          $setup = Start-Process -FilePath $env:CDM_QA_SETUP -ArgumentList "/S /D=$install" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exited $($setup.ExitCode)" }
+          $programs = @(Get-ChildItem -LiteralPath $install -Filter 'clear-download-manager*.exe' -File)
+          if ($programs.Count -ne 1) { throw 'Cannot identify installed CDM Test executable.' }
+          $media = Join-Path $work 'flower.mp4'
+          $source = 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4'
+          curl.exe --fail --silent --show-error --location --max-time 25 -o $media $source
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $media -Algorithm SHA256).Hash -ne '0cd83d944a6ca7822b4a8306cecc60a36e859b041f6702c6a1ad9ead78924451') { throw 'Fixture unavailable or changed.' }
+          $db = Join-Path $env:APPDATA 'lat.cacaplay.cacatools.downloadmanager.test/clear-download-manager.sqlite3'
+          if (Test-Path -LiteralPath $db) { throw 'Expected a fresh disposable Test profile.' }
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=19322 --remote-debugging-address=127.0.0.1'
+          $app = Start-Process -FilePath $programs[0].FullName -WorkingDirectory $install -PassThru
+          try {
+            node scripts/qa-installed-player/windows-player.mjs $app.Id $db $media $source
+            if ($LASTEXITCODE -ne 0) { throw "Native QA exited $LASTEXITCODE" }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
           }
