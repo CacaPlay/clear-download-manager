@@ -1,0 +1,75 @@
+name: Installed-player desktop capability
+
+on:
+  push:
+    branches: [test/installed-player-qa]
+    paths: [.github/workflows/installed-player-qa.yml]
+
+permissions: {}
+
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Verify native display and pointer input
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System.Runtime.InteropServices;
+          public static class CdmQaPointer {
+              [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+              [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, nint extra);
+          }
+          '@
+          $form = [Windows.Forms.Form]::new()
+          $form.Text = 'CDM isolated desktop capability probe'
+          $form.StartPosition = 'CenterScreen'
+          $form.ClientSize = [Drawing.Size]::new(320, 200)
+          $form.BackColor = [Drawing.Color]::FromArgb(19, 159, 87)
+          $form.TopMost = $true
+          $clicked = [System.Runtime.CompilerServices.StrongBox[bool]]::new($false)
+          $form.Add_MouseDown({ $clicked.Value = $true }.GetNewClosure())
+          $bitmap = [Drawing.Bitmap]::new(1, 1)
+          $graphics = [Drawing.Graphics]::FromImage($bitmap)
+          try {
+            $form.Show()
+            $form.Activate()
+            for ($i = 0; $i -lt 10; $i++) {
+              [Windows.Forms.Application]::DoEvents()
+              Start-Sleep -Milliseconds 100
+            }
+            $point = $form.PointToScreen([Drawing.Point]::new(150, 100))
+            try {
+              $graphics.CopyFromScreen($point.X, $point.Y, 0, 0, $bitmap.Size)
+              $seen = $bitmap.GetPixel(0, 0)
+            } catch {
+              Write-Output "DESKTOP_BLOCKED: native screen capture failed"
+              return
+            }
+            if ([Math]::Abs($seen.R - 19) -gt 4 -or [Math]::Abs($seen.G - 159) -gt 4 -or [Math]::Abs($seen.B - 87) -gt 4) {
+              Write-Output "DESKTOP_BLOCKED: screenshot did not contain the visible probe window"
+              return
+            }
+            if (-not [CdmQaPointer]::SetCursorPos($point.X, $point.Y)) {
+              Write-Output "DESKTOP_BLOCKED: cannot move the native pointer"
+              return
+            }
+            [CdmQaPointer]::mouse_event(2, 0, 0, 0, 0)
+            [CdmQaPointer]::mouse_event(4, 0, 0, 0, 0)
+            for ($i = 0; $i -lt 20 -and -not $clicked.Value; $i++) {
+              [Windows.Forms.Application]::DoEvents()
+              Start-Sleep -Milliseconds 100
+            }
+            if (-not $clicked.Value) {
+              Write-Output "DESKTOP_BLOCKED: the window received no native click"
+              return
+            }
+            Write-Output "DESKTOP_READY: captured the expected pixel and received real pointer input"
+          } finally {
+            $graphics.Dispose()
+            $bitmap.Dispose()
+            $form.Dispose()
+          }
