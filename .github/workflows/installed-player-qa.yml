@@ -115,13 +115,27 @@ jobs:
           $source = 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4'
           curl.exe --fail --silent --show-error --location --max-time 25 -o $media $source
           if ($LASTEXITCODE -ne 0 -or (Get-FileHash $media -Algorithm SHA256).Hash -ne '0cd83d944a6ca7822b4a8306cecc60a36e859b041f6702c6a1ad9ead78924451') { throw 'Fixture unavailable or changed.' }
-          $db = Join-Path $env:APPDATA 'lat.cacaplay.cacatools.downloadmanager.test/clear-download-manager.sqlite3'
+          $roaming = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
+          $db = Join-Path $roaming 'lat.cacaplay.cacatools.downloadmanager.test/clear-download-manager.sqlite3'
           if (Test-Path -LiteralPath $db) { throw 'Expected a fresh disposable Test profile.' }
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=19322 --remote-debugging-address=127.0.0.1'
-          $app = Start-Process -FilePath $programs[0].FullName -WorkingDirectory $install -PassThru
+          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $work 'isolated-webview-profile'
+          $stdout = Join-Path $work 'stdout.txt'
+          $stderr = Join-Path $work 'stderr.txt'
+          $app = Start-Process -FilePath $programs[0].FullName -WorkingDirectory $install -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
           try {
             node scripts/qa-installed-player/windows-player.mjs $app.Id $db $media $source
-            if ($LASTEXITCODE -ne 0) { throw "Native QA exited $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) {
+              $app.Refresh()
+              if ($app.HasExited) { Write-Output "Exact installed CDM process exited: $($app.ExitCode)" }
+              else { Write-Output "Exact installed CDM alive: visible main window handle $($app.MainWindowHandle)" }
+              Write-Output "Test SQLite created: $(Test-Path -LiteralPath $db)"
+              Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+                Where-Object { $_.CommandLine -like "*$env:WEBVIEW2_USER_DATA_FOLDER*" } |
+                ForEach-Object { Write-Output "Isolated WebView2: process=$($_.ProcessId) debuggerFlag=$($_.CommandLine -match 'remote-debugging-port=19322')" }
+              Get-Content -LiteralPath $stdout, $stderr -Tail 15
+              throw "Native QA did not reach all assertions"
+            }
           } finally {
             if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
           }
