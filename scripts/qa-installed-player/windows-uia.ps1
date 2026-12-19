@@ -17,6 +17,7 @@ public static class CdmNative {
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint msg, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
@@ -84,6 +85,16 @@ function Capture([Windows.Rect]$Box, [string]$Name) {
     return $score
   } finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
+function Desktop-Image([IntPtr]$Window, [string]$Name) {
+  $bounds = [Windows.Forms.Screen]::FromHandle($Window).Bounds
+  $bitmap = [Drawing.Bitmap]::new($bounds.Width,$bounds.Height)
+  $graphics = [Drawing.Graphics]::FromImage($bitmap)
+  try {
+    $graphics.CopyFromScreen($bounds.X,$bounds.Y,0,0,$bounds.Size)
+    $bitmap.Save((Join-Path $Evidence "$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
+  } finally { $graphics.Dispose(); $bitmap.Dispose() }
+  Write-Output "WINDOW_GEOMETRY $Name screen=$bounds player=$(Window-Box $Window)"
+}
 function Window-Box([IntPtr]$Window) {
   return $ae::FromHandle($Window).Current.BoundingRectangle
 }
@@ -125,42 +136,61 @@ try {
   $app = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
   $main = Wait-For 'CDM main window did not focus after restart' { Foreground $app.Id }
   $player = Open-Player $main $app.Id
-  $initialBox = Window-Box $player
-  Input-At $player $initialBox 0 .42 .49
-  Start-Sleep -Milliseconds 350
-  $max = Wait-For 'Maximize or restore not exposed' { Find-Exact $player @('Maximize or restore','Maximizar o restaurar') }
-  Input-At $player $max.Current.BoundingRectangle 1
-  Start-Sleep -Milliseconds 550
-  if (-not [CdmNative]::IsZoomed($player)) {
-    $actual = Window-Box $player
-    Write-Output "MAXIMIZE_CLICK_NOT_VERIFIED: HWND=$player initial=$initialBox actual=$actual"
-    if ([CdmNative]::GetForegroundWindow() -ne $player) { throw 'QA_BLOCKED: player lost focus after Maximize click' }
-    [void][CdmNative]::ShowWindowAsync($player,3)
-    Write-Output 'Checking hover in a window maximized by Windows; the app Maximize button itself is not verified.'
+  $hoverFailure = $null
+  try {
+    $initialBox = Window-Box $player
+    Input-At $player $initialBox 0 .42 .49
+    Start-Sleep -Milliseconds 350
+    $max = Wait-For 'Maximize or restore not exposed' { Find-Exact $player @('Maximize or restore','Maximizar o restaurar') }
+    Input-At $player $max.Current.BoundingRectangle 1
+    Start-Sleep -Milliseconds 550
+    if (-not [CdmNative]::IsZoomed($player)) {
+      $actual = Window-Box $player
+      Write-Output "MAXIMIZE_CLICK_NOT_VERIFIED: HWND=$player initial=$initialBox actual=$actual"
+      if ([CdmNative]::GetForegroundWindow() -ne $player) { throw 'QA_BLOCKED: player lost focus after Maximize click' }
+      [void][CdmNative]::ShowWindowAsync($player,3)
+      Write-Output 'Checking hover in a window maximized by Windows; the app Maximize button itself is not verified.'
+    }
+    [void](Wait-For 'Win32 did not report the player maximized' { [CdmNative]::IsZoomed($player) })
+    $box = Window-Box $player
+    Input-At $player $box 0 .42 .49
+    $close = Wait-For 'Close not exposed in maximized player' { Find-Exact $player @('Close','Cerrar') }
+    $closeBox = $close.Current.BoundingRectangle
+    Write-Output "CLOSE_RECT $closeBox"
+    Desktop-Image $player 'desktop-before-idle'
+    $before = Capture $closeBox 'close-visible'
+    Start-Sleep -Milliseconds 2600
+    Desktop-Image $player 'desktop-idle'
+    $hidden = Capture $closeBox 'close-idle'
+    Input-At $player $box 0 .55 .49
+    Start-Sleep -Milliseconds 450
+    Desktop-Image $player 'desktop-after-motion'
+    $shown = Capture $closeBox 'close-after-mouse-motion'
+    Write-Output "CLOSE_GLYPH visible=$before idle=$hidden restored=$shown"
+    if ($before -lt 8 -or $hidden -gt ($before / 2) -or $shown -lt ($before * .75)) {
+      throw 'QA_BLOCKED: image measurements did not establish the close glyph hiding and returning; inspect evidence'
+    }
+    if (-not [CdmNative]::IsZoomed($player) -or -not (Window-Box $player).Equals($box)) { throw 'QA_BLOCKED: player geometry changed' }
+    Input-At $player $closeBox 1
+    [void](Wait-For 'Close did not remove the exact player window while keeping CDM open' { -not [CdmNative]::IsWindow($player) -and [CdmNative]::IsWindow($main) })
+    Write-Output 'PASS_MAXIMIZED_CLOSE: real pointer restored Close and closed the maximized player without resizing'
+  } catch {
+    $hoverFailure = $_
+    Write-Output "MAXIMIZED_ASSERTION_UNVERIFIED: $($_.Exception.Message)"
+    # Close via Win32 only to reset the window; never count it as a Close-button pass.
+    if ([CdmNative]::IsWindow($player)) {
+      [void][CdmNative]::PostMessage($player,16,[UIntPtr]::Zero,[IntPtr]::Zero)
+    }
   }
-  [void](Wait-For 'Win32 did not report the player maximized' { [CdmNative]::IsZoomed($player) })
-  $box = Window-Box $player
-  Input-At $player $box 0 .42 .49
-  $close = Wait-For 'Close not exposed in maximized player' { Find-Exact $player @('Close','Cerrar') }
-  $closeBox = $close.Current.BoundingRectangle
-  $before = Capture $closeBox 'close-visible'
-  Start-Sleep -Milliseconds 2600
-  $hidden = Capture $closeBox 'close-idle'
-  Input-At $player $box 0 .55 .49
-  Start-Sleep -Milliseconds 450
-  $shown = Capture $closeBox 'close-after-mouse-motion'
-  Write-Output "CLOSE_GLYPH visible=$before idle=$hidden restored=$shown"
-  if ($before -lt 8 -or $hidden -gt ($before / 2) -or $shown -lt ($before * .75)) {
-    throw 'QA_BLOCKED: image measurements did not establish the close glyph hiding and returning; inspect evidence'
-  }
-  if (-not [CdmNative]::IsZoomed($player) -or -not (Window-Box $player).Equals($box)) { throw 'QA_BLOCKED: player geometry changed' }
-  Input-At $player $closeBox 1
-  [void](Wait-For 'Close did not remove the exact player window while keeping CDM open' { -not [CdmNative]::IsWindow($player) -and [CdmNative]::IsWindow($main) })
-  Write-Output 'PASS_MAXIMIZED_CLOSE: real pointer restored Close and closed the maximized player without resizing'
   [void](Wait-For 'main window did not regain focus after Close' { (Foreground $app.Id) -eq $main })
   $player = Open-Player $main $app.Id
   $box = Window-Box $player
   Input-At $player $box 0 .45 .46
+  if ([CdmNative]::IsZoomed($player)) {
+    [void][CdmNative]::ShowWindowAsync($player,9)
+    [void](Wait-For 'restored player was not ready for the independent Esc test' { -not [CdmNative]::IsZoomed($player) })
+    Input-At $player (Window-Box $player) 0 .43 .48
+  }
   if (Is-Full $player) { throw 'QA_BLOCKED: window already covers the whole monitor before fullscreen' }
   $full = Wait-For 'Full screen control not exposed' { Find-Exact $player @('Full screen','Fullscreen','Pantalla completa') }
   Input-At $player $full.Current.BoundingRectangle 1
@@ -170,6 +200,7 @@ try {
   [CdmNative]::keybd_event(27,0,2,[UIntPtr]::Zero)
   [void](Wait-For 'physical Escape did not leave fullscreen with the player still open' { [CdmNative]::IsWindow($player) -and -not (Is-Full $player) })
   Write-Output 'PASS_FULLSCREEN_ESCAPE: physical Escape exited native player fullscreen'
+  if ($hoverFailure) { throw $hoverFailure }
 } catch {
   # Screenshots and the accessibility tree contain only the disposable test app.
   try { Save-Names $main 'main-uia'; Save-Names $player 'player-uia' } catch { Write-Warning 'Could not collect UI Automation diagnostics.' }
