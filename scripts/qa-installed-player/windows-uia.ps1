@@ -1,0 +1,166 @@
+param(
+  [Parameter(Mandatory=$true)][string]$Program,
+  [Parameter(Mandatory=$true)][string]$Db,
+  [Parameter(Mandatory=$true)][string]$Media,
+  [Parameter(Mandatory=$true)][string]$Source,
+  [Parameter(Mandatory=$true)][string]$Evidence
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing,System.Windows.Forms
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class CdmNative {
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+}
+'@
+[void][CdmNative]::SetProcessDPIAware()
+New-Item -ItemType Directory -Path $Evidence | Out-Null
+$ae = [Windows.Automation.AutomationElement]
+$desc = [Windows.Automation.TreeScope]::Descendants
+function Wait-For([string]$Label, [scriptblock]$Check, [int]$Seconds = 18) {
+  $end = [DateTime]::UtcNow.AddSeconds($Seconds)
+  do {
+    try { $found = & $Check; if ($found) { return $found } }
+    catch [Windows.Automation.ElementNotAvailableException] {}
+    Start-Sleep -Milliseconds 200
+  } while ([DateTime]::UtcNow -lt $end)
+  throw "QA_BLOCKED: $Label"
+}
+function Foreground([int]$AppId) {
+  $w = [CdmNative]::GetForegroundWindow()
+  [uint32]$owner = 0
+  [void][CdmNative]::GetWindowThreadProcessId($w, [ref]$owner)
+  if ($owner -eq $AppId) { return $w }
+}
+function Find-Exact([IntPtr]$Window, [string[]]$Names) {
+  $root = $ae::FromHandle($Window)
+  foreach ($name in $Names) {
+    $cond = [Windows.Automation.PropertyCondition]::new($ae::NameProperty, $name)
+    foreach ($element in $root.FindAll($desc,$cond)) {
+      if (-not $element.Current.BoundingRectangle.IsEmpty -and -not $element.Current.IsOffscreen) { return $element }
+    }
+  }
+}
+function Save-Names([IntPtr]$Window, [string]$Name) {
+  if ($Window -eq [IntPtr]::Zero -or -not [CdmNative]::IsWindow($Window)) { return }
+  $root = $ae::FromHandle($Window)
+  $root.FindAll($desc,[Windows.Automation.Condition]::TrueCondition) |
+    ForEach-Object { '{0}: {1}' -f $_.Current.ControlType.ProgrammaticName,$_.Current.Name } |
+    Set-Content -LiteralPath (Join-Path $Evidence "$Name.txt")
+}
+function Input-At([IntPtr]$Window, [Windows.Rect]$Box, [int]$Clicks = 0, [double]$X = .5, [double]$Y = .5) {
+  if ([CdmNative]::GetForegroundWindow() -ne $Window) { throw 'QA_BLOCKED: target window no longer focused' }
+  if (-not [CdmNative]::SetCursorPos([int]($Box.X+$X*$Box.Width),[int]($Box.Y+$Y*$Box.Height))) { throw 'QA_BLOCKED: pointer could not move' }
+  for ($i=0; $i -lt $Clicks; $i++) {
+    [CdmNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    [CdmNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    if ($Clicks -gt 1) { Start-Sleep -Milliseconds 65 }
+  }
+}
+function Capture([Windows.Rect]$Box, [string]$Name) {
+  $size = [Drawing.Size]::new([int]$Box.Width,[int]$Box.Height)
+  $bitmap = [Drawing.Bitmap]::new($size.Width,$size.Height)
+  $graphics = [Drawing.Graphics]::FromImage($bitmap)
+  try {
+    $graphics.CopyFromScreen([int]$Box.X,[int]$Box.Y,0,0,$size)
+    $bitmap.Save((Join-Path $Evidence "$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
+    # The close glyph is white and centered. Count only its inner region.
+    $score = 0
+    for ($y=[int]($size.Height*.3); $y -lt [int]($size.Height*.7); $y++) {
+      for ($x=[int]($size.Width*.3); $x -lt [int]($size.Width*.7); $x++) {
+        $p = $bitmap.GetPixel($x,$y)
+        if ($p.R -gt 170 -and $p.G -gt 170 -and $p.B -gt 170) { $score++ }
+      }
+    }
+    return $score
+  } finally { $graphics.Dispose(); $bitmap.Dispose() }
+}
+function Window-Box([IntPtr]$Window) {
+  return $ae::FromHandle($Window).Current.BoundingRectangle
+}
+function Is-Full([IntPtr]$Window) {
+  $r = Window-Box $Window
+  $s = [Windows.Forms.Screen]::FromHandle($Window).Bounds
+  return ([Math]::Abs($r.Left-$s.Left) -le 2 -and [Math]::Abs($r.Top-$s.Top) -le 2 -and
+    [Math]::Abs($r.Right-$s.Right) -le 2 -and [Math]::Abs($r.Bottom-$s.Bottom) -le 2)
+}
+function Open-Player([IntPtr]$Main,[int]$AppId) {
+  $row = Wait-For 'fixture row is not exposed to Windows UI Automation' { Find-Exact $Main @('Installed CDM fixture') }
+  Input-At $Main $row.Current.BoundingRectangle 2
+  $target = Wait-For 'double-click did not open the chooser or player' {
+    $candidate = Foreground $AppId
+    if ($candidate -and $candidate -ne $Main) { return $candidate }
+    if (Find-Exact $Main @('Just once','Solo una vez')) { return $Main }
+  }
+  $choice = Find-Exact $target @('Built-in player','Reproductor integrado')
+  if ($choice) {
+    Input-At $target $choice.Current.BoundingRectangle 1
+    $once = Wait-For 'chooser Just once button was not exposed' { Find-Exact $target @('Just once','Solo una vez') }
+    Input-At $target $once.Current.BoundingRectangle 1
+  }
+  return Wait-For 'the installed player did not become the foreground window' {
+    $candidate = Foreground $AppId
+    if ($candidate -and $candidate -ne $Main -and (Find-Exact $candidate @('Maximize or restore','Maximizar o restaurar'))) { return $candidate }
+  }
+}
+$app = $null
+$main = [IntPtr]::Zero
+$player = [IntPtr]::Zero
+try {
+  $app = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
+  [void](Wait-For 'disposable Test database is not ready' { if ((Test-Path -LiteralPath $Db) -and (Foreground $app.Id)) { $true } })
+  Stop-Process -Id $app.Id -Force
+  $app.WaitForExit()
+  & python scripts/qa-installed-player/windows-native.py seed $Db $Media $Source
+  if ($LASTEXITCODE -ne 0) { throw 'QA_BLOCKED: fixture seed failed' }
+  $app = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
+  $main = Wait-For 'CDM main window did not focus after restart' { Foreground $app.Id }
+  $player = Open-Player $main $app.Id
+  $max = Wait-For 'Maximize or restore not exposed' { Find-Exact $player @('Maximize or restore','Maximizar o restaurar') }
+  Input-At $player $max.Current.BoundingRectangle 1
+  [void](Wait-For 'Win32 did not report the player maximized' { [CdmNative]::IsZoomed($player) })
+  $box = Window-Box $player
+  Input-At $player $box 0 .42 .49
+  $close = Wait-For 'Close not exposed in maximized player' { Find-Exact $player @('Close','Cerrar') }
+  $closeBox = $close.Current.BoundingRectangle
+  $before = Capture $closeBox 'close-visible'
+  Start-Sleep -Milliseconds 2600
+  $hidden = Capture $closeBox 'close-idle'
+  Input-At $player $box 0 .55 .49
+  Start-Sleep -Milliseconds 450
+  $shown = Capture $closeBox 'close-after-mouse-motion'
+  Write-Output "CLOSE_GLYPH visible=$before idle=$hidden restored=$shown"
+  if ($before -lt 8 -or $hidden -gt ($before / 2) -or $shown -lt ($before * .75)) {
+    throw 'QA_BLOCKED: image measurements did not establish the close glyph hiding and returning; inspect evidence'
+  }
+  if (-not [CdmNative]::IsZoomed($player) -or -not (Window-Box $player).Equals($box)) { throw 'QA_BLOCKED: player geometry changed' }
+  Input-At $player $closeBox 1
+  [void](Wait-For 'Close did not remove the exact player window while keeping CDM open' { -not [CdmNative]::IsWindow($player) -and [CdmNative]::IsWindow($main) })
+  Write-Output 'PASS_MAXIMIZED_CLOSE: real pointer restored Close and closed the maximized player without resizing'
+  $player = Open-Player $main $app.Id
+  $box = Window-Box $player
+  Input-At $player $box 0 .45 .46
+  if (Is-Full $player) { throw 'QA_BLOCKED: window already covers the whole monitor before fullscreen' }
+  $full = Wait-For 'Full screen control not exposed' { Find-Exact $player @('Full screen','Fullscreen','Pantalla completa') }
+  Input-At $player $full.Current.BoundingRectangle 1
+  [void](Wait-For 'player did not enter monitor-filling fullscreen' { Is-Full $player })
+  if ([CdmNative]::GetForegroundWindow() -ne $player) { throw 'QA_BLOCKED: fullscreen target lost focus' }
+  [CdmNative]::keybd_event(27,0,0,[UIntPtr]::Zero)
+  [CdmNative]::keybd_event(27,0,2,[UIntPtr]::Zero)
+  [void](Wait-For 'physical Escape did not leave fullscreen with the player still open' { [CdmNative]::IsWindow($player) -and -not (Is-Full $player) })
+  Write-Output 'PASS_FULLSCREEN_ESCAPE: physical Escape exited native player fullscreen'
+} catch {
+  # Screenshots and the accessibility tree contain only the disposable test app.
+  try { Save-Names $main 'main-uia'; Save-Names $player 'player-uia' } catch { Write-Warning 'Could not collect UI Automation diagnostics.' }
+  throw
+} finally {
+  if ($app -and -not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+}
