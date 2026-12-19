@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory=$true)][string]$Program,
-  [Parameter(Mandatory=$true)][string]$Db,
+  [Parameter(Mandatory=$true)][string]$DatabasePath,
   [Parameter(Mandatory=$true)][string]$Media,
   [Parameter(Mandatory=$true)][string]$Source,
   [Parameter(Mandatory=$true)][string]$Evidence
@@ -116,10 +116,10 @@ $main = [IntPtr]::Zero
 $player = [IntPtr]::Zero
 try {
   $app = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
-  [void](Wait-For 'disposable Test database is not ready' { if ((Test-Path -LiteralPath $Db) -and (Foreground $app.Id)) { $true } })
+  [void](Wait-For 'disposable Test database is not ready' { if ((Test-Path -LiteralPath $DatabasePath) -and (Foreground $app.Id)) { $true } })
   Stop-Process -Id $app.Id -Force
   $app.WaitForExit()
-  & python scripts/qa-installed-player/windows-native.py seed $Db $Media $Source
+  & python scripts/qa-installed-player/windows-native.py seed $DatabasePath $Media $Source
   if ($LASTEXITCODE -ne 0) { throw 'QA_BLOCKED: fixture seed failed' }
   $app = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
   $main = Wait-For 'CDM main window did not focus after restart' { Foreground $app.Id }

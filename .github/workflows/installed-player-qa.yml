@@ -118,7 +118,7 @@ jobs:
           $roaming = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
           $db = Join-Path $roaming 'lat.cacaplay.cacatools.downloadmanager.test/clear-download-manager.sqlite3'
           if (Test-Path -LiteralPath $db) { throw 'Expected a fresh disposable Test profile.' }
-          & powershell.exe -NoProfile -STA -File scripts/qa-installed-player/windows-uia.ps1 -Program $programs[0].FullName -Db $db -Media $media -Source $source -Evidence (Join-Path $work 'evidence')
+          & powershell.exe -NoProfile -STA -File scripts/qa-installed-player/windows-uia.ps1 -Program $programs[0].FullName -DatabasePath $db -Media $media -Source $source -Evidence (Join-Path $work 'evidence')
           if ($LASTEXITCODE -ne 0) { throw 'Installed player UI assertions did not all pass.' }
       - name: Preserve exact-player visual evidence
         if: always() && steps.desktop.outputs.ready == 'true'
