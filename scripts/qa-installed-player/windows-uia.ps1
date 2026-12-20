@@ -104,6 +104,19 @@ function Is-Full([IntPtr]$Window) {
   return ([Math]::Abs($r.Left-$s.Left) -le 2 -and [Math]::Abs($r.Top-$s.Top) -le 2 -and
     [Math]::Abs($r.Right-$s.Right) -le 2 -and [Math]::Abs($r.Bottom-$s.Bottom) -le 2)
 }
+function Read-PlaybackPosition([IntPtr]$Window) {
+  $slider = Find-Exact $Window @('Playback position','Playback Position',('Posici' + [char]0x00f3 + 'n de reproducci' + [char]0x00f3 + 'n'))
+  if (-not $slider) { return }
+  $pattern = $null
+  if ($slider.TryGetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern,[ref]$pattern)) {
+    return $pattern.Current.Value
+  }
+}
+function Send-PlayerKey([IntPtr]$Window, [byte]$Key) {
+  if ([CdmNative]::GetForegroundWindow() -ne $Window) { throw 'QA_BLOCKED: keyboard target lost focus' }
+  [CdmNative]::keybd_event($Key,0,0,[UIntPtr]::Zero)
+  [CdmNative]::keybd_event($Key,0,2,[UIntPtr]::Zero)
+}
 function Open-Player([IntPtr]$Main,[int]$AppId) {
   $row = Wait-For 'fixture row is not exposed to Windows UI Automation' { Find-Exact $Main @('Installed CDM fixture') }
   Input-At $Main $row.Current.BoundingRectangle 2
@@ -138,12 +151,23 @@ try {
   $player = Open-Player $main $app.Id
   $fitFailure = $null
   try {
-    [void](Wait-For 'local playback controls did not become enabled' {
-      $control = Find-Exact $player @('Full screen','Fullscreen','Pantalla completa')
-      $control -and $control.Current.IsEnabled
+    $normal = Window-Box $player
+    Input-At $player $normal 0 .41 .48
+    [void](Wait-For 'playback timeline was not exposed by UI Automation' {
+      $null -ne (Read-PlaybackPosition $player)
     })
-    # The original failure occurs after media metadata triggers the native resize.
-    Start-Sleep -Milliseconds 1100
+    $positionBefore = Read-PlaybackPosition $player
+    if ($positionBefore -eq 0) {
+      $play = Find-Exact $player @('Play','Reproducir')
+      if ($play -and $play.Current.IsEnabled) { Input-At $player $play.Current.BoundingRectangle 1 }
+    }
+    # The normalized seek value only advances when the file has a duration and time is moving.
+    $positionAfter = Wait-For 'local media playback did not advance' {
+      $position = Read-PlaybackPosition $player
+      if ($null -ne $position -and $position -gt $positionBefore) { return $position }
+    } 10
+    Write-Output "PASS_PLAYBACK_ADVANCES: seek value $positionBefore -> $positionAfter"
+    Start-Sleep -Milliseconds 350
     $p = Window-Box $player
     Input-At $player $p 0 .40 .47
     Start-Sleep -Milliseconds 300
@@ -228,13 +252,16 @@ try {
     Input-At $player (Window-Box $player) 0 .43 .48
   }
   if (Is-Full $player) { throw 'QA_BLOCKED: window already covers the whole monitor before fullscreen' }
-  $full = Wait-For 'Full screen control not exposed' { Find-Exact $player @('Full screen','Fullscreen','Pantalla completa') }
-  Input-At $player $full.Current.BoundingRectangle 1
-  [void](Wait-For 'player did not enter monitor-filling fullscreen' { Is-Full $player })
-  if ([CdmNative]::GetForegroundWindow() -ne $player) { throw 'QA_BLOCKED: fullscreen target lost focus' }
-  [CdmNative]::keybd_event(27,0,0,[UIntPtr]::Zero)
-  [CdmNative]::keybd_event(27,0,2,[UIntPtr]::Zero)
-  [void](Wait-For 'physical Escape did not leave fullscreen with the player still open' { [CdmNative]::IsWindow($player) -and -not (Is-Full $player) })
+  # The footer button moves into More controls in compact mode. Use the documented in-player key.
+  Send-PlayerKey $player 0x46
+  [void](Wait-For 'F did not enter monitor-filling fullscreen' { Is-Full $player })
+  Desktop-Image $player 'fullscreen-before-escape'
+  Write-Output 'PASS_FULLSCREEN_ENTRY: physical F entered native player fullscreen'
+  Send-PlayerKey $player 0x1B
+  [void](Wait-For 'physical Escape did not leave fullscreen with the same player still open' {
+    [CdmNative]::IsWindow($player) -and (Foreground $app.Id) -eq $player -and -not (Is-Full $player) -and -not [CdmNative]::IsZoomed($player)
+  })
+  Desktop-Image $player 'normal-after-escape'
   Write-Output 'PASS_FULLSCREEN_ESCAPE: physical Escape exited native player fullscreen'
   if ($fitFailure) { throw $fitFailure }
   if ($hoverFailure) { throw $hoverFailure }
