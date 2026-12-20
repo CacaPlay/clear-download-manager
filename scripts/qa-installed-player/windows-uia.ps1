@@ -136,6 +136,42 @@ try {
   $app = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
   $main = Wait-For 'CDM main window did not focus after restart' { Foreground $app.Id }
   $player = Open-Player $main $app.Id
+  $fitFailure = $null
+  try {
+    [void](Wait-For 'local playback controls did not become enabled' {
+      $control = Find-Exact $player @('Full screen','Fullscreen','Pantalla completa')
+      $control -and $control.Current.IsEnabled
+    })
+    # The original failure occurs after media metadata triggers the native resize.
+    Start-Sleep -Milliseconds 1100
+    $p = Window-Box $player
+    Input-At $player $p 0 .40 .47
+    Start-Sleep -Milliseconds 300
+    $p = Window-Box $player
+    $mainBox = Window-Box $main
+    $screen = [Windows.Forms.Screen]::FromHandle($player)
+    $work = $screen.WorkingArea
+    $mainWork = [Windows.Forms.Screen]::FromHandle($main).WorkingArea
+    Desktop-Image $player 'installed-fit-before-maximizing'
+    Write-Output "WINDOW_FIT monitor=$($screen.Bounds) work=$work main=$mainBox player=$p"
+    # A few pixels of transparent Win32 resize border may extend beyond the client.
+    $tol = 8
+    if ($p.Left -lt ($work.Left - $tol) -or $p.Right -gt ($work.Right + $tol) -or
+        $p.Top -lt ($work.Top - $tol) -or $p.Bottom -gt ($work.Bottom + $tol) -or
+        $mainBox.Left -lt ($mainWork.Left - $tol) -or $mainBox.Right -gt ($mainWork.Right + $tol) -or
+        $mainBox.Top -lt ($mainWork.Top - $tol) -or $mainBox.Bottom -gt ($mainWork.Bottom + $tol)) {
+      throw 'Normal-mode CDM window extends beyond the work area after the local player loads'
+    }
+    $close = Wait-For 'Close is not exposed in the work-area fit test' { Find-Exact $player @('Close','Cerrar') }
+    $c = $close.Current.BoundingRectangle
+    if ($c.Left -lt $work.Left -or $c.Right -gt $work.Right -or $c.Top -lt $work.Top -or $c.Bottom -gt $work.Bottom) {
+      throw 'Normal-mode Close button extends past the work area'
+    }
+    Write-Output "PASS_WINDOW_FIT: main window and loaded player fit within the work area on $($screen.Bounds.Width)x$($screen.Bounds.Height)"
+  } catch {
+    $fitFailure = $_
+    Write-Output "WINDOW_FIT_UNVERIFIED: $($_.Exception.Message)"
+  }
   $hoverFailure = $null
   try {
     $initialBox = Window-Box $player
@@ -200,6 +236,7 @@ try {
   [CdmNative]::keybd_event(27,0,2,[UIntPtr]::Zero)
   [void](Wait-For 'physical Escape did not leave fullscreen with the player still open' { [CdmNative]::IsWindow($player) -and -not (Is-Full $player) })
   Write-Output 'PASS_FULLSCREEN_ESCAPE: physical Escape exited native player fullscreen'
+  if ($fitFailure) { throw $fitFailure }
   if ($hoverFailure) { throw $hoverFailure }
 } catch {
   # Screenshots and the accessibility tree contain only the disposable test app.

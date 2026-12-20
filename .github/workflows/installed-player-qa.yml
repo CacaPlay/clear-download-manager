@@ -89,13 +89,25 @@ jobs:
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'cdm-installed-native-qa'
           New-Item -ItemType Directory -Path $work | Out-Null
+          $sourceRun = 50568199878
+          $expectedCommit = '6ee20a29fb70dcf4bee3f04fffa58ce5ebdeca49'
+          $run = gh api "repos/CacaPlay/clear-download-manager/actions/runs/$sourceRun" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.name -ne 'Quality' -or $run.head_sha -ne $expectedCommit -or $run.conclusion -ne 'success') {
+            throw 'The exact Windows Test build is not verified green.'
+          }
+          $response = gh api "repos/CacaPlay/clear-download-manager/actions/runs/$sourceRun/artifacts" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list Windows Test artifacts.' }
+          $match = @($response.artifacts | Where-Object { $_.name -eq "clear-download-manager-windows-test-$expectedCommit" -and -not $_.expired })
+          if ($match.Count -ne 1 -or $match[0].digest -notmatch '^sha256:[0-9a-f]{64}$' -or $match[0].id -notmatch '^[0-9]+$') {
+            throw 'Missing or ambiguous Windows Test archive or digest.'
+          }
           $archive = Join-Path $work 'cdm-test.zip'
-          curl.exe --fail --silent --show-error --location --max-time 40 -H "Authorization: Bearer $env:GH_TOKEN" -o $archive 'https://api.github.com/repos/CacaPlay/clear-download-manager/actions/artifacts/17083175017/zip'
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne '870bfd5294b1c316077a5f4254754103d7facfb7702461c3a751a554071922e7') {
-            throw 'Cannot verify the exact artifact from commit 816122d.'
+          curl.exe --fail --silent --show-error --location --max-time 60 -H "Authorization: Bearer $env:GH_TOKEN" -o $archive "https://api.github.com/repos/CacaPlay/clear-download-manager/actions/artifacts/$($match[0].id)/zip"
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $match[0].digest.Substring(7)) {
+            throw 'Cannot verify the exact Windows Test archive for the new commit.'
           }
           Expand-Archive -LiteralPath $archive -DestinationPath $work
-          $setup = @(Get-ChildItem (Join-Path $work 'windows-beta') -Filter '*TEST-816122d*x64-setup.exe' -File)
+          $setup = @(Get-ChildItem (Join-Path $work 'windows-beta') -Filter '*TEST-6ee20a2*x64-setup.exe' -File)
           if ($setup.Count -ne 1) { throw 'Expected the exact Test installer once.' }
           $declared = ((Get-Content "$($setup[0].FullName).sha256" -Raw).Trim() -split '\s+',2)[0]
           if ($declared -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -LiteralPath $setup[0].FullName -Algorithm SHA256).Hash -ne $declared) { throw 'Installer hash mismatch.' }
