@@ -220,6 +220,7 @@ pub(crate) fn remember_window_geometry(
 
 fn clamped_remembered_position(
     app: &AppHandle,
+    label: &str,
     window: &tauri::WebviewWindow,
     geometry: &PreparationWindowGeometry,
     width: f64,
@@ -256,6 +257,18 @@ fn clamped_remembered_position(
     let top = f64::from(work.position.y) / scale;
     let work_width = f64::from(work.size.width) / scale;
     let work_height = f64::from(work.size.height) / scale;
+    if matches!(label, "main" | "player") {
+        let vertical_frame = if label == "main" { 48.0 } else { 16.0 };
+        return Some(LogicalPosition::new(
+            crate::windows::work_area::clamp_axis(saved.x, left, work_width, width + 16.0),
+            crate::windows::work_area::clamp_axis(
+                saved.y,
+                top,
+                work_height,
+                height + vertical_frame,
+            ),
+        ));
+    }
     let min_visible = 64.0;
     let min_x = left - width + min_visible;
     let max_x = (left + work_width - min_visible).max(min_x);
@@ -350,28 +363,32 @@ pub(crate) fn remembered_window_size(
     let stored = persisted_preparation_settings(app);
     let geometry = geometry_for_label(&stored, label);
     let work_area = remembered_work_area(app, geometry);
-    let (width, height, fitted_min_width, fitted_min_height) = if label == "main" {
-        let (room_width, room_height) = work_area.unwrap_or((f64::INFINITY, f64::INFINITY));
-        // Allow for decorations when a scaled or small display is narrower
-        // than the normal desktop minimum.
-        let room_width = (room_width - 16.0).max(1.0);
-        let room_height = (room_height - 48.0).max(1.0);
-        let min_width = min_width.min(room_width);
-        let min_height = min_height.min(room_height);
-        (
-            default_width.min(room_width).max(min_width),
-            default_height.min(room_height).max(min_height),
-            min_width,
-            min_height,
-        )
-    } else {
-        fit_preparation_size(app, default_width, default_height, min_width, min_height)
-    };
-    let (max_width, max_height) = if label == "main" || label == MEDIA_PREPARATION_LABEL {
-        work_area.unwrap_or((f64::INFINITY, f64::INFINITY))
-    } else {
-        (width, height)
-    };
+    let (width, height, fitted_min_width, fitted_min_height, max_width, max_height) =
+        if matches!(label, "main" | "player") {
+            let (room_width, room_height) = work_area.unwrap_or((f64::INFINITY, f64::INFINITY));
+            let vertical_frame = if label == "main" { 48.0 } else { 16.0 };
+            let max_width = (room_width - 16.0).max(1.0);
+            let max_height = (room_height - vertical_frame).max(1.0);
+            let min_width = min_width.min(max_width);
+            let min_height = min_height.min(max_height);
+            (
+                default_width.min(max_width).max(min_width),
+                default_height.min(max_height).max(min_height),
+                min_width,
+                min_height,
+                max_width,
+                max_height,
+            )
+        } else {
+            let (width, height, min_width, min_height) =
+                fit_preparation_size(app, default_width, default_height, min_width, min_height);
+            let (max_width, max_height) = if label == MEDIA_PREPARATION_LABEL {
+                work_area.unwrap_or((f64::INFINITY, f64::INFINITY))
+            } else {
+                (width, height)
+            };
+            (width, height, min_width, min_height, max_width, max_height)
+        };
     let width = restore_dimension(geometry.width, width, fitted_min_width, max_width);
     let height = restore_dimension(geometry.height, height, fitted_min_height, max_height);
     (width, height, fitted_min_width, fitted_min_height)
@@ -393,8 +410,11 @@ pub(crate) fn restore_window_geometry(
     let settings = persisted_preparation_settings(app);
     let geometry = geometry_for_label(&settings, label);
     let _ = window.set_size(tauri::LogicalSize::new(width, height));
-    if let Some(position) = clamped_remembered_position(app, window, geometry, width, height) {
+    if let Some(position) = clamped_remembered_position(app, label, window, geometry, width, height)
+    {
         let _ = window.set_position(position);
+    } else if matches!(label, "main" | "player") {
+        let _ = window.center();
     }
     if geometry.maximized {
         let _ = window.maximize();

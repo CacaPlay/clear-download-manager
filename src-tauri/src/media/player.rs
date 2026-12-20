@@ -399,10 +399,6 @@ pub(crate) async fn player_resize_for_media(
     details_open: bool,
     app: AppHandle,
 ) -> Result<(), String> {
-    let _window = app
-        .get_webview_window("player")
-        .ok_or_else(|| "La ventana del reproductor no está disponible".to_string())?;
-
     let (target_width, target_height) = if kind.trim() == "audio" {
         // Audio keeps the same visual footprint as the video player; the
         // artwork occupies the media stage while the transport stays below.
@@ -434,9 +430,78 @@ pub(crate) async fn player_resize_for_media(
         let window = app
             .get_webview_window("player")
             .ok_or_else(|| "La ventana del reproductor no esta disponible".to_string())?;
+        if window.is_maximized().map_err(|error| error.to_string())?
+            || window.is_fullscreen().map_err(|error| error.to_string())?
+        {
+            return Ok(());
+        }
+        let monitor = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.primary_monitor().ok().flatten());
+        let Some(monitor) = monitor else {
+            // Keep the usable window that is already open if the compositor
+            // cannot tell us how much room is available.
+            return Ok(());
+        };
+        let scale = monitor.scale_factor().max(1.0);
+        let work = monitor.work_area();
+        let frame = window
+            .outer_size()
+            .ok()
+            .zip(window.inner_size().ok())
+            .map(|(outer, inner)| {
+                (
+                    f64::from(outer.width.saturating_sub(inner.width)),
+                    f64::from(outer.height.saturating_sub(inner.height)),
+                )
+            })
+            .unwrap_or((16.0 * scale, 16.0 * scale));
+        let room = (
+            ((f64::from(work.size.width) - frame.0) / scale)
+                .floor()
+                .max(1.0),
+            ((f64::from(work.size.height) - frame.1) / scale)
+                .floor()
+                .max(1.0),
+        );
+        let (width, height) = crate::windows::work_area::fit_size(
+            (target_width, target_height),
+            room,
+            (880.0, 520.0),
+        );
         window
-            .set_size(tauri::LogicalSize::new(target_width, target_height))
-            .map_err(|error| error.to_string())
+            .set_min_size(Some(tauri::LogicalSize::new(
+                880.0_f64.min(room.0),
+                520.0_f64.min(room.1),
+            )))
+            .map_err(|error| error.to_string())?;
+        let size = tauri::LogicalSize::new(width.floor(), height.floor());
+        let physical: tauri::PhysicalSize<u32> = size.to_physical(scale);
+        let position = window.outer_position().ok();
+        window.set_size(size).map_err(|error| error.to_string())?;
+        if let Some(position) = position {
+            let (x, y) = (
+                crate::windows::work_area::clamp_axis(
+                    f64::from(position.x),
+                    f64::from(work.position.x),
+                    f64::from(work.size.width),
+                    f64::from(physical.width) + frame.0,
+                ) as i32,
+                crate::windows::work_area::clamp_axis(
+                    f64::from(position.y),
+                    f64::from(work.position.y),
+                    f64::from(work.size.height),
+                    f64::from(physical.height) + frame.1,
+                ) as i32,
+            );
+            if x != position.x || y != position.y {
+                // Some compositors (e.g. Wayland) own placement themselves.
+                let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+            }
+        }
+        Ok(())
     })
     .await
 }
