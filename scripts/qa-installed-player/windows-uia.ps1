@@ -11,6 +11,9 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class CdmNative {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Frame { public int Left, Top, Right, Bottom; }
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attr, out Frame frame, int size);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
@@ -104,21 +107,58 @@ function Is-Full([IntPtr]$Window) {
   return ([Math]::Abs($r.Left-$s.Left) -le 2 -and [Math]::Abs($r.Top-$s.Top) -le 2 -and
     [Math]::Abs($r.Right-$s.Right) -le 2 -and [Math]::Abs($r.Bottom-$s.Bottom) -le 2)
 }
-function Read-PlaybackPosition([IntPtr]$Window) {
-  $slider = Find-Exact $Window @('Playback position','Playback Position',('Posici' + [char]0x00f3 + 'n de reproducci' + [char]0x00f3 + 'n'))
-  if (-not $slider) { return }
-  $pattern = $null
-  if ($slider.TryGetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern,[ref]$pattern)) {
-    return $pattern.Current.Value
-  }
-}
 function Send-PlayerKey([IntPtr]$Window, [byte]$Key) {
   if ([CdmNative]::GetForegroundWindow() -ne $Window) { throw 'QA_BLOCKED: keyboard target lost focus' }
   [CdmNative]::keybd_event($Key,0,0,[UIntPtr]::Zero)
   [CdmNative]::keybd_event($Key,0,2,[UIntPtr]::Zero)
 }
-function Open-Player([IntPtr]$Main,[int]$AppId) {
-  $row = Wait-For 'fixture row is not exposed to Windows UI Automation' { Find-Exact $Main @('Installed CDM fixture') }
+function Visible-Frame([IntPtr]$Window) {
+  $rect = New-Object 'CdmNative+Frame'
+  if ([CdmNative]::DwmGetWindowAttribute($Window,9,[ref]$rect,16) -ne 0) { throw 'QA_BLOCKED: DWM visible frame unavailable' }
+  return [Windows.Rect]::new($rect.Left,$rect.Top,($rect.Right-$rect.Left),($rect.Bottom-$rect.Top))
+}
+function Read-ClockSeconds([IntPtr]$Window) {
+  $root = $ae::FromHandle($Window)
+  $condition = [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
+  foreach ($e in $root.FindAll($desc,$condition)) {
+    $c = $e.Current
+    if (-not $c.IsOffscreen -and -not $c.BoundingRectangle.IsEmpty -and $c.Name -match '^(\d+):([0-5]\d)$') {
+      [pscustomobject]@{ Seconds = 60 * [int]$Matches[1] + [int]$Matches[2]; X = $c.BoundingRectangle.X }
+    }
+  }
+}
+function Measure-LoadedFit([IntPtr]$Window,[int]$Seconds,[string]$Label) {
+  $before = Visible-Frame $Window
+  $rootBox = Window-Box $Window
+  Input-At $Window $rootBox 0 .40 .47
+  try {
+    [void](Wait-For "expected duration ${Seconds}s was not visible for $Label" {
+      $clock = @(Read-ClockSeconds $Window | Sort-Object X)
+      $clock.Count -ge 2 -and $clock[-1].Seconds -eq $Seconds
+    } 8)
+  } catch {
+    Save-Names $Window "$Label-metadata-uia"
+    Desktop-Image $Window "$Label-metadata-not-visible"
+    throw
+  }
+  Start-Sleep -Milliseconds 550
+  $frame = Visible-Frame $Window
+  $screen = [Windows.Forms.Screen]::FromHandle($Window)
+  $work = $screen.WorkingArea
+  Write-Host "LOADED_FIT fixture=$Label duration=$Seconds screen=$($screen.Bounds) work=$work before=$before after=$frame"
+  if ([CdmNative]::IsZoomed($Window) -or (Is-Full $Window)) { throw 'QA_BLOCKED: fit must be measured in normal mode' }
+  $close = Wait-For 'Close is not exposed after metadata' { Find-Exact $Window @('Close','Cerrar') }
+  foreach ($region in @($frame,$close.Current.BoundingRectangle)) {
+    if ($region.Left -lt $work.Left -or $region.Right -gt $work.Right -or $region.Top -lt $work.Top -or $region.Bottom -gt $work.Bottom) {
+      throw "Normal-mode $Label player or Close was outside the work area"
+    }
+  }
+  Desktop-Image $Window "$Label-loaded-fit" | Out-Host
+  Write-Host "PASS_LOADED_FIT: $Label at $($screen.Bounds.Width)x$($screen.Bounds.Height)"
+  return $frame
+}
+function Open-Player([IntPtr]$Main,[int]$AppId,[string]$Title = 'Installed CDM fixture') {
+  $row = Wait-For 'fixture row is not exposed to Windows UI Automation' { Find-Exact $Main @($Title) }
   Input-At $Main $row.Current.BoundingRectangle 2
   $target = Wait-For 'double-click did not open the chooser or player' {
     $candidate = Foreground $AppId
@@ -136,65 +176,57 @@ function Open-Player([IntPtr]$Main,[int]$AppId) {
     if ($candidate -and $candidate -ne $Main -and (Find-Exact $candidate @('Maximize or restore','Maximizar o restaurar'))) { return $candidate }
   }
 }
+$ffmpeg = Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $ffmpeg) { throw 'QA_BLOCKED: ffmpeg is not available on the isolated Windows runner' }
+$landscape = Join-Path (Split-Path $Media) 'landscape-20s.mp4'
+$portrait = Join-Path (Split-Path $Media) 'portrait-31s.mp4'
+& $ffmpeg.Source -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=640x360:rate=24' -t 20 -c:v libx264 -pix_fmt yuv420p -movflags '+faststart' $landscape
+if ($LASTEXITCODE -ne 0) { throw 'QA_BLOCKED: could not make landscape fixture' }
+& $ffmpeg.Source -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=360x640:rate=24' -t 31 -c:v libx264 -pix_fmt yuv420p -movflags '+faststart' $portrait
+if ($LASTEXITCODE -ne 0) { throw 'QA_BLOCKED: could not make portrait fixture' }
 $app = $null
 $main = [IntPtr]::Zero
 $player = [IntPtr]::Zero
+$landFrame = $null
+$fitFailure = $null
+$playFailure = $null
 try {
   $app = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
   [void](Wait-For 'disposable Test database is not ready' { if ((Test-Path -LiteralPath $DatabasePath) -and (Foreground $app.Id)) { $true } })
   Stop-Process -Id $app.Id -Force
   $app.WaitForExit()
-  & python scripts/qa-installed-player/windows-native.py seed $DatabasePath $Media $Source
-  if ($LASTEXITCODE -ne 0) { throw 'QA_BLOCKED: fixture seed failed' }
+  & python scripts/qa-installed-player/windows-native.py seed $DatabasePath $landscape $Source
+  if ($LASTEXITCODE -ne 0) { throw 'QA_BLOCKED: landscape fixture seed failed' }
+  $renameFixture = @'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute('UPDATE jobs SET title=? WHERE title=?', ('CDM landscape fixture', 'Installed CDM fixture'))
+'@
+  $renameScript = Join-Path (Split-Path $Media) 'rename-qa-fixture.py'
+  Set-Content -LiteralPath $renameScript -Value $renameFixture -Encoding Ascii
+  & python $renameScript $DatabasePath
+  if ($LASTEXITCODE -ne 0) { throw 'QA_BLOCKED: landscape label change failed' }
+  & python scripts/qa-installed-player/windows-native.py seed $DatabasePath $portrait $Source
+  if ($LASTEXITCODE -ne 0) { throw 'QA_BLOCKED: portrait fixture seed failed' }
   $app = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
   $main = Wait-For 'CDM main window did not focus after restart' { Foreground $app.Id }
-  $player = Open-Player $main $app.Id
-  $fitFailure = $null
-  try {
-    $normal = Window-Box $player
-    Input-At $player $normal 0 .41 .48
-    [void](Wait-For 'playback timeline was not exposed by UI Automation' {
-      $null -ne (Read-PlaybackPosition $player)
-    })
-    $positionBefore = Read-PlaybackPosition $player
-    if ($positionBefore -eq 0) {
-      $play = Find-Exact $player @('Play','Reproducir')
-      if ($play -and $play.Current.IsEnabled) { Input-At $player $play.Current.BoundingRectangle 1 }
-    }
-    # The normalized seek value only advances when the file has a duration and time is moving.
-    $positionAfter = Wait-For 'local media playback did not advance' {
-      $position = Read-PlaybackPosition $player
-      if ($null -ne $position -and $position -gt $positionBefore) { return $position }
-    } 10
-    Write-Output "PASS_PLAYBACK_ADVANCES: seek value $positionBefore -> $positionAfter"
-    Start-Sleep -Milliseconds 350
-    $p = Window-Box $player
-    Input-At $player $p 0 .40 .47
-    Start-Sleep -Milliseconds 300
-    $p = Window-Box $player
-    $mainBox = Window-Box $main
-    $screen = [Windows.Forms.Screen]::FromHandle($player)
-    $work = $screen.WorkingArea
-    $mainWork = [Windows.Forms.Screen]::FromHandle($main).WorkingArea
-    Desktop-Image $player 'installed-fit-before-maximizing'
-    Write-Output "WINDOW_FIT monitor=$($screen.Bounds) work=$work main=$mainBox player=$p"
-    # A few pixels of transparent Win32 resize border may extend beyond the client.
-    $tol = 8
-    if ($p.Left -lt ($work.Left - $tol) -or $p.Right -gt ($work.Right + $tol) -or
-        $p.Top -lt ($work.Top - $tol) -or $p.Bottom -gt ($work.Bottom + $tol) -or
-        $mainBox.Left -lt ($mainWork.Left - $tol) -or $mainBox.Right -gt ($mainWork.Right + $tol) -or
-        $mainBox.Top -lt ($mainWork.Top - $tol) -or $mainBox.Bottom -gt ($mainWork.Bottom + $tol)) {
-      throw 'Normal-mode CDM window extends beyond the work area after the local player loads'
-    }
-    $close = Wait-For 'Close is not exposed in the work-area fit test' { Find-Exact $player @('Close','Cerrar') }
-    $c = $close.Current.BoundingRectangle
-    if ($c.Left -lt $work.Left -or $c.Right -gt $work.Right -or $c.Top -lt $work.Top -or $c.Bottom -gt $work.Bottom) {
-      throw 'Normal-mode Close button extends past the work area'
-    }
-    Write-Output "PASS_WINDOW_FIT: main window and loaded player fit within the work area on $($screen.Bounds.Width)x$($screen.Bounds.Height)"
-  } catch {
-    $fitFailure = $_
-    Write-Output "WINDOW_FIT_UNVERIFIED: $($_.Exception.Message)"
+  $player = Open-Player $main $app.Id 'CDM landscape fixture'
+  try { $landFrame = Measure-LoadedFit $player 20 'landscape' }
+  catch { $fitFailure = $_; Write-Output "LANDSCAPE_FIT_UNVERIFIED: $($_.Exception.Message)" }
+  if ($landFrame) {
+    try {
+      $clocks = @(Read-ClockSeconds $player | Sort-Object X)
+      $first = $clocks[0].Seconds
+      if ($first -eq 0) {
+        $play = Find-Exact $player @('Play','Reproducir')
+        if ($play -and $play.Current.IsEnabled) { Input-At $player $play.Current.BoundingRectangle 1 }
+      }
+      [void](Wait-For 'landscape playback clock did not advance' {
+        $clock = @(Read-ClockSeconds $player | Sort-Object X)
+        $clock.Count -ge 2 -and $clock[-1].Seconds -eq 20 -and $clock[0].Seconds -gt $first
+      } 8)
+      Write-Output 'PASS_PLAYBACK_ADVANCES: the local landscape fixture playback clock advanced'
+    } catch { $playFailure = $_; Write-Output "PLAYBACK_UNVERIFIED: $($_.Exception.Message)" }
   }
   $hoverFailure = $null
   try {
@@ -244,6 +276,16 @@ try {
   }
   [void](Wait-For 'main window did not regain focus after Close' { (Foreground $app.Id) -eq $main })
   $player = Open-Player $main $app.Id
+  try {
+    $portraitFrame = Measure-LoadedFit $player 31 'portrait'
+    if ($landFrame) {
+      $landRatio = $landFrame.Width / $landFrame.Height
+      $portraitRatio = $portraitFrame.Width / $portraitFrame.Height
+      Write-Output "LOADED_RATIOS landscape=$landRatio portrait=$portraitRatio"
+      if (($landRatio - $portraitRatio) -lt .10) { throw 'Loaded landscape and portrait windows did not meaningfully differ' }
+      Write-Output 'PASS_METADATA_RESIZE: both loaded windows fit and the portrait window was proportionally taller'
+    }
+  } catch { $fitFailure = $_; Write-Output "PORTRAIT_FIT_UNVERIFIED: $($_.Exception.Message)" }
   $box = Window-Box $player
   Input-At $player $box 0 .45 .46
   if ([CdmNative]::IsZoomed($player)) {
@@ -264,6 +306,7 @@ try {
   Desktop-Image $player 'normal-after-escape'
   Write-Output 'PASS_FULLSCREEN_ESCAPE: physical Escape exited native player fullscreen'
   if ($fitFailure) { throw $fitFailure }
+  if ($playFailure) { throw $playFailure }
   if ($hoverFailure) { throw $hoverFailure }
 } catch {
   # Screenshots and the accessibility tree contain only the disposable test app.
