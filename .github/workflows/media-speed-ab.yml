@@ -2,7 +2,7 @@ name: CDM speed A-B kit
 
 on:
   push:
-    branches: ["work/media-speed-ab-20270101"]
+    branches: ["work/media-speed-ab-20270101", "work/media-speed-ab-timeout-20270101"]
 
 permissions:
   contents: read
@@ -98,7 +98,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $qaConfig = Get-Content -LiteralPath 'src-tauri/tauri.qa-speed.conf.json' -Raw | ConvertFrom-Json
           $env:TAURI_CONFIG = $qaConfig | ConvertTo-Json -Depth 30 -Compress
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features qa-media-speed-demo --lib speed_demo_baseline_reproduces_two_requests_only_for_complete_suggestions
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features qa-media-speed-demo --lib speed_demo_
           if ($LASTEXITCODE -ne 0) { throw 'A/B request plan failed' }
           Remove-Item Env:TAURI_CONFIG
           # Non-bundled app still embeds the frontend through Tauri's normal

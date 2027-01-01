@@ -6,7 +6,10 @@ use std::{
     fs::OpenOptions,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock,
+    },
     time::Duration,
 };
 
@@ -86,26 +89,96 @@ pub(crate) fn analysis_trace_path() -> Option<PathBuf> {
 pub(crate) fn baseline() -> bool {
     current() == Some(Profile::Baseline)
 }
+static SEARCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn next_search_id() -> u64 {
+    SEARCH_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+// Never serialize raw provider errors; they can contain private query text,
+// paths, or URLs. A bounded diagnostic vocabulary is sufficient for A/B.
+pub(crate) fn search_outcome(error: Option<&str>) -> &'static str {
+    let Some(error) = error else {
+        return "ok";
+    };
+    let error = error.to_ascii_lowercase();
+    if error.contains("search_cancelled") {
+        "cancelled"
+    } else if error.contains("timeout")
+        || error.contains("timed out")
+        || error.contains("tardó demasiado")
+        || error.contains("tiempo agotado")
+    {
+        "timeout"
+    } else if error.contains("certificate_verify_failed")
+        || error.contains("certificate verify failed")
+    {
+        "tls"
+    } else if [
+        "http error 401",
+        "http error 403",
+        "http error 429",
+        "not a bot",
+        "captcha",
+        "sign in to confirm",
+    ]
+    .iter()
+    .any(|needle| error.contains(*needle))
+    {
+        "provider_blocked"
+    } else if error.contains("no se pudo iniciar")
+        || error.contains("permission denied")
+        || error.contains("cdm_missing_capability")
+    {
+        "runtime"
+    } else if error.contains("respuesta inválida") || error.contains("sin lista de resultados") {
+        "invalid_response"
+    } else {
+        "other"
+    }
+}
 pub(crate) fn record_search(
+    search_id: u64,
     elapsed: Duration,
     provider_calls: usize,
     results: usize,
     cached: bool,
+    outcome: &'static str,
 ) {
+    write_search_event(serde_json::json!({
+        "event": "search-complete", "searchId": search_id, "elapsedMs": elapsed.as_millis(),
+        "providerCalls": provider_calls, "resultCount": results, "cached": cached, "outcome": outcome
+    }));
+}
+pub(crate) fn record_search_attempt(
+    search_id: u64,
+    attempt: usize,
+    elapsed: Duration,
+    budget: Duration,
+    outcome: &'static str,
+    results: usize,
+) {
+    write_search_event(serde_json::json!({
+        "event": if outcome == "started" { "provider-attempt-start" } else { "provider-attempt-complete" },
+        "searchId": search_id, "attempt": attempt, "elapsedMs": elapsed.as_millis(),
+        "budgetMs": budget.as_millis(), "outcome": outcome, "resultCount": results
+    }));
+}
+fn write_search_event(mut value: serde_json::Value) {
     let Some(session) = SESSION.get() else {
         return;
     };
     let Ok(_lock) = TRACE_LOCK.lock() else {
         return;
     };
+    value["profile"] = serde_json::json!(session.profile.name());
+    // Sequence IDs reset on process restart, so include a process ID to
+    // distinguish separate sessions, without recording query identity.
+    value["processId"] = serde_json::json!(std::process::id());
     let path = session.data_dir.join("search-timings.jsonl");
     let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
         return;
     };
-    let Ok(mut line) = serde_json::to_vec(&serde_json::json!({
-        "profile": session.profile.name(), "elapsedMs": elapsed.as_millis(), "providerCalls": provider_calls,
-        "resultCount": results, "cached": cached
-    })) else {
+    let Ok(mut line) = serde_json::to_vec(&value) else {
         return;
     };
     line.push(b'\n');
@@ -115,6 +188,34 @@ pub(crate) fn record_search(
     {
         let _ = file.write_all(&line);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn speed_demo_outcome_categories_do_not_serialize_provider_detail() {
+    assert_eq!(search_outcome(None), "ok");
+    assert_eq!(search_outcome(Some("search_cancelled")), "cancelled");
+    assert_eq!(
+        search_outcome(Some("la búsqueda multimedia tardó demasiado")),
+        "timeout"
+    );
+    assert_eq!(
+        search_outcome(Some("HTTP Error 403: https://private.example/query")),
+        "provider_blocked"
+    );
+    assert_eq!(search_outcome(Some("certificate verify failed")), "tls");
+    assert_eq!(
+        search_outcome(Some("No se pudo iniciar el resolvedor")),
+        "runtime"
+    );
+    assert_eq!(
+        search_outcome(Some("La búsqueda devolvió una respuesta inválida")),
+        "invalid_response"
+    );
+    assert_eq!(
+        search_outcome(Some("https://private.example?private=secret")),
+        "other"
+    );
 }
 
 pub(crate) fn mark_ready(folder: bool) -> io::Result<()> {

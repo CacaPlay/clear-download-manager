@@ -221,6 +221,8 @@ fn execute_search(
 ) -> Result<Vec<MediaSearchResult>, String> {
     #[cfg(feature = "qa-media-speed-demo")]
     let measured_started = Instant::now();
+    #[cfg(feature = "qa-media-speed-demo")]
+    let search_id = crate::speed_demo::next_search_id();
     let acquired = {
         let state = SEARCH_STATE.get_or_init(|| Mutex::new(SearchState::default()));
         let mut state = state
@@ -268,7 +270,14 @@ fn execute_search(
     let (flight, leader) = match acquired {
         SearchAcquire::Cache(value) => {
             #[cfg(feature = "qa-media-speed-demo")]
-            crate::speed_demo::record_search(measured_started.elapsed(), 0, value.len(), true);
+            crate::speed_demo::record_search(
+                search_id,
+                measured_started.elapsed(),
+                0,
+                value.len(),
+                true,
+                "ok",
+            );
             return Ok(value);
         }
         SearchAcquire::Flight { flight, leader } => (flight, leader),
@@ -285,12 +294,27 @@ fn execute_search(
     let baseline = false;
     let plan = speed_search_plan(baseline, key.kind, limit, offset);
     let mut seen = std::collections::HashSet::new();
-    let result = (|| {
+    #[cfg(feature = "qa-media-speed-demo")]
+    let mut attempts = 0;
+    let result: Result<Vec<MediaSearchResult>, String> = (|| {
         let mut combined = Vec::new();
         for (page_limit, page_offset) in &plan {
             if flight.cancelled.load(Ordering::SeqCst) {
                 return Err("search_cancelled".into());
             }
+            #[cfg(feature = "qa-media-speed-demo")]
+            let attempt_started = {
+                attempts += 1;
+                crate::speed_demo::record_search_attempt(
+                    search_id,
+                    attempts,
+                    Duration::ZERO,
+                    timeout,
+                    "started",
+                    0,
+                );
+                Instant::now()
+            };
             let page = search_media_internal_with_timeout_cancelable(
                 &query,
                 *page_limit,
@@ -298,7 +322,17 @@ fn execute_search(
                 &app,
                 timeout,
                 || flight.cancelled.load(Ordering::SeqCst),
-            )?;
+            );
+            #[cfg(feature = "qa-media-speed-demo")]
+            crate::speed_demo::record_search_attempt(
+                search_id,
+                attempts,
+                attempt_started.elapsed(),
+                timeout,
+                crate::speed_demo::search_outcome(page.as_ref().err().map(String::as_str)),
+                page.as_ref().map_or(0, |value| value.len()),
+            );
+            let page = page?;
             if plan.len() == 1 {
                 return Ok(page);
             }
@@ -311,14 +345,14 @@ fn execute_search(
         Ok(combined)
     })();
     #[cfg(feature = "qa-media-speed-demo")]
-    if let Ok(value) = &result {
-        crate::speed_demo::record_search(
-            measured_started.elapsed(),
-            plan.len(),
-            value.len(),
-            false,
-        );
-    }
+    crate::speed_demo::record_search(
+        search_id,
+        measured_started.elapsed(),
+        attempts,
+        result.as_ref().map_or(0, |value| value.len()),
+        false,
+        crate::speed_demo::search_outcome(result.as_ref().err().map(String::as_str)),
+    );
     if let Ok(value) = &result {
         if let Ok(mut state) = SEARCH_STATE
             .get_or_init(|| Mutex::new(SearchState::default()))

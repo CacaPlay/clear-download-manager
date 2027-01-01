@@ -143,12 +143,18 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 20,
     async (command, args) => {
       if (!isCurrent()) throw new Error('search_cancelled');
       if (command !== 'search_video_suggestions_page') return context.invoke?.(command, args);
+      // The isolated benchmark A has two native seven-second provider budgets.
+      // Normal builds and B retain the original one-page UI budget.
+      const speedProfile = await context.getSpeedDemoProfile?.();
+      if (!isCurrent()) throw new Error('search_cancelled');
+      const timeoutMs = speedProfile === 'A-anterior' && limit === 20 && offset === 0
+        ? UNIFIED_SUGGESTION_TIMEOUT_MS * 2 : UNIFIED_SUGGESTION_TIMEOUT_MS;
       let timer;
       try {
         return await Promise.race([
           context.invoke?.(command, args),
           new Promise((_, reject) => {
-            timer = window.setTimeout(() => reject(new Error('suggestion-timeout')), UNIFIED_SUGGESTION_TIMEOUT_MS);
+            timer = window.setTimeout(() => reject(new Error('suggestion-timeout')), timeoutMs);
           })
         ]);
       } finally {
@@ -202,7 +208,7 @@ async function invokeSuggestionSearch(context, query, requestId = 0, limit = 20,
 
 function suggestionFailureMessage(error) {
   const detail = String(error?.message || error || '');
-  if (/suggestion-timeout|timed?[ -]?out|tiempo.*agotad|super[oó].*tiempo/i.test(detail)) {
+  if (/suggestion-timeout|timed?[ -]?out|tard[oó] demasiado|tiempo.*agotad|super[oó].*tiempo/i.test(detail)) {
     return 'La búsqueda tardó demasiado. Inténtalo de nuevo.';
   }
   if (/certificate_verify_failed|certificate verify failed|certificado.*(inválid|verific)/i.test(detail)) {

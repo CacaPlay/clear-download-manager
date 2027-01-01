@@ -143,3 +143,70 @@ test('MediaTools installation resumes only the current suggestion query', async 
     assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.title), changeQuery ? [] : [query]);
   }
 });
+
+test('speed A/B gives two-page A twice the UI budget and leaves B and stable unchanged', async (t) => {
+  const previous = [globalThis.window, globalThis.document];
+  t.after(() => { [globalThis.window, globalThis.document] = previous; searchState.cache.clear(); });
+  globalThis.document = { querySelector: () => null };
+  for (const profile of ['A-anterior', 'B-optimizado', undefined]) {
+    let now = 0;
+    let nextTimer = 0;
+    const timers = new Map();
+    globalThis.window = {
+      setTimeout(callback, delay) { timers.set(++nextTimer, { callback, at: now + delay, delay }); return nextTimer; },
+      clearTimeout(id) { timers.delete(id); }
+    };
+    const advance = async (target) => {
+      for (;;) {
+        const next = [...timers].filter(([, timer]) => timer.at <= target).sort((a,b) => a[1].at - b[1].at)[0];
+        if (!next) break;
+        const [id, timer] = next;
+        now = timer.at;
+        timers.delete(id);
+        timer.callback();
+        await new Promise(setImmediate);
+      }
+      now = target;
+    };
+    const query = 'synthetic delay ' + (profile || 'stable');
+    const duration = profile === 'A-anterior' ? 10000 : 6000;
+    const context = {
+      getSpeedDemoProfile: () => profile,
+      invoke(name) {
+        if (name !== 'search_video_suggestions_page') return [];
+        return new Promise(resolve => window.setTimeout(() => resolve(
+          Array.from({length:20}, (_, i) => ({ title: 'Fixture ' + i, source_url: 'https://example.test/' + i }))
+        ), duration));
+      }
+    };
+    scheduleUnifiedSuggestions(context, {value: query});
+    const request = submitUnifiedInput(context, query);
+    await new Promise(setImmediate);
+    assert.ok([...timers.values()].some(timer => timer.delay === (profile === 'A-anterior' ? 14400 : 7200)));
+    if (profile === 'A-anterior') {
+      await advance(7201);
+      assert.equal(runtimeState.unifiedSuggestionBusy, true);
+    }
+    await advance(duration + 1);
+    await request;
+    assert.equal(runtimeState.unifiedComponentError, '');
+    assert.equal(runtimeState.unifiedSuggestions.length, 20);
+    assert.equal(timers.size, 0);
+  }
+});
+
+test('native resolver timeout is identified without exposing diagnostic text', async (t) => {
+  const previous = [globalThis.window, globalThis.document];
+  t.after(() => { [globalThis.window, globalThis.document] = previous; searchState.cache.clear(); });
+  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.document = { querySelector: () => null };
+  const query = 'native timeout fixture';
+  const context = { invoke(name) {
+    if (name === 'search_video_suggestions_page') throw Error('la búsqueda multimedia tardó demasiado y se canceló para evitar una carga infinita');
+    return [];
+  } };
+  scheduleUnifiedSuggestions(context, { value: query });
+  await submitUnifiedInput(context, query);
+  assert.equal(runtimeState.unifiedComponentError, 'La búsqueda tardó demasiado. Inténtalo de nuevo.');
+  assert.equal(searchState.cache.has(query + '|0|20'), false);
+});

@@ -2033,6 +2033,11 @@ function bindEvents() {
 
   const openDownloadDialog = (prefillUrl = '') => { void openInternalDownloadWorkspace(prefillUrl); };
   bindDownloadManager({
+    // Read the actual native profile, not a user-supplied preference. If
+    // startup hydration is still pending, ask the native side directly.
+    getSpeedDemoProfile: () => appState.runtimeStatus
+      ? appState.runtimeStatus.speed_demo_profile
+      : invoke('runtime_status').then(status => status?.speed_demo_profile).catch(() => undefined),
     snapshot: appState.snapshot,
     pendingJobs: appState.pendingJobs,
     schedules: appState.downloadSchedules,

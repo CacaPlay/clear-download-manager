@@ -572,7 +572,7 @@ fn runtime_status(state: State<'_, LocalState>) -> serde_json::Value {
         .as_deref()
         .map(|path| runtime_binary_version(path, "--version"))
         .unwrap_or_default();
-    serde_json::json!({
+    let status = serde_json::json!({
         "mode": "local",
         "server_dependency": false,
         "loopback_only": true,
@@ -582,7 +582,15 @@ fn runtime_status(state: State<'_, LocalState>) -> serde_json::Value {
         "aria2_version": aria2_version,
         "media_available": state.media_runtime().is_some(),
         "version": env!("CARGO_PKG_VERSION")
-    })
+    });
+    #[cfg(feature = "qa-media-speed-demo")]
+    let status = {
+        let mut status = status;
+        status["speed_demo_profile"] =
+            serde_json::json!(speed_demo::current().map(|profile| profile.name()));
+        status
+    };
+    status
 }
 
 fn media_e2e_acceptance_enabled() -> bool {

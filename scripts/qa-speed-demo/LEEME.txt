@@ -20,6 +20,8 @@ QUÉ COMPARAS
   (ytsearch10, ytsearch20 con offset 10). No se muestra la primera tanda
   intermedia: medimos el tiempo de completar las 20.
 - B: yt-dlp oficial de carpeta y 1 proceso para las 20 sugerencias.
+- Cada proceso tiene un máximo de 7 s; A tiene 14.4 s de espera visual
+  para completar ambos y B conserva 7.2 s. No compares errores con éxitos.
 - Ambos usan el mismo corte de CDM, interfaz actual, filtros, caché de
   resultados completa y análisis actual. El análisis mide principalmente
   la diferencia del motor, no pretende revertir los perfiles de análisis.
@@ -38,7 +40,8 @@ CÓMO MEDIR (6 PARES)
   completa. No descargues el vídeo. Repite alternando A/B.
 - Abrir-mediciones.cmd abre los perfiles con search-timings.jsonl y
   analysis-timings.jsonl. Los registros guardan tiempos, número de invocaciones
-  y resultados, NO consultas, títulos, URLs, cookies ni datos del proveedor.
+  y resultados, incluidos intentos fallidos con una categoría limitada,
+  NO consultas, títulos, URLs, cookies ni datos del proveedor.
   Search mide backend, sin debounce; la caché UI caliente se mide visualmente.
 - Compara medianas y tiempos más lentos, no una sola búsqueda. Si el proveedor
   bloquea o hay errores de red, señala ese par y repítelo posteriormente.
