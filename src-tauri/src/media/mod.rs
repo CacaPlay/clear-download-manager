@@ -80,6 +80,13 @@ pub(crate) use recovery::{
     MediaRecoverySnapshot,
 };
 pub(crate) use resolver::media_extraction_profiles;
+#[cfg(all(
+    test,
+    windows,
+    feature = "qa-media-folder-v3",
+    feature = "qa-media-performance"
+))]
+pub(crate) use resolver::qa_real_folder_metadata_trace;
 pub(crate) use search::search_media_internal;
 pub(crate) use search::{
     search_media_by_title, search_media_by_title_page, search_video_suggestions,

@@ -8,7 +8,10 @@ pub mod catalog_tooling;
 pub mod component_catalog_tooling;
 mod components;
 #[cfg(all(windows, feature = "qa-media-folder-v3"))]
-pub fn qa_probe_folder_media(proof: &std::path::Path, package: &std::path::Path) -> std::io::Result<()> {
+pub fn qa_probe_folder_media(
+    proof: &std::path::Path,
+    package: &std::path::Path,
+) -> std::io::Result<()> {
     components::qa_folder_probe(proof, package)
 }
 #[cfg(feature = "qa-component-manager")]
@@ -47,6 +50,8 @@ compile_error!(
 );
 #[cfg(all(feature = "qa-component-manager", feature = "github-updater"))]
 compile_error!("The QA component build must not include the production updater feature.");
+#[cfg(all(feature = "qa-media-folder-v3", feature = "microsoft-store"))]
+compile_error!("The QA folder runtime cannot be compiled into a Microsoft Store distribution.");
 
 #[cfg(feature = "microsoft-store")]
 #[path = "store_update_manager.rs"]
@@ -578,6 +583,7 @@ fn runtime_status(state: State<'_, LocalState>) -> serde_json::Value {
 
 fn media_e2e_acceptance_enabled() -> bool {
     cfg!(debug_assertions)
+        && !cfg!(feature = "qa-media-folder-v3")
         && std::env::var("CDM_MEDIA_E2E_ACCEPTANCE")
             .map(|value| value.trim() == "1")
             .unwrap_or(false)
@@ -771,10 +777,13 @@ fn mode_from_label(value: &str) -> (String, String) {
 }
 
 fn enable_available_js_runtime(command: &mut Command) {
-    configure_yt_dlp_runtime(
-        command,
-        available_deno_runtime().or_else(available_node_runtime),
-    );
+    let folder = components::global().is_some_and(|manager| manager.has_folder_session());
+    let runtime = if folder {
+        available_deno_runtime()
+    } else {
+        available_deno_runtime().or_else(available_node_runtime)
+    };
+    configure_yt_dlp_runtime(command, runtime);
 }
 
 pub(crate) fn enable_js_runtime_path(command: &mut Command, path: Option<&Path>) {
@@ -782,6 +791,11 @@ pub(crate) fn enable_js_runtime_path(command: &mut Command, path: Option<&Path>)
 }
 
 fn configure_yt_dlp_runtime(command: &mut Command, runtime: Option<String>) {
+    if components::global().is_some_and(|manager| manager.has_folder_session()) {
+        // The QA folder path must never select host PATH runtimes/plugins.
+        command.args(["--no-js-runtimes", "--no-plugin-dirs"]);
+        command.env_remove("PYTHONPATH").env_remove("PYTHONHOME");
+    }
     // Use the distribution's trust store for every yt-dlp operation when
     // available, including when a managed network installs its own CA.
     // Certificate verification remains enabled.
@@ -794,7 +808,9 @@ fn configure_yt_dlp_runtime(command: &mut Command, runtime: Option<String>) {
     }
     // Current YouTube extractors may need the signed EJS challenge component.
     // This flag does not read or persist browser data.
-    command.args(["--remote-components", "ejs:github"]);
+    if !components::global().is_some_and(|manager| manager.has_folder_session()) {
+        command.args(["--remote-components", "ejs:github"]);
+    }
 }
 
 fn available_deno_runtime() -> Option<String> {
@@ -1514,10 +1530,19 @@ fn run_app() {
             let active_media_pids = Arc::new(Mutex::new(HashMap::new()));
             let external_processes = Arc::new(Mutex::new(HashMap::new()));
             let preparation_operations = Arc::new(Mutex::new(HashMap::new()));
-            let component_manager = Arc::new(components::ComponentManager::new(
+            let component_manager = components::ComponentManager::new(
                 app.path().app_local_data_dir()?.join("components"),
                 components::RuntimePins::embedded().map_err(std::io::Error::other)?,
-            )?);
+            )?;
+            #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+            let component_manager = {
+                let mut manager = component_manager;
+                // Existing QA identifier and instance lock have already been
+                // validated; nothing has published a runtime or started jobs.
+                manager.prepare_qa_folder_startup().map_err(std::io::Error::other)?;
+                manager
+            };
+            let component_manager = Arc::new(component_manager);
             components::install_global(component_manager.clone());
             let media_runtime = Arc::new(Mutex::new(
                 media_e2e_runtime_paths().or_else(|| component_manager.media_runtime_paths()),

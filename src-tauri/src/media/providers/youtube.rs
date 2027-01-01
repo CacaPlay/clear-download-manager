@@ -33,6 +33,9 @@ pub(crate) fn youtube_pot_plugin_root_is_valid(directory: &std::path::Path) -> b
 }
 
 pub(crate) fn youtube_pot_plugin_dir(parsed: &Url) -> Option<PathBuf> {
+    if crate::components::global().is_some_and(|manager| manager.has_folder_session()) {
+        return None; // no unsigned host-side plugins in the signed QA generation
+    }
     if !(media_host_is(parsed, "youtube.com") || media_host_is(parsed, "youtu.be"))
         || !std::env::var(YOUTUBE_POT_PROVIDER_ENV)
             .map(|value| value.trim().eq_ignore_ascii_case(YOUTUBE_POT_PROVIDER_NAME))

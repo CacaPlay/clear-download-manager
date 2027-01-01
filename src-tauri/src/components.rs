@@ -633,6 +633,13 @@ struct CatalogSequenceState {
     catalog_sha256: String,
 }
 
+#[cfg(all(windows, feature = "qa-media-folder-v3"))]
+enum FolderStartup<'a> {
+    Install { proof: &'a Path, package: &'a Path },
+    Rollback,
+    Resume,
+}
+
 pub(crate) struct ComponentManager {
     root: PathBuf,
     pins: Arc<RuntimePins>,
@@ -645,6 +652,8 @@ pub(crate) struct ComponentManager {
     catalog_trust: TrustedKeys,
     catalog_cache: Mutex<Option<distribution::VerifiedComponentCatalog>>,
     allow_loopback_http: bool,
+    #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+    folder_session: Option<folder_v3::Session>,
 }
 
 impl ComponentManager {
@@ -698,6 +707,8 @@ impl ComponentManager {
             catalog_trust,
             catalog_cache: Mutex::new(None),
             allow_loopback_http: distribution::ALLOW_LOOPBACK_HTTP,
+            #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+            folder_session: None,
         })
     }
 
@@ -705,7 +716,114 @@ impl ComponentManager {
         &self.root
     }
 
+    /// Stable and Linux builds never select folder storage. QA can lease a
+    /// separately signed generation only before workers and global state exist.
+    pub(crate) fn has_folder_session(&self) -> bool {
+        #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+        return self.folder_session.is_some();
+        #[cfg(not(all(windows, feature = "qa-media-folder-v3")))]
+        false
+    }
+
+    #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+    pub(crate) fn prepare_qa_folder_startup(&mut self) -> Result<(), ComponentError> {
+        let proof = std::env::var_os("CDM_QA_FOLDER_PROOF").map(PathBuf::from);
+        let package = std::env::var_os("CDM_QA_FOLDER_PACKAGE").map(PathBuf::from);
+        let rollback = match std::env::var("CDM_QA_FOLDER_ROLLBACK") {
+            Ok(value) if value == "1" => true,
+            Ok(_) => {
+                return Err(ComponentError::InvalidPackage(
+                    "invalid folder rollback flag".into(),
+                ))
+            }
+            Err(std::env::VarError::NotPresent) => false,
+            Err(_) => {
+                return Err(ComponentError::InvalidPackage(
+                    "invalid folder rollback flag".into(),
+                ))
+            }
+        };
+        let request = match (proof.as_deref(), package.as_deref(), rollback) {
+            (Some(proof), Some(package), false) => FolderStartup::Install { proof, package },
+            (None, None, true) => FolderStartup::Rollback,
+            (None, None, false) => FolderStartup::Resume,
+            _ => {
+                return Err(ComponentError::InvalidPackage(
+                    "supply both signed QA folder inputs, or request rollback alone".into(),
+                ))
+            }
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs() as i64;
+        self.prepare_folder_session(request, now, |paths, expected| {
+            let mut command = crate::background_command(&paths.yt_dlp);
+            command
+                .args(["--ignore-config", "--no-plugin-dirs", "--version"])
+                .current_dir(
+                    paths
+                        .yt_dlp
+                        .parent()
+                        .ok_or_else(|| io::Error::other("missing folder entrypoint parent"))?,
+                )
+                .env_remove("PYTHONPATH")
+                .env_remove("PYTHONHOME");
+            let output = crate::command_output_with_timeout(
+                &mut command,
+                std::time::Duration::from_secs(30),
+                "yt-dlp QA folder",
+            )
+            .map_err(io::Error::other)?;
+            if !output.status.success()
+                || String::from_utf8_lossy(&output.stdout).trim() != expected
+            {
+                return Err(io::Error::other("signed QA folder version probe failed"));
+            }
+            Ok(())
+        })
+    }
+
+    #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+    fn prepare_folder_session(
+        &mut self,
+        request: FolderStartup<'_>,
+        now: i64,
+        health: impl FnOnce(&folder_v3::Paths, &str) -> io::Result<()>,
+    ) -> Result<(), ComponentError> {
+        if self.folder_session.is_some() {
+            return Err(ComponentError::Busy(ComponentId::MediaTools));
+        }
+        // This runs before Arc/global publication; no media job or preparation
+        // operation can see an intermediate generation.
+        let store = folder_v3::Store::new(&self.root, self.catalog_trust.clone())?;
+        match request {
+            FolderStartup::Install { proof, package } => {
+                store.install_from_signed_paths(proof, package, now, health)?
+            }
+            FolderStartup::Rollback => store.rollback()?,
+            FolderStartup::Resume => {}
+        }
+        self.folder_session = store.open_session()?;
+        Ok(())
+    }
+
+    fn ensure_legacy_media_mutation_allowed(&self, id: ComponentId) -> Result<(), ComponentError> {
+        if id == ComponentId::MediaTools && self.has_folder_session() {
+            return Err(ComponentError::InvalidPackage("QA folder MediaTools is leased for this process; close CDM before updating or rolling back".into()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn media_runtime_paths(&self) -> Option<MediaRuntimePaths> {
+        #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+        if let Some(session) = &self.folder_session {
+            let (paths, _) = session.verified().ok()?;
+            return Some(MediaRuntimePaths {
+                yt_dlp: paths.yt_dlp,
+                ffmpeg_dir: paths.ffmpeg.parent()?.to_path_buf(),
+            });
+        }
         let yt_dlp = self.resolve_capability(Capability::MediaExtraction).ok()?;
         let ffmpeg = self.resolve_capability(Capability::MediaMerge).ok()?;
         let ffprobe = self.resolve_capability(Capability::MediaProbe).ok()?;
@@ -728,6 +846,30 @@ impl ComponentManager {
     }
 
     pub(crate) fn component_status(&self, id: ComponentId) -> ComponentStatus {
+        #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+        if id == ComponentId::MediaTools {
+            if let Some(session) = &self.folder_session {
+                let verified = session.verified();
+                let (state, version, directory, error) = match verified {
+                    Ok((paths, version)) => (ComponentState::Installed, Some(version), paths.ffmpeg.parent().map(Path::to_path_buf), None),
+                    Err(_) => (ComponentState::Corrupted, None, None, Some("Signed QA folder generation failed verification; restart with verified rollback".into())),
+                };
+                return ComponentStatus {
+                    id,
+                    state,
+                    schema_version: Some(2),
+                    version,
+                    directory,
+                    manifest: None,
+                    error,
+                    progress_percent: None,
+                    available_version: None,
+                    reclaimable_bytes: None,
+                    local_test_package_bytes: None,
+                };
+            }
+        }
+
         let installing = self
             .installing
             .lock()
@@ -955,6 +1097,7 @@ impl ComponentManager {
     where
         F: FnMut(ComponentInstallProgress),
     {
+        self.ensure_legacy_media_mutation_allowed(id)?;
         #[cfg(target_os = "linux")]
         if crate::is_test_edition() {
             return Err(ComponentError::InvalidPackage(
@@ -1296,6 +1439,23 @@ impl ComponentManager {
         capability: Capability,
     ) -> Result<PathBuf, ComponentError> {
         let id = capability.component();
+        #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+        if id == ComponentId::MediaTools {
+            if let Some(session) = &self.folder_session {
+                let (paths, _) = session
+                    .verified()
+                    .map_err(|_| ComponentError::Corrupted(id))?;
+                return Ok(match capability {
+                    Capability::MediaExtraction => paths.yt_dlp,
+                    Capability::MediaMerge | Capability::MediaTranscode => paths.ffmpeg,
+                    Capability::MediaProbe => paths.ffprobe,
+                    Capability::JsRuntime => paths.deno,
+                    Capability::Bittorrent => {
+                        return Err(ComponentError::CapabilityUnavailable(capability))
+                    }
+                });
+            }
+        }
         let status = self.component_status(id);
         match status.state {
             ComponentState::Missing | ComponentState::Error => {
@@ -1345,6 +1505,13 @@ impl ComponentManager {
         &self,
     ) -> Result<(PathBuf, Option<PathBuf>), ComponentError> {
         let id = ComponentId::MediaTools;
+        #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+        if let Some(session) = &self.folder_session {
+            let (paths, _) = session
+                .verified()
+                .map_err(|_| ComponentError::Corrupted(id))?;
+            return Ok((paths.yt_dlp, Some(paths.deno)));
+        }
         let installing = self
             .installing
             .lock()
@@ -1403,6 +1570,7 @@ impl ComponentManager {
         })?;
         let package = self.validate_package(package_path)?;
         let id = package.manifest.id;
+        self.ensure_legacy_media_mutation_allowed(id)?;
         self.installing
             .lock()
             .map_err(|_| ComponentError::InvalidPackage("component manager is unavailable".into()))?
@@ -1434,6 +1602,7 @@ impl ComponentManager {
         expected_id: ComponentId,
         package_path: &Path,
     ) -> Result<ComponentStatus, ComponentError> {
+        self.ensure_legacy_media_mutation_allowed(expected_id)?;
         let package = match self.validate_package(package_path) {
             Ok(package) => package,
             Err(error) => {
@@ -1455,6 +1624,7 @@ impl ComponentManager {
         id: ComponentId,
         package_path: &Path,
     ) -> Result<ComponentStatus, ComponentError> {
+        self.ensure_legacy_media_mutation_allowed(id)?;
         let package = self.validate_package(package_path)?;
         if package.manifest.id != id {
             return Err(ComponentError::InvalidManifest(
@@ -1465,6 +1635,7 @@ impl ComponentManager {
     }
 
     pub(crate) fn remove_component(&self, id: ComponentId) -> Result<(), ComponentError> {
+        self.ensure_legacy_media_mutation_allowed(id)?;
         if self
             .operations
             .lock()

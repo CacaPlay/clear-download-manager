@@ -1,0 +1,106 @@
+name: Combined media QA Windows
+
+on:
+  push:
+    branches: ["work/media-integrated-qa-20270101"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-integrated-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CDM_QA_EXPECTED_IDENTIFIER: lat.cacaplay.cleardownloadmanager.qa
+      CDM_QA_EXPECTED_COMPONENT_ENDPOINT: http://127.0.0.1:49301/component-catalog-v1.json
+      CDM_QA_EXPECTED_COMPONENT_KEY_ID: component-catalog-qa-20260927
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+      - name: Rust
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+          components: rustfmt
+          targets: x86_64-pc-windows-msvc
+      - name: Frontend and fast source gates
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          npm run check:manifest
+          if ($LASTEXITCODE -ne 0) { throw 'source manifest failed' }
+          npm run test:media-download-regressions
+          if ($LASTEXITCODE -ne 0) { throw 'media frontend regressions failed' }
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Rust formatting failed' }
+          python -B -W error::ResourceWarning scripts/validation/folder-v3-repack.test.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'native repack test failed' }
+      - name: Rebuild real folder fixtures from exact software inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputs = Join-Path $env:RUNNER_TEMP 'integrated-folder-inputs'
+          New-Item -ItemType Directory -Path $inputs | Out-Null
+          $folder = Join-Path $inputs 'yt-dlp_win.zip'
+          $legacy = Join-Path $inputs 'media-tools-1.0.1.cdmcomponent'
+          curl.exe --fail --location --retry 2 --max-time 180 --output $folder 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp_win.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'folder download failed' }
+          curl.exe --fail --location --retry 2 --max-time 180 --output $legacy 'https://github.com/CacaPlay/clear-download-manager/releases/download/components-47742868613-1/media-tools-1.0.1.cdmcomponent'
+          if ($LASTEXITCODE -ne 0) { throw 'legacy download failed' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $folder).Hash.ToLowerInvariant() -ne '30b4c14aafab6082becff7881e41b76df46dc43ea7633479410a91e29da492bf') { throw 'folder SHA256 mismatch' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $legacy).Hash.ToLowerInvariant() -ne '179cb2578997240a8d4977a9880ec8d02a5ee5543fcd0381ad7fb9b42d78bf88') { throw 'legacy SHA256 mismatch' }
+          if ((Get-Item -LiteralPath $folder).Length -ne 18087041 -or (Get-Item -LiteralPath $legacy).Length -ne 88957291) { throw 'input size mismatch' }
+          python -B -W error::ResourceWarning scripts/validation/prepare-folder-v3-windows-proof.py --official-zip $folder --legacy-package $legacy --output-directory (Join-Path $env:RUNNER_TEMP 'integrated-folder-proof')
+          if ($LASTEXITCODE -ne 0) { throw 'native v3 fixture preparation failed' }
+      - name: Compile application once and exercise signed QA flow, search, trace and dispatcher
+        shell: pwsh
+        env:
+          CDM_FOLDER_REAL_FIXTURE_DIR: ${{ runner.temp }}\integrated-folder-proof
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $qaConfig = Get-Content -LiteralPath 'src-tauri/tauri.qa.conf.json' -Raw | ConvertFrom-Json
+          $qaConfig.build.frontendDist = '../dist'
+          $env:TAURI_CONFIG = $qaConfig | ConvertTo-Json -Depth 30 -Compress
+          $features = 'qa-media-folder-v3,qa-media-performance'
+          # Compile the actual Tauri library, including the real application
+          # startup/dispatch paths. Subsequent test filters reuse the same build.
+          foreach ($filter in @(
+            'components::tests::qa_folder_application_manager_signed_selection_restart_and_rollback',
+            'components::folder_v3::tests::process_lifetime_session_lease_prevents_update_and_detects_tampered_support',
+            'dispatcher::tests::rejected_runtime_preflight_keeps_media_queued_and_does_not_run_while_idle',
+            'media::resolver::analysis_trace::tests'
+          )) {
+            cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features $features --lib $filter
+            if ($LASTEXITCODE -ne 0) { throw "QA test failed: $filter" }
+          }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features $features --lib components::tests::qa_folder_application_manager_real_runtime -- --ignored --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Real ComponentManager signed folder and metadata trace failed' }
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features $features --bin clear-download-manager
+          if ($LASTEXITCODE -ne 0) { throw 'Isolated unbundled QA application compilation failed' }
+          @{'candidateOnly'=$true; 'productionDistributionApproved'=$false; 'actualApplicationLibraryCompiled'=$true; 'unbundledQaBinaryCompiled'=$true; 'realSignedComponentManagerFixture'=$true; 'metadataOnlyTraceVerified'=$true; 'installedApplicationUiTest'=$false; 'fixtureSigningKeyCompiledIntoApp'=$false} | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $env:RUNNER_TEMP 'integrated-folder-receipt.json')
+      - name: Upload only sanitized verification receipts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: integrated-media-qa-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/integrated-folder-proof/prepare-report.json
+            ${{ runner.temp }}/integrated-folder-receipt.json
+          if-no-files-found: error
+          retention-days: 7

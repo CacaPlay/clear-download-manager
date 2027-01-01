@@ -9,13 +9,24 @@ pub(super) fn run_analysis_attempt<F>(
     likely_playlist: bool,
     socket_timeout: &str,
     analysis_timeout: Duration,
+    signed_fixture_deno: Option<&std::path::Path>,
     should_cancel: F,
 ) -> Result<Output, String>
 where
     F: Fn() -> bool,
 {
     let mut command = background_command(binary);
-    enable_available_js_runtime(&mut command);
+    if let Some(deno) = signed_fixture_deno {
+        // Private test fixture: no host runtime lookup, plugin or remote JS.
+        command
+            .args(["--no-js-runtimes", "--no-plugin-dirs"])
+            .arg("--js-runtimes")
+            .arg(format!("deno:{}", deno.display()))
+            .env_remove("PYTHONPATH")
+            .env_remove("PYTHONHOME");
+    } else {
+        enable_available_js_runtime(&mut command);
+    }
     configure_extractor_attempt(&mut command, parsed, extractor_args);
     configure_session_arguments(&mut command, session);
     command

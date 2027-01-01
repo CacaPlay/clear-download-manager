@@ -17,6 +17,7 @@ microsoft-store = []
 maintainer-tooling = []
 qa-component-manager = []
 qa-media-folder-v3 = ["qa-component-manager"]
+qa-media-performance = []
 stable-libtorrent-component = []
 qa-extension-bridge = ["qa-component-manager"]
 

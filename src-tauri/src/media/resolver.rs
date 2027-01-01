@@ -21,7 +21,9 @@ use crate::{
 };
 
 mod analysis_policy;
+mod analysis_trace;
 use analysis_policy::{AnalysisPolicy, AnalysisProvider};
+use analysis_trace::AnalysisTrace;
 
 const ANALYSIS_CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 const ANALYSIS_CACHE_LIMIT: usize = 32;
@@ -237,6 +239,29 @@ fn resolve_analysis_uncached(
     operation: Option<&Arc<WindowOperation>>,
     flight: &Arc<InFlight>,
 ) -> Result<AnalysisResolution, String> {
+    resolve_analysis_uncached_using(
+        parsed,
+        session,
+        operation,
+        flight,
+        || resolver_binary(app),
+        AnalysisTrace::new,
+        None,
+    )
+}
+
+// Shared private resolver core. Only the test-only caller below supplies
+// a loopback fixture and an explicit signed Deno path. Public IPC URL
+// validation and DNS restrictions are unchanged.
+fn resolve_analysis_uncached_using(
+    parsed: &Url,
+    session: MediaSessionOptions,
+    operation: Option<&Arc<WindowOperation>>,
+    flight: &Arc<InFlight>,
+    resolve_binary: impl FnOnce() -> Result<std::path::PathBuf, String>,
+    new_trace: impl FnOnce(&'static str, bool) -> AnalysisTrace,
+    signed_fixture_deno: Option<&std::path::Path>,
+) -> Result<AnalysisResolution, String> {
     let query = parsed.query().unwrap_or_default().to_ascii_lowercase();
     let path = parsed.path().to_ascii_lowercase();
     let likely_playlist =
@@ -248,8 +273,21 @@ fn resolve_analysis_uncached(
     } else {
         AnalysisProvider::Generic
     };
+    let trace_provider =
+        if media_host_is(parsed, "youtube.com") || media_host_is(parsed, "youtu.be") {
+            "youtube"
+        } else {
+            match provider {
+                AnalysisProvider::TikTok => "tiktok",
+                AnalysisProvider::Pinterest => "pinterest",
+                AnalysisProvider::Generic => "generic",
+            }
+        };
+    let mut trace = new_trace(trace_provider, likely_playlist);
     let mut timing = AnalysisPolicy::new(likely_playlist, provider);
-    let binary = resolver_binary(app)?;
+    let binary = resolve_binary().inspect_err(|_| {
+        trace.finish("component_unavailable");
+    })?;
     let mut active_session = session;
     let mut selected: Option<AnalysisResolution> = None;
     let mut last_error = String::new();
@@ -257,11 +295,14 @@ fn resolve_analysis_uncached(
 
     for (index, extractor_args) in media_extraction_profiles(parsed).into_iter().enumerate() {
         if shared_operation_cancelled(flight, operation) {
+            trace.finish("cancelled");
             return Err("preparation_cancelled".into());
         }
         let Some(analysis_timeout) = timing.profile_budget(Instant::now(), index) else {
+            trace.finish("budget_exhausted");
             break;
         };
+        let attempt_started = Instant::now();
         let attempt = extraction::run_analysis_attempt(
             &binary,
             parsed,
@@ -270,15 +311,38 @@ fn resolve_analysis_uncached(
             likely_playlist,
             timing.socket_timeout(),
             analysis_timeout,
+            signed_fixture_deno,
             || shared_operation_cancelled(flight, operation),
         );
+        let elapsed = attempt_started.elapsed();
         let output = match attempt {
             Ok(output) => output,
             Err(error) => {
                 if error == "preparation_cancelled" || shared_operation_cancelled(flight, operation)
                 {
+                    trace.record(
+                        index,
+                        extractor_args,
+                        elapsed,
+                        analysis_timeout,
+                        "cancelled",
+                        None,
+                        false,
+                        false,
+                    );
+                    trace.finish("cancelled");
                     return Err("preparation_cancelled".into());
                 }
+                trace.record(
+                    index,
+                    extractor_args,
+                    elapsed,
+                    analysis_timeout,
+                    "continue_process_error",
+                    None,
+                    false,
+                    false,
+                );
                 if active_session.use_brave_cookies && is_browser_cookie_copy_error(&error) {
                     active_session = MediaSessionOptions::default();
                     last_error =
@@ -297,6 +361,17 @@ fn resolve_analysis_uncached(
                 message
             };
             if provider.stops_on_error(&last_error) {
+                trace.record(
+                    index,
+                    extractor_args,
+                    elapsed,
+                    analysis_timeout,
+                    "stop_provider_refusal",
+                    None,
+                    false,
+                    false,
+                );
+                trace.finish("provider_refusal");
                 if selected
                     .as_ref()
                     .is_some_and(|resolution| analysis_contract_complete(&resolution.json))
@@ -305,6 +380,16 @@ fn resolve_analysis_uncached(
                 }
                 return Err(sanitize_media_error_for_display(&last_error));
             }
+            trace.record(
+                index,
+                extractor_args,
+                elapsed,
+                analysis_timeout,
+                "continue_provider_error",
+                None,
+                false,
+                false,
+            );
             if active_session.use_brave_cookies && is_browser_cookie_copy_error(&last_error) {
                 active_session = MediaSessionOptions::default();
             }
@@ -314,12 +399,33 @@ fn resolve_analysis_uncached(
             Ok(value) => value,
             Err(error) => {
                 last_error = format!("El resolvedor devolvió una respuesta inválida: {error}");
+                trace.record(
+                    index,
+                    extractor_args,
+                    elapsed,
+                    analysis_timeout,
+                    "continue_invalid_json",
+                    None,
+                    false,
+                    false,
+                );
                 continue;
             }
         };
         if provider != AnalysisProvider::Generic
             && value.get("has_drm").and_then(Value::as_bool) == Some(true)
         {
+            trace.record(
+                index,
+                extractor_args,
+                elapsed,
+                analysis_timeout,
+                "stop_drm",
+                None,
+                false,
+                false,
+            );
+            trace.finish("drm");
             if selected
                 .as_ref()
                 .is_some_and(|resolution| analysis_contract_complete(&resolution.json))
@@ -332,6 +438,18 @@ fn resolve_analysis_uncached(
         if flat_playlist_ready(&value) {
             // Flat playlists have no video tracks by design. Do not spawn
             // any compatibility player profiles or clone an unused artifact.
+            trace.record(
+                index,
+                extractor_args,
+                elapsed,
+                analysis_timeout,
+                "stop_playlist_ready",
+                None,
+                true,
+                true,
+            );
+            trace.finish("playlist_ready");
+            trace.returned_result(true);
             return Ok(AnalysisResolution {
                 json: value,
                 profile,
@@ -347,6 +465,7 @@ fn resolve_analysis_uncached(
             ResolutionPolicy::Analysis,
             value.clone(),
         );
+        let mut selected_changed = true;
         let merged = match &mut selected {
             Some(resolution) => {
                 let quality = media_metadata_quality(&value);
@@ -360,6 +479,7 @@ fn resolve_analysis_uncached(
                     resolution.profile = profile;
                     stable_attempts = 0;
                 } else {
+                    selected_changed = false;
                     stable_attempts = stable_attempts.saturating_add(1);
                 }
                 resolution.artifacts.push(artifact);
@@ -372,10 +492,35 @@ fn resolve_analysis_uncached(
             }),
         };
 
-        if analysis_contract_complete(&merged.json) {
+        let usable = analysis_contract_complete(&merged.json);
+        if usable {
             timing.mark_usable(Instant::now());
         }
-        if quality_discovery_complete(&merged.json, stable_attempts) {
+        let done = quality_discovery_complete(&merged.json, stable_attempts);
+        trace.record(
+            index,
+            extractor_args,
+            elapsed,
+            analysis_timeout,
+            if done && stable_attempts >= 2 {
+                "stop_stable_attempts"
+            } else if done {
+                "stop_quality_complete"
+            } else if usable {
+                "continue_more_quality"
+            } else {
+                "continue_incomplete"
+            },
+            merged.artifacts.last().map(|artifact| &artifact.raw_json),
+            usable,
+            selected_changed,
+        );
+        if done {
+            trace.finish(if stable_attempts >= 2 {
+                "stable_attempts"
+            } else {
+                "quality_complete"
+            });
             break;
         }
     }
@@ -384,9 +529,12 @@ fn resolve_analysis_uncached(
             tiktok_embed_source_url(parsed).zip(timing.embed_budget(Instant::now()))
         {
             if shared_operation_cancelled(flight, operation) {
+                trace.finish("cancelled");
                 return Err("preparation_cancelled".into());
             }
-            match extraction::run_tiktok_embed_attempt(
+            let embed_index = media_extraction_profiles(parsed).len();
+            let embed_started = Instant::now();
+            let embed_result = extraction::run_tiktok_embed_attempt(
                 &binary,
                 &embed_source,
                 &active_session,
@@ -394,7 +542,9 @@ fn resolve_analysis_uncached(
                 timing.socket_timeout(),
                 "1",
                 || shared_operation_cancelled(flight, operation),
-            ) {
+            );
+            let embed_elapsed = embed_started.elapsed();
+            match embed_result {
                 Ok(output) if output.status.success() => {
                     match serde_json::from_slice::<Value>(&output.stdout) {
                         Ok(value) => {
@@ -405,6 +555,17 @@ fn resolve_analysis_uncached(
                                 .cloned()
                                 .unwrap_or(value);
                             if json_exposes_reproducible_stream(&candidate) {
+                                trace.record(
+                                    embed_index,
+                                    "tiktok-embed",
+                                    embed_elapsed,
+                                    timeout,
+                                    "stop_embed_usable",
+                                    Some(&candidate),
+                                    true,
+                                    true,
+                                );
+                                trace.finish("embed_usable");
                                 selected = Some(AnalysisResolution {
                                     json: candidate.clone(),
                                     profile: "tiktok-embed".into(),
@@ -418,10 +579,32 @@ fn resolve_analysis_uncached(
                                     )],
                                 });
                             } else {
+                                trace.record(
+                                    embed_index,
+                                    "tiktok-embed",
+                                    embed_elapsed,
+                                    timeout,
+                                    "stop_embed_incomplete",
+                                    Some(&candidate),
+                                    false,
+                                    false,
+                                );
+                                trace.finish("embed_incomplete");
                                 last_error = "TikTok no entregó un flujo reproducible; la plataforma rechazó la extracción".into();
                             }
                         }
                         Err(error) => {
+                            trace.record(
+                                embed_index,
+                                "tiktok-embed",
+                                embed_elapsed,
+                                timeout,
+                                "stop_embed_invalid_json",
+                                None,
+                                false,
+                                false,
+                            );
+                            trace.finish("embed_invalid_json");
                             last_error = format!(
                                 "yt-dlp devolvió una respuesta alternativa inválida: {error}"
                             )
@@ -429,16 +612,54 @@ fn resolve_analysis_uncached(
                     }
                 }
                 Ok(output) => {
+                    trace.record(
+                        embed_index,
+                        "tiktok-embed",
+                        embed_elapsed,
+                        timeout,
+                        "stop_embed_error",
+                        None,
+                        false,
+                        false,
+                    );
+                    trace.finish("embed_error");
                     let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
                     if !message.is_empty() {
                         last_error = message;
                     }
                 }
-                Err(error) if error == "preparation_cancelled" => return Err(error),
-                Err(error) => last_error = error,
+                Err(error) if error == "preparation_cancelled" => {
+                    trace.record(
+                        embed_index,
+                        "tiktok-embed",
+                        embed_elapsed,
+                        timeout,
+                        "cancelled",
+                        None,
+                        false,
+                        false,
+                    );
+                    trace.finish("cancelled");
+                    return Err(error);
+                }
+                Err(error) => {
+                    trace.record(
+                        embed_index,
+                        "tiktok-embed",
+                        embed_elapsed,
+                        timeout,
+                        "stop_embed_error",
+                        None,
+                        false,
+                        false,
+                    );
+                    trace.finish("embed_error");
+                    last_error = error;
+                }
             }
         }
     }
+    trace.returned_result(selected.is_some());
     selected.ok_or_else(|| {
         if last_error.is_empty() {
             "El enlace no pudo analizarse".to_string()
@@ -1497,4 +1718,95 @@ mod tests {
         });
         assert!(!preview_complete(&analysis_only));
     }
+}
+
+#[cfg(all(
+    test,
+    windows,
+    feature = "qa-media-folder-v3",
+    feature = "qa-media-performance"
+))]
+pub(crate) fn qa_real_folder_metadata_trace(
+    binary: &std::path::Path,
+    deno: &std::path::Path,
+    output: &std::path::Path,
+) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    // Deliberately generated synthetic header; no downloaded media, protected
+    // music, cookies, external URLs or account data. yt-dlp gets metadata only.
+    const BODY: &[u8] = b"\0\0\0\x18ftypisom\0\0\0\0isommp41";
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let address = listener.local_addr().map_err(|e| e.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let child_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        while !child_stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut request = [0u8; 8192];
+                    let n = stream.read(&mut request).unwrap_or(0);
+                    if n == 0 {
+                        continue;
+                    }
+                    let head = request[..n].starts_with(b"HEAD ");
+                    let header = format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", BODY.len());
+                    let _ = stream.write_all(header.as_bytes());
+                    if !head {
+                        let _ = stream.write_all(BODY);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let parsed = Url::parse(&format!("http://{address}/private-fixture-marker.mp4"))
+        .map_err(|e| e.to_string())?;
+    let flight = Arc::new(InFlight {
+        result: Mutex::new(None),
+        ready: Condvar::new(),
+        consumers: AtomicUsize::new(1),
+        cancelled: Arc::new(AtomicBool::new(false)),
+    });
+    let result = resolve_analysis_uncached_using(
+        &parsed,
+        MediaSessionOptions::default(),
+        None,
+        &flight,
+        || Ok(binary.to_path_buf()),
+        |provider, playlist| {
+            AnalysisTrace::with_path(Some(output.to_path_buf()), provider, playlist)
+        },
+        Some(deno),
+    );
+    stop.store(true, Ordering::SeqCst);
+    server
+        .join()
+        .map_err(|_| "synthetic metadata fixture thread failed".to_string())?;
+    let resolution = result?;
+    if resolution.json.get("url").is_none() && resolution.json.get("formats").is_none() {
+        return Err("synthetic metadata result missing stream fields".into());
+    }
+    let receipt = std::fs::read_to_string(output).map_err(|e| e.to_string())?;
+    if receipt.contains("private-fixture-marker")
+        || receipt.contains("127.0.0.1")
+        || receipt.contains("http://")
+    {
+        return Err("trace leaked fixture URL or metadata".into());
+    }
+    let report: Value = serde_json::from_str(receipt.trim()).map_err(|e| e.to_string())?;
+    if report.get("returnedResult").and_then(Value::as_bool) != Some(true)
+        || !report
+            .get("attempts")
+            .and_then(Value::as_array)
+            .is_some_and(|attempts| !attempts.is_empty())
+    {
+        return Err("trace missing result or timing attempts".into());
+    }
+    Ok(())
 }

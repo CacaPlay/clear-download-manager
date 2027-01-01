@@ -3,7 +3,7 @@ import test from 'node:test';
 import { scheduleUnifiedSuggestions, submitUnifiedInput } from '../../app-ui/download-manager/search.js';
 import { runtimeState, searchState } from '../../app-ui/download-manager/state.js';
 
-test('search partitions cached results by exact query, clears timers and cancels once per input', async (t) => {
+test('search sends one 20-result request, partitions cache and cancels stale inputs', async (t) => {
   let nextTimer = 0;
   const timers = new Map();
   const previous = [globalThis.window, globalThis.document];
@@ -42,8 +42,8 @@ test('search partitions cached results by exact query, clears timers and cancels
   assert.equal(timers.size, 0);
   await schedule('');
   const remote = calls.filter(([name]) => name === 'search_video_suggestions_page');
-  assert.deepEqual(remote.map(([, {query, offset}]) => [query, offset]), [
-    ['cats', 0], ['cats', 10], ['cats video', 0], ['cats video', 10]
+  assert.deepEqual(remote.map(([, {query, offset, limit}]) => [query, offset, limit]), [
+    ['cats', 0, 20], ['cats video', 0, 20]
   ]);
   assert.equal(calls.filter(([name]) => name === 'search_video_suggestions').length, 4);
   assert.equal(timers.size, 0);
@@ -53,20 +53,20 @@ test('search partitions cached results by exact query, clears timers and cancels
   finishOld();
   await new Promise(setImmediate);
   assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.title), ['Example new search']);
-  assert.equal(searchState.cache.has('old search|0|10'), false);
+  assert.equal(searchState.cache.has('old search|0|20'), false);
   scheduleUnifiedSuggestions(context, { value: 'explicit cold query' });
   const beforeSubmit = calls.filter(([, args]) => args.query === 'explicit cold query').length;
   assert.equal(beforeSubmit, 0);
   const immediate = submitUnifiedInput(context, 'explicit cold query');
   void submitUnifiedInput(context, 'explicit cold query');
   await immediate;
-  assert.deepEqual(calls.filter(([, args]) => args.query === 'explicit cold query').map(([, args]) => args.offset), [0, 10]);
+  assert.deepEqual(calls.filter(([, args]) => args.query === 'explicit cold query').map(([, args]) => [args.offset, args.limit]), [[0, 20]]);
   assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.title), ['Example explicit cold query']);
   assert.equal(timers.size, 0);
 });
 
 
-test('first-page search errors are not cached or mistaken for valid empty results', async (t) => {
+test('single-request search errors are not cached or mistaken for valid empty results', async (t) => {
   let nextTimer = 0;
   const timers = new Map();
   const previous = [globalThis.window, globalThis.document];
@@ -82,8 +82,8 @@ test('first-page search errors are not cached or mistaken for valid empty result
     if (query === 'provider blocked') throw Error('HTTP Error 403: Forbidden; private log path must not render');
     if (query === 'provider timeout') throw Error('Tiempo agotado para la búsqueda multimedia');
     if (query === 'invalid response') return {unexpected: true};
-    if (query === 'second page failed' && offset === 10) throw Error('HTTP Error 429');
-    if (query === 'second page failed') return [{title: 'Found', source_url: 'https://example.test/video'}];
+    if (query === 'short successful result') return [{title: 'Found', source_url: 'https://example.test/video'}];
+    if (query === 'duplicate titles') return Array.from({length:20}, (_, n) => ({title:'Same title',source_url:'https://example.test/video/'+n}));
     return [];
   };
   const run = async value => {
@@ -93,18 +93,21 @@ test('first-page search errors are not cached or mistaken for valid empty result
   };
   await run('provider blocked');
   assert.equal(runtimeState.unifiedComponentError, 'El proveedor no permitió completar la búsqueda. Prueba con un enlace directo.');
-  assert.equal(searchState.cache.has('provider blocked|0|10'), false);
+  assert.equal(searchState.cache.has('provider blocked|0|20'), false);
   await run('provider timeout');
   assert.equal(runtimeState.unifiedComponentError, 'La búsqueda tardó demasiado. Inténtalo de nuevo.');
   await run('invalid response');
   assert.match(runtimeState.unifiedComponentError, /no se pudo completar la búsqueda/i);
-  assert.equal(searchState.cache.has('invalid response|0|10'), false);
+  assert.equal(searchState.cache.has('invalid response|0|20'), false);
   await run('valid empty results');
   assert.equal(runtimeState.unifiedComponentError, '');
-  assert.equal(searchState.cache.has('valid empty results|0|10'), true);
-  await run('second page failed');
+  assert.equal(searchState.cache.has('valid empty results|0|20'), true);
+  await run('short successful result');
   assert.equal(runtimeState.unifiedComponentError, '');
   assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.title), ['Found']);
+  await run('duplicate titles');
+  assert.equal(runtimeState.unifiedSuggestions.length, 20);
+  assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.sourceUrl), Array.from({length:20}, (_, n) => 'https://example.test/video/'+n));
 });
 
 test('MediaTools installation resumes only the current suggestion query', async (t) => {
@@ -136,7 +139,7 @@ test('MediaTools installation resumes only the current suggestion query', async 
     if (changeQuery) scheduleUnifiedSuggestions(context, { value: '' });
     finishInstall();
     await request;
-    assert.deepEqual(attempts, changeQuery ? [[query, 0]] : [[query, 0], [query, 0], [query, 10]]);
+    assert.deepEqual(attempts, changeQuery ? [[query, 0]] : [[query, 0], [query, 0]]);
     assert.deepEqual(runtimeState.unifiedSuggestions.map(item => item.title), changeQuery ? [] : [query]);
   }
 });

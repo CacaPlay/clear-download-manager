@@ -219,20 +219,37 @@ impl DownloadDispatcher {
         }
 
         let database_context = context.clone();
-        let claimed =
-            tauri::async_runtime::spawn_blocking(move || claim_next_job(kind, &database_context))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten();
-        let Some(job_id) = claimed else {
+        let claimed = tauri::async_runtime::spawn_blocking(move || {
+            let mut verified_folder_runtime = None;
+            let claimed = claim_next_job_checked(kind, &database_context, || {
+                if matches!(kind, DispatchKind::Media) {
+                    if let Some(manager) =
+                        crate::components::global().filter(|manager| manager.has_folder_session())
+                    {
+                        // Hash only when an eligible media job exists, never on
+                        // every idle dispatcher tick. Do not claim a corrupt job.
+                        verified_folder_runtime = manager.media_runtime_paths();
+                        return verified_folder_runtime.is_some();
+                    }
+                }
+                true
+            })?;
+            Ok::<_, String>(claimed.map(|id| (id, verified_folder_runtime)))
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+        let Some((job_id, verified_folder_runtime)) = claimed else {
             drop(permit);
             return false;
         };
 
         match kind {
             DispatchKind::Http => self.launch_http(context, job_id, permit),
-            DispatchKind::Media => self.launch_media(context, job_id, permit),
+            DispatchKind::Media => {
+                self.launch_media(context, job_id, permit, verified_folder_runtime)
+            }
         }
         true
     }
@@ -254,13 +271,20 @@ impl DownloadDispatcher {
         );
     }
 
-    fn launch_media(&self, context: &DispatcherContext, job_id: i64, permit: DynamicSlotPermit) {
-        let Some(runtime) = context
-            .media_runtime
-            .lock()
-            .ok()
-            .and_then(|runtime| runtime.clone())
-        else {
+    fn launch_media(
+        &self,
+        context: &DispatcherContext,
+        job_id: i64,
+        permit: DynamicSlotPermit,
+        verified_folder_runtime: Option<MediaRuntimePaths>,
+    ) {
+        let Some(runtime) = verified_folder_runtime.or_else(|| {
+            context
+                .media_runtime
+                .lock()
+                .ok()
+                .and_then(|runtime| runtime.clone())
+        }) else {
             drop(permit);
             return;
         };
@@ -310,6 +334,14 @@ pub(crate) fn register_media_session(job_id: i64, session: media::MediaSessionOp
 }
 
 fn claim_next_job(kind: DispatchKind, context: &DispatcherContext) -> Result<Option<i64>, String> {
+    claim_next_job_checked(kind, context, || true)
+}
+
+fn claim_next_job_checked(
+    kind: DispatchKind,
+    context: &DispatcherContext,
+    mut before_claim: impl FnMut() -> bool,
+) -> Result<Option<i64>, String> {
     let mut connection = Connection::open(&context.db_path).map_err(|error| error.to_string())?;
     configure_connection(&connection).map_err(|error| error.to_string())?;
     let transaction = connection
@@ -319,6 +351,10 @@ fn claim_next_job(kind: DispatchKind, context: &DispatcherContext) -> Result<Opt
     for job_id in ids {
         if is_active(kind, context, job_id) {
             continue;
+        }
+        if !before_claim() {
+            transaction.commit().map_err(|error| error.to_string())?;
+            return Ok(None);
         }
         let changed = transaction
             .execute(
@@ -583,6 +619,44 @@ mod tests {
             )
             .unwrap();
         id
+    }
+
+    #[test]
+    fn rejected_runtime_preflight_keeps_media_queued_and_does_not_run_while_idle() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("queue.sqlite");
+        let connection = Connection::open(&path).unwrap();
+        migrate(&connection).unwrap();
+        let context = DispatcherContext {
+            db_path: path.clone(),
+            active_downloads: Arc::new(Mutex::new(HashSet::new())),
+            active_media_pids: Arc::new(Mutex::new(HashMap::new())),
+            external_processes: Arc::new(Mutex::new(HashMap::new())),
+            media_runtime: Arc::new(Mutex::new(None)),
+        };
+        assert!(
+            claim_next_job_checked(DispatchKind::Media, &context, || panic!(
+                "idle verification"
+            ))
+            .unwrap()
+            .is_none()
+        );
+        let id = add_media(&connection, "normal");
+        assert!(
+            claim_next_job_checked(DispatchKind::Media, &context, || false)
+                .unwrap()
+                .is_none()
+        );
+        let status: String = connection
+            .query_row("SELECT status FROM jobs WHERE id=?1", params![id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "queued");
+        assert_eq!(
+            claim_next_job_checked(DispatchKind::Media, &context, || true).unwrap(),
+            Some(id)
+        );
     }
 
     #[test]

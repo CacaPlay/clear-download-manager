@@ -419,13 +419,13 @@ fn verify_tree(root: &Path, inv: &Inventory<'_>) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Ref {
     directory: String,
     proof_sha256: String,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct State {
     schema_version: u32,
@@ -449,7 +449,62 @@ pub(crate) struct Store {
     root: PathBuf,
     trust: TrustedKeys,
 }
+/// A process-lifetime generation lease: the same signed generation supplies
+/// all capabilities; cooperative install/rollback cannot change the pointer.
+/// Every new operation re-verifies the complete retained directory.
+pub(crate) struct Session {
+    store: Store,
+    state: State,
+    _lease: File,
+}
+impl Session {
+    pub(crate) fn verified(&self) -> io::Result<(Paths, String)> {
+        if self.store.state()?.as_ref() != Some(&self.state) {
+            return Err(invalid("leased folder pointer changed"));
+        }
+        let (verified, paths) = self.store.open_ref(&self.state.active)?;
+        // Same validation as the ordinary active resolver, also enforce the
+        // signed generation's sequence against the accepted high-water mark.
+        if verified.payload.sequence > self.state.sequence
+            || version(&verified.payload.manifest.version)? > version(&self.state.highest_version)?
+            || (verified.payload.sequence == self.state.sequence
+                && self.state.active.proof_sha256 != self.state.highest_proof_sha256)
+        {
+            return Err(invalid("leased generation conflicts with state"));
+        }
+        Ok((paths, verified.payload.manifest.version.clone()))
+    }
+}
+
 impl Store {
+    pub(crate) fn open_session(self) -> io::Result<Option<Session>> {
+        let lease = self.lock()?;
+        let Some(state) = self.state()? else {
+            return Ok(None);
+        };
+        self.check_state_ref(&state, &state.active)?;
+        Ok(Some(Session {
+            store: self,
+            state,
+            _lease: lease,
+        }))
+    }
+
+    /// The only application install entrypoint: the proof is bounded and
+    /// validated using the store's configured trust; there is no raw override.
+    pub(crate) fn install_from_signed_paths(
+        &self,
+        proof_path: &Path,
+        package_path: &Path,
+        now: i64,
+        health: impl FnOnce(&Paths, &str) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !proof_path.is_absolute() || !package_path.is_absolute() {
+            return Err(invalid("QA folder inputs must be absolute paths"));
+        }
+        self.install(&bounded(proof_path, MAX_PROOF)?, package_path, now, health)
+    }
+
     pub(crate) fn new(component_root: &Path, trust: TrustedKeys) -> io::Result<Self> {
         check_dirs(component_root)?;
         let root = component_root.join("media-tools-v3");
@@ -692,4 +747,4 @@ pub(crate) fn qa_probe(proof_path: &Path, package: &Path) -> io::Result<()> {
     Ok(())
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

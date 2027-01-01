@@ -86,6 +86,7 @@ impl ToolId {
 pub(crate) enum ToolSource {
     EnvOverride,
     VerifiedOverlay,
+    VerifiedComponent,
     Bundled,
     Path,
     Unavailable,
@@ -110,6 +111,7 @@ impl ToolSource {
         match self {
             Self::EnvOverride => "ENV_OVERRIDE",
             Self::VerifiedOverlay => "VERIFIED_OVERLAY",
+            Self::VerifiedComponent => "VERIFIED_COMPONENT",
             Self::Bundled => "BUNDLED",
             Self::Path => "PATH",
             Self::Unavailable => "UNAVAILABLE",
@@ -515,6 +517,30 @@ pub(crate) fn resolve_tool_with_mode(
     version_arguments: &[&str],
     mode: RuntimeMode,
 ) -> ToolResolution {
+    if let Some(manager) =
+        crate::components::global().filter(|manager| manager.has_folder_session())
+    {
+        use crate::components::Capability;
+        let capability = match id {
+            ToolId::YtDlp => Some(Capability::MediaExtraction),
+            ToolId::Ffmpeg => Some(Capability::MediaMerge),
+            ToolId::Ffprobe => Some(Capability::MediaProbe),
+            ToolId::Deno => Some(Capability::JsRuntime),
+            ToolId::Aria2c => None,
+        };
+        if let Some(capability) = capability {
+            return match manager.resolve_capability(capability) {
+                Ok(path) => ToolResolution {
+                    id,
+                    path: Some(path),
+                    source: ToolSource::VerifiedComponent,
+                    version: None,
+                    sha256: None,
+                },
+                Err(_) => ToolResolution::unavailable(id),
+            };
+        }
+    }
     if id == ToolId::Deno {
         return resolve_deno_tool(version_arguments, mode);
     }
@@ -549,8 +575,26 @@ pub(crate) fn discover_media_runtime(app: &AppHandle) -> Option<MediaRuntimePath
 }
 
 pub(crate) fn runtime_binary_version(path: &Path, argument: &str) -> String {
-    let output = background_command(path).arg(argument).output();
-    let Ok(output) = output else {
+    let mut command = background_command(path);
+    let folder = crate::components::global().is_some_and(|manager| manager.has_folder_session());
+    if folder && path.file_name().and_then(|name| name.to_str()) == Some("yt-dlp.exe") {
+        command
+            .args(["--ignore-config", "--no-plugin-dirs"])
+            .env_remove("PYTHONPATH")
+            .env_remove("PYTHONHOME");
+    }
+    command.arg(argument);
+    let output = if folder {
+        crate::command_output_with_timeout(
+            &mut command,
+            std::time::Duration::from_secs(30),
+            "signed media runtime",
+        )
+        .ok()
+    } else {
+        command.output().ok()
+    };
+    let Some(output) = output else {
         return String::new();
     };
     if !output.status.success() {

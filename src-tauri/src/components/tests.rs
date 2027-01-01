@@ -1830,3 +1830,216 @@ fn stable_libtorrent_refuses_to_run_existing_aria2_without_deleting_it() {
         fixture_bytes("aria2c.exe")
     );
 }
+
+#[cfg(all(windows, feature = "qa-media-folder-v3"))]
+fn assert_qa_folder_runtime(
+    manager: &ComponentManager,
+    component_version: &str,
+) -> MediaRuntimePaths {
+    assert!(manager.has_folder_session());
+    let status = manager.component_status(ComponentId::MediaTools);
+    assert_eq!(status.state, ComponentState::Installed);
+    assert_eq!(status.version.as_deref(), Some(component_version));
+    assert_eq!(status.schema_version, Some(2));
+    let runtime = manager.media_runtime_paths().expect("signed job runtime");
+    let (search, deno) = manager.resolve_media_search_tools().unwrap();
+    assert_eq!(search, runtime.yt_dlp);
+    assert_eq!(deno.unwrap(), runtime.ffmpeg_dir.join("deno.exe"));
+    assert_eq!(
+        manager
+            .resolve_capability(Capability::MediaExtraction)
+            .unwrap(),
+        runtime.yt_dlp
+    );
+    assert_eq!(
+        manager.resolve_capability(Capability::MediaMerge).unwrap(),
+        runtime.ffmpeg_dir.join("ffmpeg.exe")
+    );
+    assert_eq!(
+        manager
+            .resolve_capability(Capability::MediaTranscode)
+            .unwrap(),
+        runtime.ffmpeg_dir.join("ffmpeg.exe")
+    );
+    assert_eq!(
+        manager.resolve_capability(Capability::MediaProbe).unwrap(),
+        runtime.ffmpeg_dir.join("ffprobe.exe")
+    );
+    assert_eq!(
+        manager.resolve_capability(Capability::JsRuntime).unwrap(),
+        runtime.ffmpeg_dir.join("deno.exe")
+    );
+    assert!(runtime.yt_dlp.ends_with("yt-dlp/yt-dlp.exe"));
+    assert!(
+        manager
+            .component_prompt_info(Capability::MediaExtraction)
+            .installed
+    );
+    assert!(manager.remove_component(ComponentId::MediaTools).is_err());
+    assert!(manager
+        .install_component_from_catalog(ComponentId::MediaTools, |_| panic!("legacy update began"))
+        .is_err());
+    runtime
+}
+
+#[cfg(all(windows, feature = "qa-media-folder-v3"))]
+#[test]
+fn qa_folder_application_manager_signed_selection_restart_and_rollback() {
+    let root = tempdir().unwrap();
+    let (trust, proof1, package1) =
+        folder_v3::tests::application_synthetic_fixture(root.path(), 1, "1.0.2");
+    let (_, proof2, package2) =
+        folder_v3::tests::application_synthetic_fixture(root.path(), 2, "1.0.3");
+    let component_root = root.path().join("components");
+    let mut manager =
+        ComponentManager::new_with_trust(component_root.clone(), fixture_pins(), trust.clone())
+            .unwrap();
+    // A real, independently verified legacy package remains installed.
+    let legacy_package = root.path().join("legacy.cdmcomponent");
+    write_package(
+        &legacy_package,
+        &package_manifest(ComponentId::MediaTools, "1.0.1", &fixture_pins()),
+        &[],
+    );
+    manager
+        .install_component_from_package(&legacy_package)
+        .unwrap();
+    let legacy = manager.media_runtime_paths().unwrap().yt_dlp;
+    assert!(legacy.is_file());
+    manager
+        .prepare_folder_session(
+            FolderStartup::Install {
+                proof: &proof1,
+                package: &package1,
+            },
+            1500,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+    let old = assert_qa_folder_runtime(&manager, "1.0.2");
+    assert!(manager
+        .install_component_from_package(&legacy_package)
+        .is_err());
+    assert!(manager
+        .prepare_folder_session(FolderStartup::Rollback, 1500, |_, _| Ok(()))
+        .is_err());
+    assert_eq!(manager.media_runtime_paths().unwrap().yt_dlp, old.yt_dlp);
+    drop(manager);
+
+    let mut manager =
+        ComponentManager::new_with_trust(component_root.clone(), fixture_pins(), trust.clone())
+            .unwrap();
+    manager
+        .prepare_folder_session(
+            FolderStartup::Install {
+                proof: &proof2,
+                package: &package2,
+            },
+            1500,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+    let new = assert_qa_folder_runtime(&manager, "1.0.3");
+    assert_ne!(new.yt_dlp, old.yt_dlp);
+    fs::write(
+        new.yt_dlp.parent().unwrap().join("_internal/lib.dll"),
+        b"LIBRARY",
+    )
+    .unwrap();
+    assert_eq!(
+        manager.component_status(ComponentId::MediaTools).state,
+        ComponentState::Corrupted
+    );
+    assert!(manager.resolve_media_search_tools().is_err());
+    assert!(manager
+        .resolve_capability(Capability::MediaExtraction)
+        .is_err());
+    assert!(manager.media_runtime_paths().is_none());
+    assert!(legacy.is_file()); // corruption never silently falls back
+    drop(manager);
+
+    let mut manager =
+        ComponentManager::new_with_trust(component_root.clone(), fixture_pins(), trust.clone())
+            .unwrap();
+    manager
+        .prepare_folder_session(FolderStartup::Rollback, 1500, |_, _| Ok(()))
+        .unwrap();
+    assert_eq!(
+        assert_qa_folder_runtime(&manager, "1.0.2").yt_dlp,
+        old.yt_dlp
+    );
+    drop(manager);
+    let mut manager =
+        ComponentManager::new_with_trust(component_root, fixture_pins(), trust).unwrap();
+    manager
+        .prepare_folder_session(FolderStartup::Resume, 1500, |_, _| Ok(()))
+        .unwrap();
+    assert_eq!(
+        assert_qa_folder_runtime(&manager, "1.0.2").yt_dlp,
+        old.yt_dlp
+    );
+}
+
+#[cfg(all(windows, feature = "qa-media-folder-v3"))]
+#[test]
+#[ignore = "requires exact real native v3 fixture preparation in combined Windows CI"]
+fn qa_folder_application_manager_real_runtime() {
+    let fixture = PathBuf::from(std::env::var_os("CDM_FOLDER_REAL_FIXTURE_DIR").unwrap());
+    let root = tempdir().unwrap();
+    let (trust, proof, package) =
+        folder_v3::tests::application_real_fixture(root.path(), &fixture, 1);
+    let component_root = root.path().join("components");
+    let mut manager =
+        ComponentManager::new_with_trust(component_root.clone(), fixture_pins(), trust.clone())
+            .unwrap();
+    manager
+        .prepare_folder_session(
+            FolderStartup::Install {
+                proof: &proof,
+                package: &package,
+            },
+            1500,
+            folder_v3::tests::launch_folder_version,
+        )
+        .unwrap();
+    let old = assert_qa_folder_runtime(&manager, "1.0.2-folder-qa.1");
+    #[cfg(feature = "qa-media-performance")]
+    {
+        let trace = root.path().join("metadata-trace.jsonl");
+        crate::media::qa_real_folder_metadata_trace(
+            &old.yt_dlp,
+            &old.ffmpeg_dir.join("deno.exe"),
+            &trace,
+        )
+        .unwrap();
+        println!("REAL_QA_FOLDER_METADATA_TRACE_VERIFIED: synthetic local metadata only, bounded private trace");
+    }
+    let (_, proof, package) = folder_v3::tests::application_real_fixture(root.path(), &fixture, 2);
+    drop(manager);
+    let mut manager =
+        ComponentManager::new_with_trust(component_root.clone(), fixture_pins(), trust.clone())
+            .unwrap();
+    manager
+        .prepare_folder_session(
+            FolderStartup::Install {
+                proof: &proof,
+                package: &package,
+            },
+            1500,
+            folder_v3::tests::launch_folder_version,
+        )
+        .unwrap();
+    let new = assert_qa_folder_runtime(&manager, "1.0.2-folder-qa.2");
+    assert_ne!(old.yt_dlp, new.yt_dlp);
+    drop(manager);
+    let mut manager =
+        ComponentManager::new_with_trust(component_root, fixture_pins(), trust).unwrap();
+    manager
+        .prepare_folder_session(FolderStartup::Rollback, 1500, |_, _| Ok(()))
+        .unwrap();
+    assert_eq!(
+        assert_qa_folder_runtime(&manager, "1.0.2-folder-qa.1").yt_dlp,
+        old.yt_dlp
+    );
+    println!("REAL_QA_FOLDER_COMPONENT_MANAGER_VERIFIED: signed generation lease, capability/search/job paths, restart and rollback");
+}
