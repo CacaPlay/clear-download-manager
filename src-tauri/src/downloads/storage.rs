@@ -228,11 +228,10 @@ pub(crate) fn load_job_storage_record(
 }
 
 pub(crate) fn media_work_dir(record: &JobStorageRecord) -> Option<PathBuf> {
-    record.media_destination_dir.as_ref().map(|destination| {
-        destination
-            .join(".cdm-work")
-            .join(format!("job-{}", record.job_id))
-    })
+    record
+        .media_destination_dir
+        .as_ref()
+        .map(|destination| crate::media_staging_directory(destination, record.job_id))
 }
 
 pub(crate) fn job_final_storage_paths(record: &JobStorageRecord) -> Vec<(PathBuf, bool)> {

@@ -258,35 +258,6 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_progress_v2_jobs_updated ON progress_v2_jobs(updated_at_ms DESC);
         "
     )?;
-    let resume_interrupted =
-        crate::downloads::read_download_behavior_settings(connection).resume_interrupted_downloads;
-    let (recovered_status, recovered_detail) = if resume_interrupted {
-        ("queued", "Recuperada tras reiniciar la aplicación")
-    } else {
-        (
-            "paused",
-            "Interrumpida · reanudación automática desactivada",
-        )
-    };
-    let recovery = connection.unchecked_transaction()?;
-    recovery.execute(
-        "UPDATE torrent_jobs SET speed_bps=0,eta_seconds=NULL
-         WHERE job_id IN (SELECT id FROM jobs WHERE status='running')",
-        [],
-    )?;
-    recovery.execute(
-        "UPDATE jobs SET status=?1,detail=?2 WHERE status='running'",
-        rusqlite::params![recovered_status, recovered_detail],
-    )?;
-    recovery.execute(
-        "UPDATE playlist_items SET status=?1 WHERE status='running'",
-        rusqlite::params![recovered_status],
-    )?;
-    recovery.execute(
-        "UPDATE playlist_batches SET status=?1,updated_at=CURRENT_TIMESTAMP WHERE status='running'",
-        rusqlite::params![recovered_status],
-    )?;
-    recovery.commit()?;
     apply_additive_migrations(connection, &[
         "ALTER TABLE playlist_items ADD COLUMN source_url TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE playlist_items ADD COLUMN title TEXT NOT NULL DEFAULT ''",
@@ -437,7 +408,39 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             UPDATE playlist_batches SET completed_at_ms=NULL WHERE id=NEW.batch_id;
          END;
          CREATE INDEX IF NOT EXISTS idx_playlist_items_job ON playlist_items(job_id);",
-    )
+    )?;
+    crate::initialize_media_finalizations(connection)?;
+    crate::recover_moved_media_outputs(connection)?;
+    let resume_interrupted =
+        crate::downloads::read_download_behavior_settings(connection).resume_interrupted_downloads;
+    let (recovered_status, recovered_detail) = if resume_interrupted {
+        ("queued", "Recuperada tras reiniciar la aplicación")
+    } else {
+        (
+            "paused",
+            "Interrumpida · reanudación automática desactivada",
+        )
+    };
+    let recovery = connection.unchecked_transaction()?;
+    recovery.execute(
+        "UPDATE torrent_jobs SET speed_bps=0,eta_seconds=NULL
+         WHERE job_id IN (SELECT id FROM jobs WHERE status='running')",
+        [],
+    )?;
+    recovery.execute(
+        "UPDATE jobs SET status=?1,detail=?2 WHERE status='running'",
+        rusqlite::params![recovered_status, recovered_detail],
+    )?;
+    recovery.execute(
+        "UPDATE playlist_items SET status=?1 WHERE status='running'",
+        rusqlite::params![recovered_status],
+    )?;
+    recovery.execute(
+        "UPDATE playlist_batches SET status=?1,updated_at=CURRENT_TIMESTAMP WHERE status='running'",
+        rusqlite::params![recovered_status],
+    )?;
+    recovery.commit()?;
+    Ok(())
 }
 
 fn apply_additive_migrations(connection: &Connection, statements: &[&str]) -> rusqlite::Result<()> {

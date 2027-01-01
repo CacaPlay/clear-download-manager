@@ -3,6 +3,7 @@
 mod bandwidth;
 mod commands;
 mod concurrency;
+mod finalization;
 mod http;
 mod inspection;
 mod preferences;
@@ -16,6 +17,7 @@ mod worker;
 pub(crate) use bandwidth::*;
 pub(crate) use commands::*;
 pub(crate) use concurrency::*;
+pub(crate) use finalization::move_file_no_replace;
 pub(crate) use http::*;
 pub(crate) use inspection::*;
 pub(crate) use preferences::*;

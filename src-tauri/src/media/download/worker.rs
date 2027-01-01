@@ -14,7 +14,7 @@ use super::super::resolver;
 use super::super::{
     advance_playlist_batch, classify_media_process_error, ensure_public_network_resolution,
     is_browser_cookie_copy_error, media_backoff_delay, normalize_tiktok_source_url,
-    recent_kind_from_path, refresh_media_info,
+    refresh_media_info,
 };
 use super::super::{
     build_media_download_command, cooperative_media_sleep, fail_media_job, fail_queued_media_job,
@@ -38,8 +38,8 @@ use crate::{
 
 use crate::progress::adapter::{
     shadow_begin_download, shadow_begin_playlist, shadow_cancel_playlist, shadow_mark_cancelled,
-    shadow_mark_completed, shadow_mark_failed, shadow_mark_finalizing, shadow_mark_paused,
-    shadow_mark_post_processing, shadow_mark_preparing, shadow_pause_playlist, shadow_remove,
+    shadow_mark_completed, shadow_mark_failed, shadow_mark_paused, shadow_mark_post_processing,
+    shadow_mark_preparing, shadow_pause_playlist, shadow_remove,
 };
 
 fn resume_queued_media_job(connection: &mut Connection, id: i64) -> rusqlite::Result<bool> {
@@ -402,7 +402,7 @@ fn quarantine_previous_media_outputs(work_dir: &Path) -> Result<(), String> {
         if fs::symlink_metadata(&destination).is_ok() {
             return Err("El destino del archivo de recuperación ya existe".into());
         }
-        fs::rename(&source, destination).map_err(|error| {
+        crate::move_file_no_replace(&source, &destination).map_err(|error| {
             format!("No se pudo conservar el archivo multimedia previo: {error}")
         })?;
     }
@@ -571,12 +571,6 @@ pub(crate) fn run_media_worker_inner(
         params![id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     ).map_err(|error| error.to_string())?;
-    let parsed_source = Url::parse(&source_url)
-        .map_err(|_| "El enlace multimedia almacenado no es válido".to_string())?;
-    ensure_public_network_resolution(&parsed_source)?;
-    let parsed_source = normalize_tiktok_source_url(parsed_source);
-    let source_url = parsed_source.to_string();
-    fs::create_dir_all(&destination_dir).map_err(|error| error.to_string())?;
     let initial_status: String = connection
         .query_row("SELECT status FROM jobs WHERE id=?1", params![id], |row| {
             row.get(0)
@@ -605,9 +599,22 @@ pub(crate) fn run_media_worker_inner(
         )
         .map_err(|error| error.to_string())?;
 
-    let started_at = SystemTime::now();
     let destination_root = PathBuf::from(&destination_dir);
-    let work_dir = destination_root.join(".cdm-work").join(id.to_string());
+    let work_dir = crate::media_staging_directory(&destination_root, id);
+    if let Some(final_size) =
+        super::super::finalization::finish_pending_media_output(&connection, id)?
+    {
+        shadow_mark_completed(id, final_size);
+        let _ = fs::remove_dir_all(&work_dir);
+        return Ok(());
+    }
+    let parsed_source = Url::parse(&source_url)
+        .map_err(|_| "El enlace multimedia almacenado no es válido".to_string())?;
+    ensure_public_network_resolution(&parsed_source)?;
+    let parsed_source = normalize_tiktok_source_url(parsed_source);
+    let source_url = parsed_source.to_string();
+    fs::create_dir_all(&destination_dir).map_err(|error| error.to_string())?;
+    let started_at = SystemTime::now();
     fs::create_dir_all(&work_dir).map_err(|error| {
         format!("No se pudo preparar el directorio temporal multimedia: {error}")
     })?;
@@ -1276,60 +1283,13 @@ pub(crate) fn run_media_worker_inner(
         "finalizing",
         "Preparando el archivo final…",
     );
-    let file_name = compatible_path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("Multimedia completada");
-    let final_path = unique_destination(&destination_root, file_name);
-    ensure_media_job_running(&connection, id)?;
-    fs::rename(&compatible_path, &final_path)
-        .or_else(|_| {
-            fs::copy(&compatible_path, &final_path)
-                .map(|_| ())
-                .and_then(|_| fs::remove_file(&compatible_path))
-        })
-        .map_err(|error| {
-            format!("No se pudo mover el archivo validado a su destino final: {error}")
-        })?;
-    if let Err(error) = ensure_media_job_running(&connection, id) {
-        let _ = fs::rename(&final_path, &compatible_path);
-        return Err(error);
-    }
-    let output_path = final_path.to_string_lossy().to_string();
-    let final_size = fs::metadata(&final_path)
-        .map_err(|error| format!("No se pudo leer el tamaño del archivo final: {error}"))?
-        .len();
-    let file_name = final_path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("Multimedia completada");
-    shadow_mark_finalizing(id);
-    let completed = connection.execute(
-        "UPDATE jobs SET status='completed', progress=100, detail='Completada', updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
-        params![id],
-    ).map_err(|error| error.to_string())?;
-    if completed == 0 {
-        let _ = fs::rename(&final_path, &compatible_path);
-        return Err("media_job_stopped".into());
-    }
+    let final_size = super::super::finalization::finalize_media_output(
+        &connection,
+        id,
+        &compatible_path,
+        &destination_root,
+    )?;
     shadow_mark_completed(id, final_size);
-    connection.execute(
-        "UPDATE media_jobs SET output_path=?1,downloaded_bytes=?2,total_bytes=?2,total_bytes_estimated=0,speed_bps=0,eta_seconds=0,error=NULL,updated_at=CURRENT_TIMESTAMP WHERE job_id=?3 AND EXISTS (SELECT 1 FROM jobs WHERE id=?3 AND status='completed')",
-        params![output_path, final_size as i64, id],
-    ).map_err(|error| error.to_string())?;
-    connection.execute(
-        "UPDATE playlist_items SET status='completed',progress=100,output_path=?1 WHERE job_id=?2 AND EXISTS (SELECT 1 FROM jobs WHERE id=?2 AND status='completed')",
-        params![output_path, id],
-    ).map_err(|error| error.to_string())?;
-    let _ = connection.execute(
-        "UPDATE media_jobs SET resolution_state='completed' WHERE job_id=?1",
-        params![id],
-    );
-    connection.execute(
-        "INSERT INTO recent_files(name,path,category,kind,opened_at) VALUES(?1,?2,'Multimedia',?3,CURRENT_TIMESTAMP)
-         ON CONFLICT(path) DO UPDATE SET name=excluded.name, category=excluded.category, kind=excluded.kind, opened_at=CURRENT_TIMESTAMP",
-        params![file_name, output_path, recent_kind_from_path(&final_path)],
-    ).map_err(|error| error.to_string())?;
     let _ = fs::remove_dir_all(&work_dir);
     Ok(())
 }

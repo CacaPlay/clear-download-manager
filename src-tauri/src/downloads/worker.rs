@@ -274,7 +274,7 @@ fn finalize_rust_http_staging(
     if destination.exists() {
         return Err("Ya existe un archivo con el mismo nombre".into());
     }
-    fs::rename(temp_path, destination)
+    super::move_file_no_replace(temp_path, destination)
         .map_err(|error| format!("No se pudo finalizar el archivo: {error}"))?;
     let final_size = destination
         .metadata()

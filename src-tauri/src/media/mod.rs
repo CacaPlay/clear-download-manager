@@ -13,6 +13,7 @@ const MAX_PLAYLIST_ITEMS: usize = 1000;
 mod analysis;
 mod download;
 mod extraction;
+mod finalization;
 mod formats;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_local_playback;
@@ -34,6 +35,9 @@ pub(crate) use analysis::{
     analyze_media_url_with_session_options,
 };
 pub(crate) use download::*;
+pub(crate) use finalization::{
+    initialize_media_finalizations, media_staging_directory, recover_moved_media_outputs,
+};
 pub(crate) use formats::*;
 pub(crate) use matching::{
     duration_similarity, match_reasons, title_similarity, token_similarity, MediaSearchResult,
