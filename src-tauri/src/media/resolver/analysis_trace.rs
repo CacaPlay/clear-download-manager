@@ -71,6 +71,10 @@ fn format_counts(seen: &mut HashSet<String>, value: Option<&Value>) -> (usize, u
 
 impl AnalysisTrace {
     pub(super) fn new(provider: &'static str, playlist: bool) -> Self {
+        #[cfg(feature = "qa-media-speed-demo")]
+        if let Some(path) = crate::speed_demo::analysis_trace_path() {
+            return Self::with_path(Some(path), provider, playlist);
+        }
         // Only explicit developer/QA opt-in. Default stable builds cannot emit traces.
         let path = if cfg!(any(debug_assertions, feature = "qa-media-performance")) {
             std::env::var_os("CDM_MEDIA_ANALYSIS_TRACE_FILE")

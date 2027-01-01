@@ -223,9 +223,9 @@ impl DownloadDispatcher {
             let mut verified_folder_runtime = None;
             let claimed = claim_next_job_checked(kind, &database_context, || {
                 if matches!(kind, DispatchKind::Media) {
-                    if let Some(manager) =
-                        crate::components::global().filter(|manager| manager.has_folder_session())
-                    {
+                    if let Some(manager) = crate::components::global().filter(|manager| {
+                        manager.has_folder_session() || manager.speed_demo_active()
+                    }) {
                         // Hash only when an eligible media job exists, never on
                         // every idle dispatcher tick. Do not claim a corrupt job.
                         verified_folder_runtime = manager.media_runtime_paths();

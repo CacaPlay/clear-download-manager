@@ -162,7 +162,7 @@ fn startup_command_line() -> Result<String, String> {
 /// The setting is deliberately kept in the per-user Run key so no elevation
 /// or service is required and uninstallers can remove it safely.
 pub fn startup_status() -> Value {
-    if crate::is_test_edition() {
+    if crate::is_test_edition() || cfg!(feature = "qa-media-speed-demo") {
         return json!({ "supported": false, "enabled": false, "mode": "background" });
     }
     #[cfg(windows)]
@@ -188,7 +188,7 @@ pub fn startup_status() -> Value {
 /// Enables or disables the per-user Windows startup entry. The command is
 /// idempotent and never opens a console window.
 pub fn set_startup_enabled(enabled: bool) -> Result<Value, String> {
-    if crate::is_test_edition() {
+    if crate::is_test_edition() || cfg!(feature = "qa-media-speed-demo") {
         return Err("El inicio automático está desactivado en la edición Test".to_string());
     }
     #[cfg(windows)]
@@ -737,6 +737,9 @@ fn linux_desktop_torrent_source(args: &[std::ffi::OsString]) -> Option<String> {
 }
 
 pub fn queue_shell_torrent_activation() -> Result<bool, String> {
+    if cfg!(feature = "qa-media-speed-demo") {
+        return Ok(false);
+    }
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     let (source, origin) = if cfg!(windows) {
         (
@@ -1152,7 +1155,7 @@ fn write_message(writer: &mut impl Write, value: &Value) -> io::Result<()> {
 }
 
 pub fn run_native_messaging_host() {
-    if crate::is_test_edition() {
+    if crate::is_test_edition() || cfg!(feature = "qa-media-speed-demo") {
         return;
     }
     configure_binary_stdio();
@@ -1182,7 +1185,7 @@ pub fn run_native_messaging_host() {
 
 #[tauri::command]
 pub fn extension_bridge_status() -> Value {
-    if crate::is_test_edition() {
+    if crate::is_test_edition() || cfg!(feature = "qa-media-speed-demo") {
         return json!({ "prepared": false, "configured": false, "registered": false, "automaticRegistration": false, "supportedBrowsers": [] });
     }
     let config = extension_config();

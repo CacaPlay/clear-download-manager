@@ -1,0 +1,49 @@
+CDM — PRUEBA A/B DE VELOCIDAD (NO ES UN RELEASE)
+================================================
+
+1. Extrae el ZIP de GitHub Actions completo en cualquier carpeta.
+2. Si Windows advierte que el binario no tiene firma comercial, verifica que
+   procede del artefacto de CI indicado y revisa SHA256SUMS.txt. No desactives
+   el antivirus ni las políticas del sistema. Si tu equipo no permite ejecutar
+   un binario de laboratorio, no fuerces el bloqueo.
+3. Doble clic en A-Anterior.cmd o B-Optimizado.cmd. La primera vez descargará
+   software oficial por enlaces fijados y verificará los hashes. B reconstruye
+   localmente el ZIP de carpeta con un preparador incluido y comprueba su
+   firma específica de benchmark. No se requiere Python, Codex, compilación
+   ni introducir claves. No se distribuye ningún runtime en este ZIP.
+4. Espera a que abra CDM. El título indica A o B. Cierra totalmente antes de
+   cambiar de variante. No se utiliza ni modifica tu CDM estable ni su base
+   de datos: cada variante tiene su propio perfil y caché WebView2.
+
+QUÉ COMPARAS
+- A: yt-dlp.exe standalone oficial y 2 procesos para las 20 sugerencias
+  (ytsearch10, ytsearch20 con offset 10). No se muestra la primera tanda
+  intermedia: medimos el tiempo de completar las 20.
+- B: yt-dlp oficial de carpeta y 1 proceso para las 20 sugerencias.
+- Ambos usan el mismo corte de CDM, interfaz actual, filtros, caché de
+  resultados completa y análisis actual. El análisis mide principalmente
+  la diferencia del motor, no pretende revertir los perfiles de análisis.
+- No descargas contenidos para medir búsqueda/análisis. Usa consultas y
+  enlaces de material que tengas autorización de consultar.
+
+CÓMO MEDIR (6 PARES)
+- Elige 6 consultas distintas y sencillas, por ejemplo temas educativos.
+- Para cada consulta, prueba la misma exactamente en A y B. Alterna el orden:
+  par 1 A/B, par 2 B/A, par 3 A/B, etc. Evita escribir mientras aún busca.
+- Caché fría de la app: abre variante, pega la consulta, espera que termine.
+  Cierra totalmente; abre otra variante y repite. No cambies red ni antivirus.
+- Caché caliente: antes de cerrar, borra la consulta, vuelve a pegarla y
+  observa el tiempo visible. La caché frontend puede responder sin IPC.
+- Para análisis, pega el mismo enlace autorizado y espera la preparación
+  completa. No descargues el vídeo. Repite alternando A/B.
+- Abrir-mediciones.cmd abre los perfiles con search-timings.jsonl y
+  analysis-timings.jsonl. Los registros guardan tiempos, número de invocaciones
+  y resultados, NO consultas, títulos, URLs, cookies ni datos del proveedor.
+  Search mide backend, sin debounce; la caché UI caliente se mide visualmente.
+- Compara medianas y tiempos más lentos, no una sola búsqueda. Si el proveedor
+  bloquea o hay errores de red, señala ese par y repítelo posteriormente.
+
+Archivar-perfiles.cmd permite reiniciar la comparación moviendo (sin borrar)
+sólo los perfiles A/B de esta build. Los datos de tu app estable quedan intactos.
+La prueba es local, aislada y usa una firma efímera distinta de producción/QA.
+No implica aprobación de distribución comercial ni publicación del ZIP de yt-dlp.

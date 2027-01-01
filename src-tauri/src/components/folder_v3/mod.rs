@@ -448,6 +448,7 @@ pub(crate) struct Paths {
 pub(crate) struct Store {
     root: PathBuf,
     trust: TrustedKeys,
+    speed_demo_inventory: Option<Manifest>,
 }
 /// A process-lifetime generation lease: the same signed generation supplies
 /// all capabilities; cooperative install/rollback cannot change the pointer.
@@ -510,8 +511,50 @@ impl Store {
         let root = component_root.join("media-tools-v3");
         create_dir(&root)?;
         create_dir(&root.join("versions"))?;
-        Ok(Self { root, trust })
+        Ok(Self {
+            root,
+            trust,
+            speed_demo_inventory: None,
+        })
     }
+    /// Benchmark trust is additionally constrained to the exact reviewed
+    /// fixture inventory. No arbitrary package can be selected, even if it
+    /// were signed by the disposable benchmark key.
+    pub(crate) fn expect_speed_demo_inventory(mut self) -> io::Result<Self> {
+        let source: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../docs/audits/media-folder-candidate/manifest.json"
+        ))
+        .map_err(|_| invalid("speed demo pinned inventory"))?;
+        let files = source["files"].as_array().ok_or_else(|| invalid("speed demo pins"))?
+            .iter().map(|row| serde_json::from_value::<Pin>(serde_json::json!({
+                "name": row["name"], "version": row["version"], "size": row["size"], "sha256": row["sha256"]
+            })).map_err(|_| invalid("speed demo pin"))).collect::<io::Result<Vec<_>>>()?;
+        let manifest = Manifest {
+            schema_version: 2,
+            layout: "yt-dlp-onedir".into(),
+            version: "1.0.2-folder-qa.1".into(),
+            files,
+        };
+        inventory(&manifest)?;
+        self.speed_demo_inventory = Some(manifest);
+        Ok(self)
+    }
+    fn require_expected_inventory(&self, v: &Verified) -> io::Result<()> {
+        if self
+            .speed_demo_inventory
+            .as_ref()
+            .is_some_and(|expected| expected != &v.payload.manifest)
+        {
+            return Err(invalid(
+                "speed demo inventory differs from exact pinned software",
+            ));
+        }
+        Ok(())
+    }
+    pub(crate) fn has_active(&self) -> io::Result<bool> {
+        Ok(self.state()?.is_some())
+    }
+
     fn lock(&self) -> io::Result<File> {
         check_dirs(&self.root)?;
         let path = self.root.join("operation.lock");
@@ -559,6 +602,7 @@ impl Store {
             return Err(invalid("proof digest"));
         }
         let v = Verified::parse(&proof, &self.trust, None)?;
+        self.require_expected_inventory(&v)?;
         let m: Manifest = serde_json::from_slice(&bounded(&dir.join(MANIFEST), MAX_PROOF)?)
             .map_err(|_| invalid("installed manifest"))?;
         if m != v.payload.manifest {
@@ -600,6 +644,7 @@ impl Store {
     ) -> io::Result<()> {
         let _lock = self.lock()?;
         let v = Verified::parse(proof, &self.trust, Some(now))?;
+        self.require_expected_inventory(&v)?;
         let old = self.state()?;
         let digest = digest(proof);
         if let Some(s) = &old {

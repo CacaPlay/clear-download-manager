@@ -16,6 +16,10 @@ pub fn qa_probe_folder_media(
 }
 #[cfg(feature = "qa-component-manager")]
 mod qa_build;
+#[cfg(all(windows, feature = "qa-media-speed-demo"))]
+mod speed_demo;
+#[cfg(all(not(windows), feature = "qa-media-speed-demo"))]
+compile_error!("The media speed demo is an isolated Windows-only build.");
 mod tools;
 pub(crate) use app::bootstrap::{
     acquire_instance_lock, exit_application, focus_main_window, hide_main_window, install_tray,
@@ -777,7 +781,8 @@ fn mode_from_label(value: &str) -> (String, String) {
 }
 
 fn enable_available_js_runtime(command: &mut Command) {
-    let folder = components::global().is_some_and(|manager| manager.has_folder_session());
+    let folder = components::global()
+        .is_some_and(|manager| manager.has_folder_session() || manager.speed_demo_active());
     let runtime = if folder {
         available_deno_runtime()
     } else {
@@ -791,7 +796,9 @@ pub(crate) fn enable_js_runtime_path(command: &mut Command, path: Option<&Path>)
 }
 
 fn configure_yt_dlp_runtime(command: &mut Command, runtime: Option<String>) {
-    if components::global().is_some_and(|manager| manager.has_folder_session()) {
+    if components::global()
+        .is_some_and(|manager| manager.has_folder_session() || manager.speed_demo_active())
+    {
         // The QA folder path must never select host PATH runtimes/plugins.
         command.args(["--no-js-runtimes", "--no-plugin-dirs"]);
         command.env_remove("PYTHONPATH").env_remove("PYTHONHOME");
@@ -808,7 +815,9 @@ fn configure_yt_dlp_runtime(command: &mut Command, runtime: Option<String>) {
     }
     // Current YouTube extractors may need the signed EJS challenge component.
     // This flag does not read or persist browser data.
-    if !components::global().is_some_and(|manager| manager.has_folder_session()) {
+    if !components::global()
+        .is_some_and(|manager| manager.has_folder_session() || manager.speed_demo_active())
+    {
         command.args(["--remote-components", "ejs:github"]);
     }
 }
@@ -1445,6 +1454,10 @@ fn run_app() {
                     None => app.path().app_data_dir()?,
                 }
             };
+            #[cfg(feature = "qa-media-speed-demo")]
+            let speed_profile = speed_demo::requested_profile()?;
+            #[cfg(feature = "qa-media-speed-demo")]
+            let data_dir = speed_demo::profile_dir(&data_dir, speed_profile)?;
             fs::create_dir_all(&data_dir)?;
             acquire_instance_lock(&data_dir).map_err(std::io::Error::other)?;
             // Fresh installations start quietly with Windows.  The marker is
@@ -1519,6 +1532,8 @@ fn run_app() {
             }
             fs::create_dir_all(&downloads_dir)?;
             let window_behavior = read_window_behavior_settings(&connection);
+            #[cfg(feature = "qa-media-speed-demo")]
+            let window_behavior = WindowBehaviorSettings { close_action: "exit".into(), ..window_behavior };
             let queued_ids: Vec<i64> = {
                 let mut statement = connection
                     .prepare("SELECT job_id FROM download_jobs JOIN jobs ON jobs.id=download_jobs.job_id WHERE jobs.status IN ('queued','running') ORDER BY jobs.id")
@@ -1530,16 +1545,29 @@ fn run_app() {
             let active_media_pids = Arc::new(Mutex::new(HashMap::new()));
             let external_processes = Arc::new(Mutex::new(HashMap::new()));
             let preparation_operations = Arc::new(Mutex::new(HashMap::new()));
+            let component_data_dir = app.path().app_local_data_dir()?;
+            #[cfg(feature = "qa-media-speed-demo")]
+            let component_data_dir = speed_demo::profile_dir(&component_data_dir, speed_profile)?;
             let component_manager = components::ComponentManager::new(
-                app.path().app_local_data_dir()?.join("components"),
+                component_data_dir.join("components"),
                 components::RuntimePins::embedded().map_err(std::io::Error::other)?,
             )?;
-            #[cfg(all(windows, feature = "qa-media-folder-v3"))]
+            #[cfg(all(windows, feature = "qa-media-folder-v3", not(feature = "qa-media-speed-demo")))]
             let component_manager = {
                 let mut manager = component_manager;
                 // Existing QA identifier and instance lock have already been
                 // validated; nothing has published a runtime or started jobs.
                 manager.prepare_qa_folder_startup().map_err(std::io::Error::other)?;
+                manager
+            };
+            #[cfg(feature = "qa-media-speed-demo")]
+            let component_manager = {
+                let mut manager = component_manager;
+                manager.prepare_speed_demo(speed_profile).map_err(std::io::Error::other)?;
+                speed_demo::initialize(speed_profile, data_dir.clone())?;
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_title(&format!("CDM Prueba de velocidad | {}", speed_profile.name()));
+                }
                 manager
             };
             let component_manager = Arc::new(component_manager);
@@ -1661,6 +1689,7 @@ fn run_app() {
                 }
             }
             if cfg!(debug_assertions)
+                && !cfg!(feature = "qa-media-speed-demo")
                 && std::env::var("CDM_SUBWINDOW_ACCEPTANCE")
                     .map(|value| value.trim() == "1")
                     .unwrap_or(false)
@@ -1697,12 +1726,15 @@ fn run_app() {
                 }
             }
             if cfg!(debug_assertions)
+                && !cfg!(feature = "qa-media-speed-demo")
                 && std::env::var("CDM_MEDIA_E2E_ACCEPTANCE")
                     .map(|value| value.trim() == "1")
                     .unwrap_or(false)
             {
                 start_media_e2e_acceptance(app.handle().clone());
             }
+            #[cfg(feature = "qa-media-speed-demo")]
+            speed_demo::mark_ready(components::global().is_some_and(|manager| manager.has_folder_session()))?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

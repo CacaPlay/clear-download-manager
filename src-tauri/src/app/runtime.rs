@@ -517,8 +517,8 @@ pub(crate) fn resolve_tool_with_mode(
     version_arguments: &[&str],
     mode: RuntimeMode,
 ) -> ToolResolution {
-    if let Some(manager) =
-        crate::components::global().filter(|manager| manager.has_folder_session())
+    if let Some(manager) = crate::components::global()
+        .filter(|manager| manager.has_folder_session() || manager.speed_demo_active())
     {
         use crate::components::Capability;
         let capability = match id {
@@ -576,7 +576,8 @@ pub(crate) fn discover_media_runtime(app: &AppHandle) -> Option<MediaRuntimePath
 
 pub(crate) fn runtime_binary_version(path: &Path, argument: &str) -> String {
     let mut command = background_command(path);
-    let folder = crate::components::global().is_some_and(|manager| manager.has_folder_session());
+    let folder = crate::components::global()
+        .is_some_and(|manager| manager.has_folder_session() || manager.speed_demo_active());
     if folder && path.file_name().and_then(|name| name.to_str()) == Some("yt-dlp.exe") {
         command
             .args(["--ignore-config", "--no-plugin-dirs"])

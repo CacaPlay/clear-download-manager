@@ -654,6 +654,8 @@ pub(crate) struct ComponentManager {
     allow_loopback_http: bool,
     #[cfg(all(windows, feature = "qa-media-folder-v3"))]
     folder_session: Option<folder_v3::Session>,
+    #[cfg(feature = "qa-media-speed-demo")]
+    speed_demo_locked: bool,
 }
 
 impl ComponentManager {
@@ -709,6 +711,8 @@ impl ComponentManager {
             allow_loopback_http: distribution::ALLOW_LOOPBACK_HTTP,
             #[cfg(all(windows, feature = "qa-media-folder-v3"))]
             folder_session: None,
+            #[cfg(feature = "qa-media-speed-demo")]
+            speed_demo_locked: false,
         })
     }
 
@@ -808,8 +812,114 @@ impl ComponentManager {
         Ok(())
     }
 
+    pub(crate) fn speed_demo_active(&self) -> bool {
+        #[cfg(feature = "qa-media-speed-demo")]
+        return self.speed_demo_locked;
+        #[cfg(not(feature = "qa-media-speed-demo"))]
+        false
+    }
+
+    #[cfg(feature = "qa-media-speed-demo")]
+    pub(crate) fn prepare_speed_demo(
+        &mut self,
+        profile: crate::speed_demo::Profile,
+    ) -> Result<(), ComponentError> {
+        use crate::speed_demo::{self, Profile};
+        if self.speed_demo_locked || self.has_folder_session() {
+            return Err(ComponentError::Busy(ComponentId::MediaTools));
+        }
+        let required = |name| -> Result<PathBuf, ComponentError> {
+            let path = PathBuf::from(
+                std::env::var_os(name)
+                    .ok_or_else(|| io::Error::other("run supplied speed test launcher"))?,
+            );
+            if !path.is_absolute() {
+                return Err(ComponentError::InvalidPackage(
+                    "benchmark asset must be absolute".into(),
+                ));
+            }
+            Ok(path)
+        };
+        let probe = |path: &Path, expected: &str| -> io::Result<()> {
+            let mut command = crate::background_command(path);
+            command
+                .args(["--ignore-config", "--no-plugin-dirs", "--version"])
+                .env_remove("PYTHONPATH")
+                .env_remove("PYTHONHOME");
+            let output = crate::command_output_with_timeout(
+                &mut command,
+                std::time::Duration::from_secs(30),
+                "speed demo health",
+            )
+            .map_err(io::Error::other)?;
+            if !output.status.success()
+                || String::from_utf8_lossy(&output.stdout).trim() != expected
+            {
+                return Err(io::Error::other("benchmark runtime version mismatch"));
+            }
+            Ok(())
+        };
+        match profile {
+            Profile::Baseline => {
+                let package = required("CDM_SPEED_BASELINE_PACKAGE")?;
+                reject_reparse_path(&package)?;
+                if !is_regular_file_without_reparse(&package)
+                    || fs::metadata(&package)?.len() != speed_demo::LEGACY_BYTES
+                    || hash_file(&package)? != speed_demo::LEGACY_SHA256
+                {
+                    return Err(ComponentError::InvalidPackage(
+                        "benchmark legacy package must match the official release SHA and size"
+                            .into(),
+                    ));
+                }
+                // Existing local package verifier checks every executable
+                // against embedded immutable runtime pins, independently of
+                // the input package digest.
+                if self.read_active(ComponentId::MediaTools)?.is_none() {
+                    self.install_component_from_package_for(ComponentId::MediaTools, &package)?;
+                }
+                let (directory, manifest, _) = self
+                    .read_active(ComponentId::MediaTools)?
+                    .ok_or(ComponentError::Missing(ComponentId::MediaTools))?;
+                if manifest.version != "1.0.1" {
+                    return Err(ComponentError::InvalidManifest(
+                        "baseline version differs from pinned release".into(),
+                    ));
+                }
+                validate_manifest(&manifest, &self.pins)?;
+                self.verify_directory(ComponentId::MediaTools, &directory, &manifest, &self.pins)?;
+                let runtime = self
+                    .media_runtime_paths()
+                    .ok_or(ComponentError::Corrupted(ComponentId::MediaTools))?;
+                probe(&runtime.yt_dlp, "2026.08.19")?;
+            }
+            Profile::Optimized => {
+                let store = folder_v3::Store::new(&self.root, speed_demo::trust()?)?
+                    .expect_speed_demo_inventory()?;
+                if !store.has_active()? {
+                    let proof = required("CDM_SPEED_FOLDER_PROOF")?;
+                    let package = required("CDM_SPEED_FOLDER_PACKAGE")?;
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_err(io::Error::other)?
+                        .as_secs() as i64;
+                    store.install_from_signed_paths(&proof, &package, now, |paths, expected| {
+                        probe(&paths.yt_dlp, expected)
+                    })?;
+                }
+                self.folder_session = store.open_session()?;
+                if !self.has_folder_session() || self.media_runtime_paths().is_none() {
+                    return Err(ComponentError::Corrupted(ComponentId::MediaTools));
+                }
+            }
+        }
+        self.speed_demo_locked = true;
+        Ok(())
+    }
+
     fn ensure_legacy_media_mutation_allowed(&self, id: ComponentId) -> Result<(), ComponentError> {
-        if id == ComponentId::MediaTools && self.has_folder_session() {
+        if id == ComponentId::MediaTools && (self.has_folder_session() || self.speed_demo_active())
+        {
             return Err(ComponentError::InvalidPackage("QA folder MediaTools is leased for this process; close CDM before updating or rolling back".into()));
         }
         Ok(())
@@ -1047,6 +1157,9 @@ impl ComponentManager {
     }
 
     pub(crate) fn refresh_component_catalog(&self) -> Result<Vec<ComponentStatus>, ComponentError> {
+        if self.speed_demo_active() {
+            return Ok(self.list_components());
+        }
         #[cfg(target_os = "linux")]
         if crate::is_test_edition() {
             return Ok(self.list_components());

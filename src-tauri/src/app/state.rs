@@ -33,7 +33,8 @@ pub(crate) struct LocalState {
 
 impl LocalState {
     pub(crate) fn media_runtime(&self) -> Option<MediaRuntimePaths> {
-        if self.component_manager.has_folder_session() {
+        if self.component_manager.has_folder_session() || self.component_manager.speed_demo_active()
+        {
             // Do not use an old cached path after signed support-tree tamper.
             return self.component_manager.media_runtime_paths();
         }

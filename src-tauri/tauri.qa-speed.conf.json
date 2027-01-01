@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Clear Download Manager Speed Demo",
+  "identifier": "lat.cacaplay.cleardownloadmanager.qa.speed",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "CDM Prueba de velocidad",
+        "width": 1240,
+        "height": 740,
+        "minWidth": 1160,
+        "minHeight": 714,
+        "decorations": true,
+        "resizable": true,
+        "center": true,
+        "visible": false,
+        "label": "main",
+        "maximized": false
+      }
+    ]
+  },
+  "bundle": {
+    "active": false,
+    "createUpdaterArtifacts": false
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": []
+    }
+  }
+}

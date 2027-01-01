@@ -195,6 +195,22 @@ async fn run_search(
     .map_err(|error| format!("La búsqueda terminó de forma inesperada: {error}"))?
 }
 
+// The dedicated A/B build reproduces the prior two process requests
+// (ytsearch10, then ytsearch20 with offset 10) within the same cancellable
+// flight. Both profiles use the same current renderer and complete-set cache.
+fn speed_search_plan(
+    baseline: bool,
+    kind: SearchKind,
+    limit: usize,
+    offset: usize,
+) -> Vec<(usize, usize)> {
+    if baseline && kind == SearchKind::Suggestions && limit == 20 && offset == 0 {
+        vec![(10, 0), (10, 10)]
+    } else {
+        vec![(limit, offset)]
+    }
+}
+
 fn execute_search(
     key: SearchKey,
     query: String,
@@ -203,6 +219,8 @@ fn execute_search(
     timeout: Duration,
     app: AppHandle,
 ) -> Result<Vec<MediaSearchResult>, String> {
+    #[cfg(feature = "qa-media-speed-demo")]
+    let measured_started = Instant::now();
     let acquired = {
         let state = SEARCH_STATE.get_or_init(|| Mutex::new(SearchState::default()));
         let mut state = state
@@ -248,7 +266,11 @@ fn execute_search(
     };
 
     let (flight, leader) = match acquired {
-        SearchAcquire::Cache(value) => return Ok(value),
+        SearchAcquire::Cache(value) => {
+            #[cfg(feature = "qa-media-speed-demo")]
+            crate::speed_demo::record_search(measured_started.elapsed(), 0, value.len(), true);
+            return Ok(value);
+        }
         SearchAcquire::Flight { flight, leader } => (flight, leader),
     };
     let _consumer = SearchConsumer {
@@ -257,10 +279,46 @@ fn execute_search(
     if !leader {
         return wait_for_search(&flight);
     }
-    let result =
-        search_media_internal_with_timeout_cancelable(&query, limit, offset, &app, timeout, || {
-            flight.cancelled.load(Ordering::SeqCst)
-        });
+    #[cfg(feature = "qa-media-speed-demo")]
+    let baseline = crate::speed_demo::baseline();
+    #[cfg(not(feature = "qa-media-speed-demo"))]
+    let baseline = false;
+    let plan = speed_search_plan(baseline, key.kind, limit, offset);
+    let mut seen = std::collections::HashSet::new();
+    let result = (|| {
+        let mut combined = Vec::new();
+        for (page_limit, page_offset) in &plan {
+            if flight.cancelled.load(Ordering::SeqCst) {
+                return Err("search_cancelled".into());
+            }
+            let page = search_media_internal_with_timeout_cancelable(
+                &query,
+                *page_limit,
+                *page_offset,
+                &app,
+                timeout,
+                || flight.cancelled.load(Ordering::SeqCst),
+            )?;
+            if plan.len() == 1 {
+                return Ok(page);
+            }
+            combined.extend(
+                page.into_iter()
+                    .filter(|item| seen.insert(item.source_url.clone())),
+            );
+        }
+        combined.truncate(limit);
+        Ok(combined)
+    })();
+    #[cfg(feature = "qa-media-speed-demo")]
+    if let Ok(value) = &result {
+        crate::speed_demo::record_search(
+            measured_started.elapsed(),
+            plan.len(),
+            value.len(),
+            false,
+        );
+    }
     if let Ok(value) = &result {
         if let Ok(mut state) = SEARCH_STATE
             .get_or_init(|| Mutex::new(SearchState::default()))
@@ -696,4 +754,25 @@ mod tests {
         cancel_obsolete_searches(&state, &same_query_page.query);
         assert!(!same_page_flight.cancelled.load(Ordering::SeqCst));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn speed_demo_baseline_reproduces_two_requests_only_for_complete_suggestions() {
+    assert_eq!(
+        speed_search_plan(true, SearchKind::Suggestions, 20, 0),
+        vec![(10, 0), (10, 10)]
+    );
+    assert_eq!(
+        speed_search_plan(false, SearchKind::Suggestions, 20, 0),
+        vec![(20, 0)]
+    );
+    assert_eq!(
+        speed_search_plan(true, SearchKind::Title, 20, 0),
+        vec![(20, 0)]
+    );
+    assert_eq!(
+        speed_search_plan(true, SearchKind::Suggestions, 10, 10),
+        vec![(10, 10)]
+    );
 }

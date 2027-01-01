@@ -1,6 +1,9 @@
 use crate::components::{catalog_key, distribution};
 
+#[cfg(not(feature = "qa-media-speed-demo"))]
 pub(crate) const APPLICATION_IDENTIFIER: &str = "lat.cacaplay.cleardownloadmanager.qa";
+#[cfg(feature = "qa-media-speed-demo")]
+pub(crate) const APPLICATION_IDENTIFIER: &str = crate::speed_demo::IDENTIFIER;
 const CATALOG_KEY_FINGERPRINT: &str =
     "7910b5251d799b5160471f860db7de4bd478dea5280e5ebd7a63a1ec2a655313";
 

@@ -684,3 +684,93 @@ fn process_lifetime_session_lease_prevents_update_and_detects_tampered_support()
     // A new process can explicitly recover/rollback; no automatic fallback.
     assert!(other.resolve().is_err());
 }
+
+#[test]
+#[ignore = "CI-only ephemeral benchmark signer; never compiled into a distributed binary"]
+fn speed_demo_ephemeral_sign_and_verify() {
+    let package = PathBuf::from(std::env::var_os("CDM_SPEED_SIGN_PACKAGE").unwrap());
+    let seed_file = PathBuf::from(std::env::var_os("CDM_SPEED_SIGN_SEED_FILE").unwrap());
+    let out = PathBuf::from(std::env::var_os("CDM_SPEED_SIGN_OUTPUT").unwrap());
+    let seed: [u8; 32] = fs::read(&seed_file)
+        .unwrap()
+        .try_into()
+        .unwrap_or_else(|_| panic!("invalid ephemeral seed length"));
+    fs::remove_file(&seed_file).unwrap();
+    let key = SigningKey::from_bytes(&seed);
+    let public = key.verifying_key().to_bytes();
+    assert_ne!(
+        STANDARD.encode(public),
+        "zysvJaYHVxSS5rFZ8FOdCM29HZVjmANqXE1wQG/RvcY="
+    );
+    assert_ne!(
+        STANDARD.encode(public),
+        "VmFFlBFPcTFAsUDbjFQTDJA40vvEHMe9MWfmcCCB2fw="
+    );
+    let key_id = "cdm-speed-demo-ephemeral";
+    let trust = TrustedKeys::from_public_key_bytes([(key_id.into(), public)]).unwrap();
+    let (package_bytes, package_sha256) =
+        hash_reader(File::open(&package).unwrap(), MAX_PACKAGE, io::sink()).unwrap();
+    let mut zip = zip::ZipArchive::new(File::open(&package).unwrap()).unwrap();
+    let mut raw = Vec::new();
+    zip.by_name(MANIFEST)
+        .unwrap()
+        .take(MAX_PROOF + 1)
+        .read_to_end(&mut raw)
+        .unwrap();
+    assert!(raw.len() as u64 <= MAX_PROOF);
+    let manifest: Manifest = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(manifest.files, windows_fixture_pins());
+    assert_eq!(manifest.version, "1.0.2-folder-qa.1");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let payload = Payload {
+        schema_version: 3,
+        catalog_version: "3".into(),
+        key_id: key_id.into(),
+        sequence: 1,
+        issued_at: now - 60,
+        expires_at: now + 30 * 86400,
+        minimum_cdm_version: "1.1.6".into(),
+        platform: "windows-x64".into(),
+        package_bytes,
+        package_sha256: package_sha256.clone(),
+        folder_distribution_approval: "APPROVED".into(), // BENCHMARK TEST TRUST ONLY
+        distribution_review_sha256: digest(
+            b"LOCAL SPEED TEST ONLY; NOT A PRODUCTION DISTRIBUTION REVIEW",
+        ),
+        manifest,
+    };
+    let proof = signed(payload, &key);
+    let sandbox = tempfile::tempdir().unwrap();
+    let store = Store::new(sandbox.path(), trust)
+        .unwrap()
+        .expect_speed_demo_inventory()
+        .unwrap();
+    store
+        .install(&proof, &package, now, |paths, expected| {
+            if cfg!(windows) {
+                launch_folder_version(paths, expected)
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+    assert!(store.open_session().unwrap().unwrap().verified().is_ok());
+    fs::create_dir_all(&out).unwrap();
+    write_new(&out.join("speed-folder-proof.json"), &proof).unwrap();
+    write_new(
+        &out.join("speed-public-key.txt"),
+        STANDARD.encode(public).as_bytes(),
+    )
+    .unwrap();
+    let receipt = serde_json::json!({"benchmarkOnly":true,"productionDistributionApproved":false,
+        "fixturePublicKeySha256":digest(&public),"packageSha256":package_sha256,"packageBytes":package_bytes,
+        "files":143,"runtimeVersion":"2026.08.19"});
+    write_new(
+        &out.join("speed-proof-receipt.json"),
+        &serde_json::to_vec_pretty(&receipt).unwrap(),
+    )
+    .unwrap();
+}
