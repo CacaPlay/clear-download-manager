@@ -1,0 +1,20 @@
+# CDM media performance: measured rollout
+
+Base: audited candidate `1a0a89abe22cb8457459c7c75140eb45de90ebcd`. Separate branch, no release or signed component changes during baseline.
+
+## Phase A — packaging benchmark only
+
+- Compare the two official 2026.08.19 Windows assets of the same upstream release. Cross-check the signed CDM catalog's existing executable digest; pin the ZIP digest from upstream release metadata and checksums. Download into a temporary directory and verify both hashes before executing. Do not install or update components.
+- Record first invocation separately (not a guaranteed cold filesystem cache), 20 alternating subsequent `--version` calls and metadata-only search trials with identical query/flags and bounded retries. Report raw elapsed times, median, nearest-rank p95, errors and counts. The CI runner is not representative of a user's Defender policy; blocked network/search is a result, not zero latency. Use one diagnostic Windows job, not a full application build.
+- This phase does not measure opening the Tauri preparation window or format rendering; require instrumented installed app measurements for those metrics before production rollout.
+- If evidence supports folder packaging, design a new signed versioned MediaTools package with an explicit manifest covering every file/subdirectory. Verify all files and source/license notices before atomically switching the active version, retain previous valid version for rollback, and test interrupted install and concurrent use. Keep the single-executable runtime working for existing installations until migration is complete. No unverified component paths, forks or relaxed signatures.
+
+## Phase B — search transport (separate commit after A)
+
+Compare current two-process JSON pagination with a single 20-result extraction, and, separately, newline-delimited JSON (`-j --flat-playlist --lazy-playlist`) with incremental consumption. Use synthetic fixtures for line fragmentation, malformed lines, cancellation, duplicate IDs, provider errors, and partial output. Do not cache incomplete searches as complete. Terminate child process trees on cancellation. Stable visible order and stable source IDs; never replace a focused row with a different result. Keep pagination, error states, cache TTL and query identity correct. Only choose a progressive variant if first-result latency measurably improves without reducing actual results.
+
+## Phase C — preparation responsiveness
+
+Open with known metadata immediately on explicit selection. Show a loading indicator beside format controls, make first verified formats selectable, and merge subsequent qualities without changing a chosen option. Key each offered format to its extraction profile/session (not a bare format_id), preserve selector/quality constraints and validate freshness at download. If a profile is stopped early, disclose that discovery may be incomplete. Never bypass provider access restrictions. Cancel obsolete requests and cap any speculative work to one explicit intent at a time.
+
+Measure installed-app cold/first and warm runs for engine startup, first visible search result, opening preparation UI, and first/final verified formats, with same authorized or synthetic inputs and same network; median/p95 and success rate separately. Require honest regression checks on Windows and Debian. Consider a separate search provider only if the measurements still identify search as the bottleneck.

@@ -1,0 +1,33 @@
+name: Media performance benchmark
+
+on:
+  push:
+    branches: ["work/media-performance-benchmark-20270101"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-performance-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test benchmark harness
+        run: python -m unittest scripts.validation.test_media_engine_benchmark -v
+      - name: Compare verified official Windows binaries
+        run: python scripts/validation/media-engine-benchmark.py --output output/media-engine-benchmark.json
+      - name: Upload measurements
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: media-engine-benchmark-${{ github.sha }}
+          path: output/media-engine-benchmark.json
+          if-no-files-found: error
+          retention-days: 7
