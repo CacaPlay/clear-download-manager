@@ -38,6 +38,15 @@ class Repack(unittest.TestCase):
                 self.assertEqual(set(archive.namelist()), set(files) | {"component.json"})
                 for name, body in files.items():
                     self.assertEqual(archive.read(name), body)
+            second = v3.repack(source, manifest, v3.candidate.sha256_file(source), source.stat().st_size,
+                               root / "second", native_version="1.0.2-folder-qa.2")
+            with ZipFile(second) as archive:
+                second_manifest = json.loads(archive.read("component.json"))
+                self.assertEqual(second_manifest["version"], "1.0.2-folder-qa.2")
+                self.assertEqual(second_manifest["files"], proof["payload"]["manifest"]["files"])
+            with self.assertRaises(ValueError):
+                v3.repack(source, manifest, v3.candidate.sha256_file(source), source.stat().st_size,
+                          root / "other", native_version="1.0.3")
             with self.assertRaises(ValueError):
                 v3.repack(source, manifest, "0" * 64, source.stat().st_size, root / "bad")
 

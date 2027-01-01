@@ -1,0 +1,68 @@
+name: Media folder Windows proof
+
+on:
+  push:
+    branches: ["work/media-folder-windows-proof-20270101"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-folder-windows-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-folder:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Rust
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+      - name: Synthetic packaging and native tests
+        shell: pwsh
+        run: |
+          python -B -W error::ResourceWarning scripts/validation/folder-v3-repack.test.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Synthetic repack failed" }
+          cargo test --manifest-path scripts/validation/folder-v3-harness/Cargo.toml --locked --lib
+          if ($LASTEXITCODE -ne 0) { throw "Native synthetic tests failed" }
+      - name: Rebuild from hash-pinned software inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputs = Join-Path $env:RUNNER_TEMP 'folder-proof-inputs'
+          New-Item -ItemType Directory -Path $inputs | Out-Null
+          $folder = Join-Path $inputs 'yt-dlp_win.zip'
+          $legacy = Join-Path $inputs 'media-tools-1.0.1.cdmcomponent'
+          curl.exe --fail --location --retry 2 --max-time 180 --output $folder 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp_win.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Official folder download failed' }
+          curl.exe --fail --location --retry 2 --max-time 180 --output $legacy 'https://github.com/CacaPlay/clear-download-manager/releases/download/components-47742868613-1/media-tools-1.0.1.cdmcomponent'
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy component download failed' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $folder).Hash.ToLowerInvariant() -ne '30b4c14aafab6082becff7881e41b76df46dc43ea7633479410a91e29da492bf') { throw 'Folder SHA256 mismatch' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $legacy).Hash.ToLowerInvariant() -ne '179cb2578997240a8d4977a9880ec8d02a5ee5543fcd0381ad7fb9b42d78bf88') { throw 'Legacy SHA256 mismatch' }
+          if ((Get-Item -LiteralPath $folder).Length -ne 18087041 -or (Get-Item -LiteralPath $legacy).Length -ne 88957291) { throw 'Input size mismatch' }
+          python -B -W error::ResourceWarning scripts/validation/prepare-folder-v3-windows-proof.py --official-zip $folder --legacy-package $legacy --output-directory (Join-Path $env:RUNNER_TEMP 'folder-proof')
+          if ($LASTEXITCODE -ne 0) { throw 'Verified native repack failed' }
+      - name: Test real signed fixture installation, launch, reopen and rollback
+        shell: pwsh
+        env:
+          CDM_FOLDER_REAL_FIXTURE_DIR: ${{ runner.temp }}\folder-proof
+          CDM_FOLDER_REAL_FIXTURE_REPORT: ${{ runner.temp }}\folder-windows-proof.json
+        run: |
+          cargo test --manifest-path scripts/validation/folder-v3-harness/Cargo.toml --locked --lib folder_v3::tests::windows_real_folder_fixture_only -- --ignored --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Real native folder proof failed' }
+          if (!(Test-Path -LiteralPath $env:CDM_FOLDER_REAL_FIXTURE_REPORT)) { throw 'Proof receipt missing' }
+      - name: Upload only sanitized verification receipts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: folder-windows-proof-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/folder-proof/prepare-report.json
+            ${{ runner.temp }}/folder-windows-proof.json
+          if-no-files-found: error
+          retention-days: 7

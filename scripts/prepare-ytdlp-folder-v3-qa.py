@@ -20,11 +20,13 @@ PINNED_BYTES = 87_242_302
 PINNED_MANIFEST = "e6350611b2c9eb05803b64db89aaa1f8787e5a6486d43bb02571b4ccbed651fa"
 
 
-def repack(source, expected, package_sha, package_bytes, out):
+def repack(source, expected, package_sha, package_bytes, out, *, native_version=None):
     if expected.get("candidateOnly") is not True or expected.get("distributionApproval") != "PENDING_FOLDER_REVIEW":
         raise ValueError("input is not the unsigned folder QA candidate")
     pins = candidate.expected_files(expected)
-    manifest = {"schemaVersion": 2, "layout": "yt-dlp-onedir", "version": expected["version"],
+    if native_version is not None and native_version != "1.0.2-folder-qa.2":
+        raise ValueError("only the second disposable QA generation is supported")
+    manifest = {"schemaVersion": 2, "layout": "yt-dlp-onedir", "version": native_version or expected["version"],
                 "files": [{key: pins[name][key] for key in ("name", "version", "size", "sha256")}
                           for name in sorted(pins)]}
     out.mkdir(parents=False, exist_ok=False)

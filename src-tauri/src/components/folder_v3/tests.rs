@@ -312,3 +312,195 @@ fn actual_official_folder_pin_inventory_matches_native_schema() {
         191_694_875
     );
 }
+
+// Dedicated Windows CI only. All functions live in this cfg(test) module.
+fn windows_fixture_pins() -> Vec<Pin> {
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/audits/media-folder-candidate/manifest.json"
+    )).unwrap();
+    expected["files"].as_array().unwrap().iter().map(|row| Pin {
+        name: row["name"].as_str().unwrap().into(),
+        version: row["version"].as_str().unwrap().into(),
+        size: row["size"].as_u64().unwrap(),
+        sha256: row["sha256"].as_str().unwrap().into(),
+    }).collect()
+}
+
+const WINDOWS_FIXTURE_KEY_ID: &str = "native-folder-windows-fixture-only-20270101";
+fn windows_fixture_keys() -> (SigningKey, TrustedKeys) {
+    // Public test seed. Never the application's production or QA signing key.
+    let key = SigningKey::from_bytes(&[0x91; 32]);
+    let public = key.verifying_key().to_bytes();
+    let encoded = STANDARD.encode(public);
+    assert_ne!(encoded, "zysvJaYHVxSS5rFZ8FOdCM29HZVjmANqXE1wQG/RvcY=");
+    assert_ne!(encoded, "VmFFlBFPcTFAsUDbjFQTDJA40vvEHMe9MWfmcCCB2fw=");
+    let trust = TrustedKeys::from_public_key_bytes([(WINDOWS_FIXTURE_KEY_ID.into(), public)]).unwrap();
+    (key, trust)
+}
+
+fn launch_folder_version(paths: &Paths, expected: &str) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(&paths.yt_dlp)
+        .args(["--ignore-config", "--no-plugin-dirs", "--version"])
+        .current_dir(paths.yt_dlp.parent().ok_or_else(|| invalid("entrypoint parent"))?)
+        .env_remove("PYTHONHOME").env_remove("PYTHONPATH")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let started = Instant::now();
+    while child.try_wait()?.is_none() {
+        if started.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(invalid("version probe timed out"));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != expected {
+        return Err(io::Error::other(format!("version probe failed: exit={} stdout={:?} stderr={:?}",
+            output.status, String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))));
+    }
+    Ok(())
+}
+
+fn reopen_fixture_process(root: &Path, path: &Path, version: &str) {
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "folder_v3::tests::windows_reopen_fixture_child", "--nocapture"])
+        .env("CDM_FOLDER_FIXTURE_REOPEN_ROOT", root)
+        .env("CDM_FOLDER_FIXTURE_REOPEN_ENTRYPOINT", path)
+        .env("CDM_FOLDER_FIXTURE_REOPEN_VERSION", version)
+        .output().unwrap();
+    assert!(result.status.success(), "child reopen failed: {} {}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("CDM_FOLDER_FIXTURE_CHILD_VERIFIED"));
+}
+
+#[test]
+#[ignore = "called only by the real disposable Windows fixture test"]
+fn windows_reopen_fixture_child() {
+    assert!(cfg!(windows));
+    let root = PathBuf::from(std::env::var_os("CDM_FOLDER_FIXTURE_REOPEN_ROOT").unwrap());
+    assert!(root.file_name().unwrap().to_str().unwrap().starts_with("cdm-real-folder-fixture-"));
+    assert_eq!(fs::read(root.join("media-tools/active.json")).unwrap(), b"legacy namespace sentinel");
+    let expected_path = PathBuf::from(std::env::var_os("CDM_FOLDER_FIXTURE_REOPEN_ENTRYPOINT").unwrap());
+    let expected_version = std::env::var("CDM_FOLDER_FIXTURE_REOPEN_VERSION").unwrap();
+    assert!(matches!(expected_version.as_str(), "1.0.2-folder-qa.1" | "1.0.2-folder-qa.2"));
+    let (_, trust) = windows_fixture_keys();
+    let store = Store::new(&root, trust).unwrap();
+    let state = store.state().unwrap().unwrap();
+    let (verified, paths) = store.open_ref(&state.active).unwrap();
+    assert_eq!(verified.payload.manifest.files, windows_fixture_pins());
+    assert_eq!(verified.payload.manifest.version, expected_version);
+    assert_eq!(paths.yt_dlp, expected_path);
+    assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, expected_path);
+    launch_folder_version(&paths, "2026.08.19").unwrap();
+    println!("CDM_FOLDER_FIXTURE_CHILD_VERIFIED");
+}
+
+#[test]
+#[ignore = "requires rebuilt pinned Windows software packages from the dedicated proof workflow"]
+fn windows_real_folder_fixture_only() {
+    assert!(cfg!(windows), "Windows runtime launch must run on Windows");
+    let fixture_root = PathBuf::from(std::env::var_os("CDM_FOLDER_REAL_FIXTURE_DIR").unwrap());
+    let report = PathBuf::from(std::env::var_os("CDM_FOLDER_REAL_FIXTURE_REPORT").unwrap());
+    let (fixture_key, trust) = windows_fixture_keys();
+    let expected_pins = windows_fixture_pins();
+    assert_eq!(expected_pins.len(), 143);
+    assert_eq!(expected_pins.iter().map(|p| p.size).sum::<u64>(), 191_694_875);
+    let prepare: serde_json::Value = serde_json::from_slice(
+        &bounded(&fixture_root.join("prepare-report.json"), MAX_PROOF).unwrap()
+    ).unwrap();
+    assert_eq!(prepare["manifestSha256"], "e6350611b2c9eb05803b64db89aaa1f8787e5a6486d43bb02571b4ccbed651fa");
+    assert_eq!(prepare["distributionApproval"], "PENDING_FOLDER_REVIEW");
+    assert_eq!(prepare["originalZipSha256"], "30b4c14aafab6082becff7881e41b76df46dc43ea7633479410a91e29da492bf");
+    assert_eq!(prepare["legacyPackageSha256"], "179cb2578997240a8d4977a9880ec8d02a5ee5543fcd0381ad7fb9b42d78bf88");
+
+    let fixture = |sequence: u64, expected_version: &str| {
+        let dir = fixture_root.join(format!("generation-{sequence}"));
+        let envelope: Envelope = serde_json::from_slice(
+            &bounded(&dir.join("catalog-v3.UNSIGNED-PENDING.json"), MAX_PROOF).unwrap()
+        ).unwrap();
+        let mut payload = envelope.payload;
+        assert!(envelope.signature.is_empty());
+        assert!(payload.key_id.is_empty());
+        assert_eq!(payload.sequence, 0);
+        assert_eq!(payload.folder_distribution_approval, "PENDING_FOLDER_REVIEW");
+        assert!(payload.distribution_review_sha256.is_empty());
+        assert_eq!(payload.manifest.version, expected_version);
+        assert_eq!(payload.manifest.files, expected_pins);
+        let package = dir.join("media-tools-folder-v3.unsigned.cdmcomponent");
+        assert_eq!(hash_reader(File::open(&package).unwrap(), MAX_PACKAGE, io::sink()).unwrap(),
+                   (payload.package_bytes, payload.package_sha256.clone()));
+        let package_sha256 = payload.package_sha256.clone();
+        payload.key_id = WINDOWS_FIXTURE_KEY_ID.into();
+        payload.sequence = sequence;
+        payload.issued_at = 1000;
+        payload.expires_at = 2000;
+        // Exercise approval only inside the test trust domain; not an actual
+        // distribution approval, and the signed proof is never exported.
+        payload.folder_distribution_approval = "APPROVED".into();
+        payload.distribution_review_sha256 = digest(b"TEST ONLY: NOT AN ACTUAL DISTRIBUTION REVIEW");
+        let proof = signed(payload, &fixture_key);
+        assert!(Verified::parse(&proof, &TrustedKeys::empty(), Some(1500)).is_err());
+        assert!(Verified::parse(&proof, &trust, Some(1500)).is_ok());
+        (proof, package, package_sha256)
+    };
+
+    let root = tempfile::Builder::new().prefix("cdm-real-folder-fixture-").tempdir().unwrap();
+    let legacy = root.path().join("media-tools");
+    fs::create_dir(&legacy).unwrap();
+    fs::write(legacy.join("active.json"), b"legacy namespace sentinel").unwrap();
+    let (proof1, package1, hash1) = fixture(1, "1.0.2-folder-qa.1");
+    let (proof2, package2, hash2) = fixture(2, "1.0.2-folder-qa.2");
+    assert_ne!(hash1, hash2);
+    let mut store = Store::new(root.path(), trust.clone()).unwrap();
+    store.install(&proof1, &package1, 1500, launch_folder_version).unwrap();
+    let initial = store.resolve().unwrap().unwrap();
+    assert!(initial.ffmpeg.is_file() && initial.ffprobe.is_file() && initial.deno.is_file());
+    assert!(initial.yt_dlp.parent().unwrap().join("_internal/python310.dll").is_file());
+    drop(store);
+    reopen_fixture_process(root.path(), &initial.yt_dlp, "1.0.2-folder-qa.1");
+    store = Store::new(root.path(), trust.clone()).unwrap();
+    assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, initial.yt_dlp);
+    assert!(store.install(&proof2, &package2, 1500, |_, _| Err(invalid("injected health failure"))).is_err());
+    assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, initial.yt_dlp);
+    store.install(&proof2, &package2, 1500, launch_folder_version).unwrap();
+    let current = store.resolve().unwrap().unwrap();
+    assert_ne!(current.yt_dlp, initial.yt_dlp);
+    assert!(initial.yt_dlp.is_file());
+    drop(store);
+    reopen_fixture_process(root.path(), &current.yt_dlp, "1.0.2-folder-qa.2");
+    store = Store::new(root.path(), trust.clone()).unwrap();
+    let dll = current.yt_dlp.parent().unwrap().join("_internal/python310.dll");
+    let mut changed = OpenOptions::new().read(true).write(true).open(&dll).unwrap();
+    let mut byte = [0u8; 1];
+    changed.read_exact(&mut byte).unwrap();
+    changed.rewind().unwrap();
+    changed.write_all(&[byte[0] ^ 1]).unwrap();
+    changed.sync_all().unwrap();
+    drop(changed);
+    assert!(store.resolve().is_err());
+    store.rollback().unwrap();
+    assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, initial.yt_dlp);
+    drop(store);
+    reopen_fixture_process(root.path(), &initial.yt_dlp, "1.0.2-folder-qa.1");
+    let store = Store::new(root.path(), trust).unwrap();
+    assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, initial.yt_dlp);
+    assert!(store.install(&proof1, &package1, 1500, |_, _| panic!("replayed package reached health")).is_err());
+    assert_eq!(fs::read(legacy.join("active.json")).unwrap(), b"legacy namespace sentinel");
+
+    let receipt = serde_json::json!({
+        "schemaVersion": 1, "candidateOnly": true, "productionDistributionApproved": false,
+        "fixtureTrustDomain": WINDOWS_FIXTURE_KEY_ID, "fixturePublicKeySha256": digest(&fixture_key.verifying_key().to_bytes()),
+        "platform": "windows-x64", "ytDlpVersion": "2026.08.19",
+        "manifestSha256": prepare["manifestSha256"], "sourceZipSha256": prepare["originalZipSha256"],
+        "legacyPackageSha256": prepare["legacyPackageSha256"], "generation1PackageSha256": hash1, "generation2PackageSha256": hash2,
+        "filesVerified": 143, "installedBytesVerified": 191_694_875,
+        "initialHealth": true, "independentProcessReopen": true, "failedHealthPreservedPrevious": true,
+        "secondGenerationHealth": true, "secondGenerationProcessReopen": true,
+        "sameSizeDllCorruptionRejected": true, "verifiedRollbackHealth": true,
+        "rollbackPersistedInIndependentProcess": true, "sequenceReplayRejected": true,
+        "legacyNamespacePreserved": true, "combinedApplicationBuild": false, "installedApplicationQA": false
+    });
+    write_new(&report, &serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
+    println!("Verified real Windows folder runtime: 143 files, yt-dlp 2026.08.19, independent process reopen, rollback and replay rejection; fixture trust ONLY.");
+}
