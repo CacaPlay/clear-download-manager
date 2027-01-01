@@ -1,0 +1,47 @@
+{
+  "candidateOnly": true,
+  "distributionApproval": "PENDING_FOLDER_REVIEW",
+  "package": "media-tools-1.0.2-folder-qa.1.unsigned.cdmcomponent",
+  "packageSha256": "2c34180c7c321aecac32ca7a61e889bf582e7457b475bd01a55a17a02cddd445",
+  "packageBytes": 87242302,
+  "manifestSha256": "e6350611b2c9eb05803b64db89aaa1f8787e5a6486d43bb02571b4ccbed651fa",
+  "files": 143,
+  "installedBytes": 191694875,
+  "legacyPackageBytes": 88957291,
+  "legacyInstalledBytes": 178453551,
+  "officialFolderBytes": 18087041,
+  "officialFolderInstalledBytes": 31081723,
+  "officialFolderFiles": 140,
+  "officialFolderSha256": "30b4c14aafab6082becff7881e41b76df46dc43ea7633479410a91e29da492bf",
+  "proof": {
+    "legacyInstalledAndVerified": true,
+    "failedActivationKeptLegacy": true,
+    "folderInstalledAndVerified": true,
+    "nonYtdlpBytesIdentical": true,
+    "alteredSupportDllRejected": true,
+    "rollbackVerifiedLegacy": true,
+    "bothVersionDirectoriesRetainedUntilProofCleanup": true,
+    "legacyVerification": {
+      "medianMs": 212.2,
+      "samplesMs": [
+        214.44,
+        158.94,
+        212.2,
+        178.46,
+        227.35
+      ]
+    },
+    "folderVerification": {
+      "medianMs": 211.9,
+      "samplesMs": [
+        211.9,
+        218.14,
+        214.5,
+        198.18,
+        173.91
+      ]
+    },
+    "windowsExecutableLaunched": false,
+    "productionCatalogSigned": false
+  }
+}
