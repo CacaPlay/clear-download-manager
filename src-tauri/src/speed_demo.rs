@@ -163,6 +163,18 @@ pub(crate) fn record_search_attempt(
         "budgetMs": budget.as_millis(), "outcome": outcome, "resultCount": results
     }));
 }
+pub(crate) fn record_search_stage(
+    search_id: u64,
+    attempt: usize,
+    stage: &'static str,
+    elapsed: Duration,
+    outcome: &'static str,
+) {
+    write_search_event(serde_json::json!({
+        "event": "provider-stage", "searchId": search_id, "attempt": attempt,
+        "stage": stage, "elapsedMs": elapsed.as_millis(), "outcome": outcome
+    }));
+}
 fn write_search_event(mut value: serde_json::Value) {
     let Some(session) = SESSION.get() else {
         return;
@@ -230,7 +242,9 @@ pub(crate) fn mark_ready(folder: bool) -> io::Result<()> {
         marker,
         serde_json::to_vec(&serde_json::json!({
             "profile": session.profile.name(), "folder": folder, "ready": true,
-            "providerCallsForTwenty": if folder { 1 } else { 2 }
+            "providerCallsForTwenty": if folder { 1 } else { 2 },
+            "debugAssertions": cfg!(debug_assertions),
+            "buildProfile": if cfg!(debug_assertions) { "debug" } else { "release" }
         }))
         .map_err(io::Error::other)?,
     )

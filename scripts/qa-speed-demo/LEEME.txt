@@ -1,4 +1,4 @@
-CDM — PRUEBA A/B DE VELOCIDAD (NO ES UN RELEASE)
+CDM — PRUEBA A/B DE VELOCIDAD (COMPILACIÓN OPTIMIZADA, NO ES UN RELEASE)
 ================================================
 
 1. Extrae el ZIP de GitHub Actions completo en cualquier carpeta.
@@ -11,7 +11,9 @@ CDM — PRUEBA A/B DE VELOCIDAD (NO ES UN RELEASE)
    localmente el ZIP de carpeta con un preparador incluido y comprueba su
    firma específica de benchmark. No se requiere Python, Codex, compilación
    ni introducir claves. No se distribuye ningún runtime en este ZIP.
-4. Espera a que abra CDM. El título indica A o B. Cierra totalmente antes de
+4. Espera a que abra CDM. El título indica A o B. Esta compilación usa el
+   mismo perfil Rust optimizado del producto público; mantiene íntegros todos
+   los hashes. Cierra totalmente antes de
    cambiar de variante. No se utiliza ni modifica tu CDM estable ni su base
    de datos: cada variante tiene su propio perfil y caché WebView2.
 
@@ -28,7 +30,14 @@ QUÉ COMPARAS
 - No descargas contenidos para medir búsqueda/análisis. Usa consultas y
   enlaces de material que tengas autorización de consultar.
 
-CÓMO MEDIR (6 PARES)
+COMPARACIÓN RÁPIDA CON CDM PÚBLICO
+- Abre tu CDM público y B-Optimizado por separado. Pega las mismas dos
+  consultas educativas distintas, alternando cuál abres primero.
+- Compara cuándo aparece el primer resultado y cuándo se llena la lista.
+  No cuentes el arranque inicial de preparación ni midas resultados fallidos.
+- No reemplaces ni desinstales tu CDM público. Esta prueba no lo modifica.
+
+CÓMO MEDIR A/B (6 PARES OPCIONALES)
 - Elige 6 consultas distintas y sencillas, por ejemplo temas educativos.
 - Para cada consulta, prueba la misma exactamente en A y B. Alterna el orden:
   par 1 A/B, par 2 B/A, par 3 A/B, etc. Evita escribir mientras aún busca.
@@ -41,6 +50,8 @@ CÓMO MEDIR (6 PARES)
 - Abrir-mediciones.cmd abre los perfiles con search-timings.jsonl y
   analysis-timings.jsonl. Los registros guardan tiempos, número de invocaciones
   y resultados, incluidos intentos fallidos con una categoría limitada,
+  y fases separadas: verificación de runtime, proceso del proveedor y
+  parseo/ranking. La fase del proveedor incluye arranque de yt-dlp y red;
   NO consultas, títulos, URLs, cookies ni datos del proveedor.
   Search mide backend, sin debounce; la caché UI caliente se mide visualmente.
 - Compara medianas y tiempos más lentos, no una sola búsqueda. Si el proveedor

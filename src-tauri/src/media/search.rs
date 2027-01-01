@@ -315,6 +315,10 @@ fn execute_search(
                 );
                 Instant::now()
             };
+            #[cfg(feature = "qa-media-speed-demo")]
+            let trace = Some((search_id, attempts));
+            #[cfg(not(feature = "qa-media-speed-demo"))]
+            let trace = None;
             let page = search_media_internal_with_timeout_cancelable(
                 &query,
                 *page_limit,
@@ -322,6 +326,7 @@ fn execute_search(
                 &app,
                 timeout,
                 || flight.cancelled.load(Ordering::SeqCst),
+                trace,
             );
             #[cfg(feature = "qa-media-speed-demo")]
             crate::speed_demo::record_search_attempt(
@@ -511,9 +516,15 @@ fn search_media_internal_with_timeout(
     timeout: Duration,
     request_id: Option<u64>,
 ) -> Result<Vec<MediaSearchResult>, String> {
-    search_media_internal_with_timeout_cancelable(query, limit, offset, app, timeout, || {
-        request_id.is_some_and(search_request_is_cancelled)
-    })
+    search_media_internal_with_timeout_cancelable(
+        query,
+        limit,
+        offset,
+        app,
+        timeout,
+        || request_id.is_some_and(search_request_is_cancelled),
+        None,
+    )
 }
 
 fn search_media_internal_with_timeout_cancelable<F>(
@@ -523,6 +534,7 @@ fn search_media_internal_with_timeout_cancelable<F>(
     app: &AppHandle,
     timeout: Duration,
     is_cancelled: F,
+    _trace: Option<(u64, usize)>,
 ) -> Result<Vec<MediaSearchResult>, String>
 where
     F: Fn() -> bool,
@@ -534,7 +546,20 @@ where
     let limit = limit.clamp(1, 50);
     let offset = offset.min(40);
     let search_end = offset.saturating_add(limit).min(50);
-    let (binary, js_runtime) = media_search_tools(app)?;
+    #[cfg(feature = "qa-media-speed-demo")]
+    let verified_started = Instant::now();
+    let runtime = media_search_tools(app);
+    #[cfg(feature = "qa-media-speed-demo")]
+    if let Some((id, attempt)) = _trace {
+        crate::speed_demo::record_search_stage(
+            id,
+            attempt,
+            "runtime_verification",
+            verified_started.elapsed(),
+            crate::speed_demo::search_outcome(runtime.as_ref().err().map(String::as_str)),
+        );
+    }
+    let (binary, js_runtime) = runtime?;
     let mut command = background_command(binary);
     enable_js_runtime_path(&mut command, js_runtime.as_deref());
     let fast_suggestions = timeout <= Duration::from_secs(8);
@@ -563,12 +588,30 @@ where
     if is_cancelled() {
         return Err("search_cancelled".into());
     }
+    #[cfg(feature = "qa-media-speed-demo")]
+    let process_started = Instant::now();
     let output = command_output_with_timeout_cancelable(
         &mut command,
         timeout,
         "la búsqueda multimedia",
         is_cancelled,
-    )?;
+    );
+    #[cfg(feature = "qa-media-speed-demo")]
+    if let Some((id, attempt)) = _trace {
+        crate::speed_demo::record_search_stage(
+            id,
+            attempt,
+            "provider_process",
+            process_started.elapsed(),
+            match &output {
+                Ok(value) if !value.status.success() => {
+                    crate::speed_demo::search_outcome(Some(&String::from_utf8_lossy(&value.stderr)))
+                }
+                _ => crate::speed_demo::search_outcome(output.as_ref().err().map(String::as_str)),
+            },
+        );
+    }
+    let output = output?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if message.is_empty() {
@@ -577,6 +620,8 @@ where
             message
         });
     }
+    #[cfg(feature = "qa-media-speed-demo")]
+    let parse_started = Instant::now();
     let json: Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("La búsqueda devolvió una respuesta inválida: {error}"))?;
     let entries = json
@@ -605,6 +650,16 @@ where
             .partial_cmp(&left.similarity)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    #[cfg(feature = "qa-media-speed-demo")]
+    if let Some((id, attempt)) = _trace {
+        crate::speed_demo::record_search_stage(
+            id,
+            attempt,
+            "parse_rank",
+            parse_started.elapsed(),
+            "ok",
+        );
+    }
     Ok(results)
 }
 

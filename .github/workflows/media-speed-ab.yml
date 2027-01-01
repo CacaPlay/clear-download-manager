@@ -2,7 +2,7 @@ name: CDM speed A-B kit
 
 on:
   push:
-    branches: ["work/media-speed-ab-20270101", "work/media-speed-ab-timeout-20270101"]
+    branches: ["work/media-speed-release-profile-20270101"]
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   kit:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CDM_QA_EXPECTED_IDENTIFIER: lat.cacaplay.cleardownloadmanager.qa.speed
       CDM_QA_EXPECTED_COMPONENT_ENDPOINT: http://127.0.0.1:49301/component-catalog-v1.json
@@ -46,6 +46,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'source manifest failed' }
           npm run test:media-download-regressions
           if ($LASTEXITCODE -ne 0) { throw 'frontend regressions failed' }
+          node --test scripts/validation/speed-ui-public-benchmark.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'UI timing report regressions failed' }
           npm run build:web
           if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
           cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
@@ -103,10 +105,10 @@ jobs:
           Remove-Item Env:TAURI_CONFIG
           # Non-bundled app still embeds the frontend through Tauri's normal
           # build path. The dedicated feature excludes the updater/Store.
-          npx.cmd --no-install tauri build --debug --no-bundle --config src-tauri/tauri.qa-speed.conf.json --features qa-media-speed-demo -- --no-default-features
+          npx.cmd --no-install tauri build --no-bundle --config src-tauri/tauri.qa-speed.conf.json --features qa-media-speed-demo -- --no-default-features
           if ($LASTEXITCODE -ne 0) { throw 'isolated benchmark app build failed' }
           $kit = Join-Path $env:RUNNER_TEMP 'speed-demo-kit'
-          Copy-Item -LiteralPath 'src-tauri/target/debug/clear-download-manager.exe' -Destination (Join-Path $kit 'ClearDownloadManagerSpeedDemo.exe')
+          Copy-Item -LiteralPath 'src-tauri/target/release/clear-download-manager.exe' -Destination (Join-Path $kit 'ClearDownloadManagerSpeedDemo.exe')
           Copy-Item -Path 'scripts/qa-speed-demo/*' -Destination $kit
           Get-ChildItem -LiteralPath $kit -File | Sort-Object Name | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $_.Name
@@ -131,11 +133,51 @@ jobs:
           $roaming = Join-Path (Join-Path $env:APPDATA 'lat.cacaplay.cleardownloadmanager.qa.speed') ('ab-' + $receipt.fixturePublicKeySha256.Substring(0,16))
           foreach ($profile in @('A-anterior','B-optimizado')) {
             if (!(Test-Path -LiteralPath (Join-Path (Join-Path $roaming $profile) 'clear-download-manager.sqlite3'))) { throw "Profile missing: $profile" }
+            $ready = Get-Content -LiteralPath (Join-Path (Join-Path $roaming $profile) 'speed-demo-ready.json') -Raw | ConvertFrom-Json
+            if ($ready.debugAssertions -ne $false -or $ready.buildProfile -ne 'release') { throw "Non-release performance build: $profile" }
           }
       - name: Publish only the local speed-test kit (not a release)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: CDM-Velocidad-A-B-Windows
           path: ${{ runner.temp }}/speed-demo-kit/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Measure actual public v1.1.6 versus optimized release build (metadata only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $publicDir = Join-Path $env:RUNNER_TEMP 'speed-public-install'
+          $installer = Join-Path $env:RUNNER_TEMP 'speed-public-1.1.6.exe'
+          $report = Join-Path $env:RUNNER_TEMP 'speed-public-ui-report.json'
+          $env:CDM_SPEED_UI_REPORT = $report
+          $env:CDM_SPEED_KIT = Join-Path $env:RUNNER_TEMP 'speed-demo-kit'
+          $env:CDM_SPEED_INPUTS = Join-Path $env:RUNNER_TEMP 'speed-demo-inputs'
+          $env:CDM_PUBLIC_EXE = Join-Path $publicDir 'clear-download-manager.exe'
+          # Exact published asset, only on this disposable GitHub runner.
+          # If public install/provision or network is unavailable, report
+          # inconclusive rather than substituting a stub or changing trust.
+          try {
+            curl.exe --fail --location --retry 1 --max-time 90 --output $installer 'https://github.com/CacaPlay/clear-download-manager/releases/download/v1.1.6/ClearDownloadManagerSetup.exe'
+            if ($LASTEXITCODE -ne 0) { throw 'public installer unavailable' }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant() -ne '81e94744369120d30c7c209f42c8bb125c344def6935dbbf6cfc2360633ef623') { throw 'public installer digest mismatch' }
+            $setup = Start-Process -FilePath $installer -ArgumentList @('/S',('/D=' + $publicDir)) -PassThru
+            if (!$setup.WaitForExit(120000)) { Stop-Process -Id $setup.Id -Force; throw 'public installer timeout' }
+            if ($setup.ExitCode -ne 0 -or !(Test-Path -LiteralPath $env:CDM_PUBLIC_EXE)) { throw 'public installer failed' }
+            # Close only an auto-started process from the exact disposable install.
+            Get-Process -Name 'clear-download-manager' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $env:CDM_PUBLIC_EXE} | Stop-Process -Force
+          } catch {
+            Write-Warning 'Public installer/setup unavailable. Comparison will remain inconclusive.'
+            $env:CDM_PUBLIC_EXE = Join-Path $env:RUNNER_TEMP 'no-verified-public-install.exe'
+          }
+          node scripts/validation/speed-ui-public-benchmark.mjs
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $report)) {
+            '{"status":"inconclusive","reason":"benchmark-infrastructure-failure"}' | Set-Content -LiteralPath $report -Encoding utf8
+          }
+      - name: Upload only numeric public-versus-optimized UI report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: CDM-Public-v1.1.6-vs-Optimized-UI
+          path: ${{ runner.temp }}/speed-public-ui-report.json
           if-no-files-found: error
           retention-days: 14
