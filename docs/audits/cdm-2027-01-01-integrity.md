@@ -39,8 +39,12 @@ not replace the release tag or publish an installer.
 
 ## Security and native QA
 
-The app Cargo lockfile updates zbus from 5.18.0 to 5.19.1 to address
-RUSTSEC-2026-0724. Cargo also resolves its compatible transitive dependencies.
+The app Cargo lockfile updates zbus from 5.18.0 to 5.19.3 to address
+RUSTSEC-2026-0724 and the newer RUSTSEC-2026-0740 (December 29) and
+RUSTSEC-2026-0752 (December 31). Cargo also resolves its compatible transitive dependencies.
+The separately locked browser native host also updates serde_json from
+1.0.151 to 1.0.157 (RUSTSEC-2026-0649, 0650, 0659). The Security workflow
+now audits both lockfiles, not just the desktop app.
 Run the RustSec workflow before accepting this candidate.
 
 The existing Windows installed-player harness has previously confirmed

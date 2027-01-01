@@ -38,3 +38,4 @@ jobs:
         run: |
           cargo install cargo-audit --locked --version 0.22.2
           cargo audit --file src-tauri/Cargo.lock
+          cargo audit --file extension/native-host/Cargo.lock
