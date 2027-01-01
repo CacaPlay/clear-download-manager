@@ -22,6 +22,11 @@ mod tests;
 
 pub(crate) mod catalog_key;
 pub(crate) mod distribution;
+// Compiled and tested in isolation; no production runtime activation yet.
+#[allow(dead_code)]
+mod folder_v3;
+#[cfg(all(windows, feature = "qa-media-folder-v3"))]
+pub(crate) use folder_v3::qa_probe as qa_folder_probe;
 #[cfg(target_os = "linux")]
 mod linux_test;
 

@@ -16,6 +16,7 @@ github-updater = ["dep:tauri-plugin-updater"]
 microsoft-store = []
 maintainer-tooling = []
 qa-component-manager = []
+qa-media-folder-v3 = ["qa-component-manager"]
 stable-libtorrent-component = []
 qa-extension-bridge = ["qa-component-manager"]
 
@@ -33,6 +34,11 @@ required-features = ["maintainer-tooling"]
 name = "component-catalog-tool"
 path = "examples/component-catalog-tool.rs"
 required-features = ["maintainer-tooling"]
+
+[[example]]
+name = "qa-folder-media"
+path = "examples/qa-folder-media.rs"
+required-features = ["qa-media-folder-v3"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

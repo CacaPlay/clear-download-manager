@@ -7,6 +7,10 @@ pub mod catalog_tooling;
 #[cfg(feature = "maintainer-tooling")]
 pub mod component_catalog_tooling;
 mod components;
+#[cfg(all(windows, feature = "qa-media-folder-v3"))]
+pub fn qa_probe_folder_media(proof: &std::path::Path, package: &std::path::Path) -> std::io::Result<()> {
+    components::qa_folder_probe(proof, package)
+}
 #[cfg(feature = "qa-component-manager")]
 mod qa_build;
 mod tools;
