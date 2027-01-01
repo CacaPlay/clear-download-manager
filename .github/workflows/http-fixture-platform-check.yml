@@ -1,0 +1,26 @@
+name: HTTP fixture platform check
+on:
+  push:
+    branches: ["work/media-search-single-request-20270101"]
+permissions:
+  contents: read
+jobs:
+  socket:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Rust
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+      - name: Verify Winsock fixture mode with no application build
+        shell: pwsh
+        run: |
+          rustc --test --edition 2021 scripts/validation/http-fixture-accepted-socket.rs -o "$env:RUNNER_TEMP/http-fixture.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture compilation failed.' }
+          & "$env:RUNNER_TEMP/http-fixture.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Socket mode regression failed.' }

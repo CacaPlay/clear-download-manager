@@ -1027,6 +1027,10 @@ mod tests {
                             Err(e) => panic!("missing {method} request: {e}"),
                         }
                     };
+                    // Winsock accept inherits the listener's nonblocking mode.
+                    // The polling listener is intentionally nonblocking, but this
+                    // connected fixture reads an entire request with a timeout.
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(2)))
                         .unwrap();
