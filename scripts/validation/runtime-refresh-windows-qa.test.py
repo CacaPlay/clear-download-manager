@@ -33,6 +33,15 @@ class RuntimeRefreshWindowsQaTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs"):
             Q.check_signed_sums(sums.replace(b"b" * 64, b"c" * 64), stable)
 
+    def test_require_exact_signature_status(self):
+        fingerprint = Q.PUBLISHER_FINGERPRINT
+        good = f"[GNUPG:] VALIDSIG {fingerprint} 2026-12-12 123 0 4 0 1 8 00 {fingerprint}\n".encode()
+        Q.require_valid_signature(good)
+        for raw in (b"[GNUPG:] GOODSIG some-key", good + good,
+                    good.replace(fingerprint.encode(), b"0" * 40)):
+            with self.assertRaisesRegex(ValueError, "missing expected"):
+                Q.require_valid_signature(raw)
+
     def test_fixture_is_local_nonempty_mp4(self):
         fixture = Q.local_fixture()
         self.assertLess(len(fixture), 2_000_000)

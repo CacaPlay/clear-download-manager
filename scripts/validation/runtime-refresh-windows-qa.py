@@ -83,13 +83,15 @@ def verify_publisher_signature(args, stable, directory):
     gpg = args.gpg.resolve(strict=True)
     C.assert_regular(gpg)
     env = process_environment(directory)
+    # Do not import a key or start a private GPG agent. Convert the exact
+    # pinned public key into one dedicated keyring and verify without import.
     command = [gpg, "--no-options", "--batch", "--no-tty", "--homedir", gpg_home,
                "--no-auto-key-retrieve", "--status-fd", "1"]
-    run(directory, command + ["--import", key], 30, env)
-    listing, _ = run(directory, command + ["--with-colons", "--list-keys"], 30, env)
+    listing, _ = run(directory, command + ["--with-colons", "--show-keys", key], 30, env,
+                     diagnostic="show public key")
     primary = []
     next_primary = False
-    for line in listing.decode("ascii").splitlines():
+    for line in listing.decode("utf-8", errors="replace").splitlines():
         fields = line.split(":")
         if fields[0] == "pub":
             next_primary = True
@@ -97,13 +99,29 @@ def verify_publisher_signature(args, stable, directory):
             primary.append(fields[9])
             next_primary = False
     if primary != [PUBLISHER_FINGERPRINT]:
-        raise ValueError("unexpected imported publisher fingerprint")
-    status, _ = run(directory, command + ["--verify", signature, sums], 30, env)
-    valid = [line.split() for line in status.decode("ascii").splitlines()
-             if line.startswith("[GNUPG:] VALIDSIG ")]
-    if len(valid) != 1 or PUBLISHER_FINGERPRINT not in (valid[0][2], valid[0][-1]):
-        raise ValueError("missing expected valid publisher signature")
+        raise ValueError("unexpected publisher fingerprint")
+    keyring = directory / "publisher-keyring.gpg"
+    run(directory, command + ["--yes", "--output", keyring, "--dearmor", key], 30, env,
+        diagnostic="dearmor public key")
+    size = C.assert_regular(keyring).st_size
+    if not 0 < size <= 128_000:
+        raise ValueError("unexpected publisher keyring size")
+    gpgv = gpg.with_name("gpgv.exe")
+    if gpgv.is_file():
+        C.assert_regular(gpgv)
+        verify = [gpgv, "--homedir", gpg_home, "--keyring", keyring, "--status-fd", "1", signature, sums]
+    else:
+        verify = command + ["--no-default-keyring", "--keyring", keyring, "--verify", signature, sums]
+    status, _ = run(directory, verify, 30, env, diagnostic="detached signature")
+    require_valid_signature(status)
     check_signed_sums(sums.read_bytes(), stable)
+
+
+def require_valid_signature(status):
+    valid = [line.split() for line in status.decode("utf-8", errors="replace").splitlines()
+             if line.startswith("[GNUPG:] VALIDSIG ")]
+    if len(valid) != 1 or len(valid[0]) < 3 or PUBLISHER_FINGERPRINT not in (valid[0][2], valid[0][-1]):
+        raise ValueError("missing expected valid publisher signature")
 
 
 def copy_file(stream, target, pin):
@@ -197,7 +215,7 @@ def process_environment(directory):
     }
 
 
-def run(directory, argv, timeout, env):
+def run(directory, argv, timeout, env, *, diagnostic=None):
     start = time.perf_counter()
     p = subprocess.Popen([str(x) for x in argv], cwd=directory, env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -213,7 +231,13 @@ def run(directory, argv, timeout, env):
         raise RuntimeError("QA process exceeded timeout") from None
     elapsed = time.perf_counter() - start
     if p.returncode or len(stdout) > 1_000_000 or len(stderr) > 1_000_000:
-        raise RuntimeError(f"QA command failed (exit={p.returncode})")
+        # This helper only handles public software and an authored local fixture.
+        # Keep diagnostics bounded and omit the private QA directory path.
+        details = ""
+        if diagnostic:
+            log = stderr.decode("utf-8", errors="replace")[-1000:]
+            details = f" [{diagnostic}]: {log.replace(str(directory), '<qa-temp>')}"
+        raise RuntimeError(f"QA command failed (exit={p.returncode}){details}")
     return stdout, round(elapsed, 4)
 
 
@@ -231,11 +255,11 @@ def exercise(runtimes, media, url, repetitions):
     for iteration in range(repetitions):
         for layout in (list(runtimes) if iteration % 2 == 0 else list(reversed(runtimes))):
             path, env = runtimes[layout], environments[layout]
-            version, seconds = run(path, yt_args(path) + ["--version"], 30, env)
+            version, seconds = run(path, yt_args(path) + ["--version"], 30, env, diagnostic=f"{layout} version")
             if version.decode("utf-8").strip() != VERSION:
                 raise ValueError("unexpected executed version")
             result[layout]["versionSeconds"].append(seconds)
-            metadata, seconds = run(path, yt_args(path) + ["--skip-download", "--dump-single-json", url], 30, env)
+            metadata, seconds = run(path, yt_args(path) + ["--skip-download", "--dump-single-json", url], 30, env, diagnostic=f"{layout} metadata")
             info = json.loads(metadata)
             if info.get("ext") != "mp4" or not info.get("formats") or not info.get("title"):
                 raise ValueError("synthetic source metadata unsuccessful")
@@ -247,7 +271,7 @@ def exercise(runtimes, media, url, repetitions):
         if b"deno 2.9.8" not in deno or b"9.0.2" not in ffmpeg.splitlines()[0]:
             raise ValueError("unexpected supporting binary version")
         target = path / "synthetic-output.mp4"
-        _, seconds = run(path, yt_args(path) + ["--no-part", "--output", str(target), url], 45, env)
+        _, seconds = run(path, yt_args(path) + ["--no-part", "--output", str(target), url], 45, env, diagnostic=f"{layout} download")
         if C.sha256_file(target) != hashlib.sha256(media).hexdigest():
             raise ValueError("downloaded synthetic bytes differ")
         probe, _ = run(path, [path / "ffprobe.exe", "-v", "error", "-show_streams", "-of", "json", target], 30, env)
