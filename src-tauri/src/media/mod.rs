@@ -32,7 +32,7 @@ mod session;
 
 pub(crate) use analysis::{
     analyze_media_url, analyze_media_url_with_session, analyze_media_url_with_session_for_window,
-    analyze_media_url_with_session_options,
+    analyze_media_url_with_session_options, AnalysisProgressCallback,
 };
 pub(crate) use download::*;
 pub(crate) use finalization::{
@@ -47,10 +47,10 @@ pub(crate) use metadata::{
     thumbnail_from, youtube_thumbnail_for_source, youtube_thumbnail_from_id,
 };
 pub(crate) use models::{
-    MediaAnalysisSnapshot, MediaFormatSnapshot, MediaItemSnapshot, PlayerMediaSnapshot,
-    PlayerOnlineEmbedSnapshot, PlayerOnlinePreviewSnapshot, PlayerOnlineQualitySnapshot,
-    PlayerPlaylistQueueItem, PlayerPlaylistQueueSnapshot, PlayerStreamTechnicalSnapshot,
-    PlayerTechnicalSnapshot,
+    MediaAnalysisPreview, MediaAnalysisSnapshot, MediaFormatSnapshot, MediaItemSnapshot,
+    PlayerMediaSnapshot, PlayerOnlineEmbedSnapshot, PlayerOnlinePreviewSnapshot,
+    PlayerOnlineQualitySnapshot, PlayerPlaylistQueueItem, PlayerPlaylistQueueSnapshot,
+    PlayerStreamTechnicalSnapshot, PlayerTechnicalSnapshot,
 };
 pub(crate) use player::{
     open_media_player, open_online_media_player, open_playlist_media_player, player_media_snapshot,

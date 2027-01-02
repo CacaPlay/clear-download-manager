@@ -1,5 +1,28 @@
 use std::process::Output;
 
+// Both paths came from one verified MediaTools snapshot. Never resolve another
+// Deno generation between validation and spawn. Preserve the legacy optional
+// host Node fallback only when no managed JS runtime was declared.
+fn enable_verified_analysis_runtime(
+    command: &mut std::process::Command,
+    verified_deno: Option<&std::path::Path>,
+) {
+    if let Some(path) = verified_deno {
+        crate::enable_js_runtime_path(command, Some(path));
+    } else {
+        let isolated = crate::components::global()
+            .is_some_and(|manager| manager.has_folder_session() || manager.speed_demo_active());
+        crate::configure_yt_dlp_runtime(
+            command,
+            if isolated {
+                None
+            } else {
+                crate::available_node_runtime()
+            },
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_analysis_attempt<F>(
     binary: &std::path::Path,
@@ -10,6 +33,7 @@ pub(super) fn run_analysis_attempt<F>(
     socket_timeout: &str,
     analysis_timeout: Duration,
     signed_fixture_deno: Option<&std::path::Path>,
+    verified_deno: Option<&std::path::Path>,
     should_cancel: F,
 ) -> Result<Output, String>
 where
@@ -25,7 +49,7 @@ where
             .env_remove("PYTHONPATH")
             .env_remove("PYTHONHOME");
     } else {
-        enable_available_js_runtime(&mut command);
+        enable_verified_analysis_runtime(&mut command, verified_deno);
     }
     configure_extractor_attempt(&mut command, parsed, extractor_args);
     configure_session_arguments(&mut command, session);
@@ -49,6 +73,9 @@ where
         command.arg("--no-playlist");
     }
     command.arg(parsed.as_str());
+    if should_cancel() {
+        return Err("preparation_cancelled".into());
+    }
     command_output_with_timeout_cancelable_owned(
         &mut command,
         analysis_timeout,
@@ -65,13 +92,17 @@ pub(super) fn run_tiktok_embed_attempt<F>(
     timeout: Duration,
     socket_timeout: &str,
     retries: &str,
+    verified_deno: Option<Option<&std::path::Path>>,
     should_cancel: F,
 ) -> Result<Output, String>
 where
     F: Fn() -> bool,
 {
     let mut command = background_command(binary);
-    enable_available_js_runtime(&mut command);
+    match verified_deno {
+        Some(path) => enable_verified_analysis_runtime(&mut command, path),
+        None => enable_available_js_runtime(&mut command),
+    }
     let embed_parsed = Url::parse(embed_source).map_err(|_| "URL de embed inválida".to_string())?;
     configure_extractor_attempt(&mut command, &embed_parsed, "");
     configure_session_arguments(&mut command, session);
@@ -88,6 +119,9 @@ where
         .arg("--extractor-retries")
         .arg(retries)
         .arg(embed_source);
+    if should_cancel() {
+        return Err("preparation_cancelled".into());
+    }
     command_output_with_timeout_cancelable_owned(
         &mut command,
         timeout,

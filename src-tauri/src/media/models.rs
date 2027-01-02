@@ -66,6 +66,19 @@ pub(crate) struct SourceAudioChoice {
     pub(crate) lossless: bool,
 }
 
+/// Read-only first-usable progress. Excludes format selectors, stream URLs,
+/// request URLs, session details and arbitrary extractor metadata.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MediaAnalysisPreview {
+    pub(crate) title: String,
+    pub(crate) creator: String,
+    pub(crate) thumbnail: String,
+    pub(crate) duration_label: String,
+    pub(crate) available_video_heights: Vec<u32>,
+    pub(crate) audio_available: bool,
+}
+
 #[derive(Serialize)]
 pub(crate) struct MediaAnalysisSnapshot {
     pub(crate) kind: String,

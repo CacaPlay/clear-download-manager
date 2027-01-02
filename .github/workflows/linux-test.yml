@@ -2,7 +2,7 @@ name: Debian Test
 
 on:
   push:
-    branches: [test/cdm-linux, test/cdm-1.1.5, test/cdm-1.1.5-debian, release-candidate/cdm-1.1.5, release-candidate/cdm-1.1.6, test/next-preview, "work/audit-hardening-*", "work/media-integrated-qa-20270101"]
+    branches: [test/cdm-linux, test/cdm-1.1.5, test/cdm-1.1.5-debian, release-candidate/cdm-1.1.5, release-candidate/cdm-1.1.6, test/next-preview, "work/audit-hardening-*", "work/media-integrated-qa-20270101", "work/media-analysis-first-usable-20270101"]
 
 permissions:
   contents: read
@@ -126,6 +126,10 @@ jobs:
           runuser -u cdm-test -- dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' \
             "$RUNNER_TEMP/cdm-chromium-python/bin/python" scripts/validation/linux-chromium-capture.py \
             "$RUNNER_TEMP/cdm-chromium-host" "${components[0]}" "$GITHUB_SHA"
+      - name: Verify rendered provisional media preparation and final options with controlled fixture
+        timeout-minutes: 4
+        run: |
+          CDM_ANALYSIS_PROGRESS_ONLY=1 CDM_PW_BINARY=/usr/bin/chromium "$RUNNER_TEMP/cdm-chromium-python/bin/python" scripts/validation/media-preparation-browser-smoke.py
       - name: Verify installed search states and desktop sidebar in WebKitGTK
         timeout-minutes: 4
         run: |

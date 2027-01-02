@@ -6,8 +6,8 @@ use tauri::AppHandle;
 use super::formats::mp3_320_estimated_output_bytes;
 use super::{
     duration_label, first_string, media_formats, resolver, thumbnail_from,
-    validate_media_session_options, MediaAnalysisSnapshot, MediaItemSnapshot, MediaSessionOptions,
-    MAX_PLAYLIST_ITEMS,
+    validate_media_session_options, MediaAnalysisPreview, MediaAnalysisSnapshot, MediaItemSnapshot,
+    MediaSessionOptions, MAX_PLAYLIST_ITEMS,
 };
 use crate::{json_number_as_u64, WindowOperation};
 
@@ -111,6 +111,55 @@ pub(super) fn snapshot_from_json(json: Value) -> MediaAnalysisSnapshot {
         resolver: "yt-dlp local".into(),
     }
 }
+pub(crate) type AnalysisProgressCallback = Box<dyn FnMut(MediaAnalysisPreview) + Send>;
+
+pub(super) fn first_usable_preview(json: &Value) -> Option<MediaAnalysisPreview> {
+    // Never produce a provisional playlist or raw extractor payload.
+    if json.get("entries").is_some() || json.get("has_drm").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let title = first_string(json, &["title", "fulltitle"]);
+    if title.trim().is_empty() {
+        return None;
+    }
+    // The projection is even more conservative than the ordinary final
+    // metadata view: do not announce non-HTTP/private or DRM stream options.
+    let valid_formats = json
+        .get("formats")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|format| {
+            format
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(|url| url::Url::parse(url).ok())
+                .is_some_and(|url| crate::url_has_public_http_target(&url))
+                && format.get("has_drm").and_then(Value::as_bool) != Some(true)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let observed = serde_json::json!({"duration": json.get("duration"), "formats": valid_formats});
+    let (choices, audio) = super::formats::source_download_choices(&observed);
+    if choices.is_empty() && audio.is_none() {
+        return None;
+    }
+    let mut heights = choices
+        .iter()
+        .map(|choice| choice.height)
+        .collect::<Vec<_>>();
+    heights.sort_unstable_by(|a, b| b.cmp(a));
+    heights.dedup();
+    heights.truncate(16);
+    Some(MediaAnalysisPreview {
+        title,
+        creator: first_string(json, &["uploader", "channel", "creator", "artist"]),
+        thumbnail: super::safe_remote_thumbnail_url(&thumbnail_from(json)),
+        duration_label: duration_label(json.get("duration").and_then(Value::as_f64)),
+        available_video_heights: heights,
+        audio_available: audio.is_some(),
+    })
+}
+
 pub(crate) fn analyze_media_url(
     url: String,
     app: AppHandle,
@@ -134,9 +183,14 @@ pub(crate) fn analyze_media_url_with_session_for_window(
     cookies_path: Option<String>,
     app: AppHandle,
     operation: Arc<WindowOperation>,
+    progress: Option<AnalysisProgressCallback>,
 ) -> Result<MediaAnalysisSnapshot, String> {
     let session = validate_media_session_options(use_brave_cookies, cookies_path)?;
-    analyze_media_url_with_session_options(url, app, session, Some(operation))
+    let observer = progress.map(|mut callback| -> resolver::AnalysisObserver {
+        Box::new(move |preview| callback(preview.clone()))
+    });
+    let resolved = resolver::resolve_analysis(url, app, session, Some(operation), observer)?;
+    Ok(snapshot_from_json(resolved.json))
 }
 
 pub(crate) fn analyze_media_url_with_session_options(
@@ -145,13 +199,49 @@ pub(crate) fn analyze_media_url_with_session_options(
     session: MediaSessionOptions,
     operation: Option<Arc<WindowOperation>>,
 ) -> Result<MediaAnalysisSnapshot, String> {
-    let resolved = resolver::resolve_analysis(url, app, session, operation)?;
+    let resolved = resolver::resolve_analysis(url, app, session, operation, None)?;
     Ok(snapshot_from_json(resolved.json))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_usable_preview_serializes_only_observed_metadata_not_raw_stream_or_session() {
+        let json = serde_json::json!({
+            "title":"Fixture", "duration":12, "thumbnail":"https://images.example.test/poster.jpg",
+            "webpage_url":"https://example.test/private-source", "http_headers":{"Cookie":"secret"},
+            "formats":[
+              {"format_id":"private-selector","height":720,"vcodec":"avc1","acodec":"none","ext":"mp4","url":"https://cdn.example.test/private-video"},
+              {"format_id":"private-audio","vcodec":"none","acodec":"mp4a","ext":"m4a","url":"https://cdn.example.test/private-audio"}
+            ]
+        });
+        let preview = first_usable_preview(&json).unwrap();
+        assert_eq!(preview.available_video_heights, vec![720]);
+        assert!(preview.audio_available);
+        let serialized = serde_json::to_string(&preview).unwrap();
+        for private in [
+            "private-selector",
+            "private-audio",
+            "private-video",
+            "private-source",
+            "secret",
+            "http_headers",
+        ] {
+            assert!(!serialized.contains(private));
+        }
+        let mut private = json.clone();
+        private["formats"][0]["url"] = serde_json::json!("http://127.0.0.1/video");
+        let private_preview = first_usable_preview(&private).unwrap();
+        assert!(private_preview.available_video_heights.is_empty());
+        let mut drm = json.clone();
+        drm["has_drm"] = serde_json::json!(true);
+        assert!(first_usable_preview(&drm).is_none());
+        let mut playlist = json;
+        playlist["entries"] = serde_json::json!([]);
+        assert!(first_usable_preview(&playlist).is_none());
+    }
 
     #[test]
     fn snapshot_retains_thousand_tracks_and_reports_real_truncation() {

@@ -17,6 +17,8 @@ pub(super) struct AnalysisTrace {
     playlist: bool,
     started: Instant,
     first_usable_ms: Option<u64>,
+    first_preview_published_ms: Option<u64>,
+    runtime_verifications: Vec<Value>,
     attempts: Vec<Value>,
     seen: HashSet<String>,
     finish: &'static str,
@@ -93,6 +95,8 @@ impl AnalysisTrace {
             playlist,
             started: Instant::now(),
             first_usable_ms: None,
+            first_preview_published_ms: None,
+            runtime_verifications: Vec::new(),
             attempts: Vec::new(),
             seen: HashSet::new(),
             finish: "profiles_exhausted",
@@ -128,6 +132,19 @@ impl AnalysisTrace {
         }));
     }
 
+    pub(super) fn runtime_verification(&mut self, index: usize, elapsed: Duration, valid: bool) {
+        if self.path.is_some() {
+            self.runtime_verifications
+                .push(json!({"index":index,"elapsedMs":ms(elapsed),"valid":valid}));
+        }
+    }
+
+    pub(super) fn first_preview_published(&mut self) {
+        if self.path.is_some() && self.first_preview_published_ms.is_none() {
+            self.first_preview_published_ms = Some(ms(self.started.elapsed()));
+        }
+    }
+
     pub(super) fn finish(&mut self, reason: &'static str) {
         self.finish = reason;
     }
@@ -140,6 +157,8 @@ impl AnalysisTrace {
         json!({
             "schemaVersion": 1, "provider": self.provider, "playlist": self.playlist,
             "totalMs": ms(self.started.elapsed()), "firstUsableMs": self.first_usable_ms,
+            "firstPreviewPublishedMs": self.first_preview_published_ms,
+            "runtimeVerifications": self.runtime_verifications,
             "finishReason": self.finish, "returnedResult": self.returned_result, "attempts": self.attempts
         })
     }
@@ -203,7 +222,12 @@ mod tests {
             true,
             true,
         );
+        trace.runtime_verification(0, Duration::from_millis(17), true);
+        trace.first_preview_published();
         let captured = trace.report();
+        assert_eq!(captured["runtimeVerifications"][0]["elapsedMs"], 17);
+        assert_eq!(captured["runtimeVerifications"][0]["valid"], true);
+        assert!(captured["firstPreviewPublishedMs"].is_number());
         assert_eq!(captured["attempts"][0]["elapsedMs"], 123);
         assert_eq!(captured["attempts"][0]["newFormats"], 1);
         assert_eq!(captured["attempts"][0]["reason"], "continue_more_quality");

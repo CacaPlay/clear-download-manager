@@ -2,7 +2,7 @@ name: Combined media QA Windows
 
 on:
   push:
-    branches: ["work/media-integrated-qa-20270101"]
+    branches: ["work/media-integrated-qa-20270101", "work/media-analysis-first-usable-20270101"]
 
 permissions:
   contents: read
@@ -85,7 +85,10 @@ jobs:
             'components::tests::qa_folder_application_manager_signed_selection_restart_and_rollback',
             'components::folder_v3::tests::process_lifetime_session_lease_prevents_update_and_detects_tampered_support',
             'dispatcher::tests::rejected_runtime_preflight_keeps_media_queued_and_does_not_run_while_idle',
-            'media::resolver::analysis_trace::tests'
+            'media::resolver::analysis_trace::tests',
+            'media::resolver::first_usable_progress::tests',
+            'media::resolver::tests',
+            'media::analysis::tests'
           )) {
             cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features $features --lib $filter
             if ($LASTEXITCODE -ne 0) { throw "QA test failed: $filter" }

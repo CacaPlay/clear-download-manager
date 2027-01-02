@@ -28,8 +28,14 @@ with sync_playwright() as p:
   const key='cdm.media-download-preferences.v1';
   localStorage.setItem(key,JSON.stringify({...JSON.parse(localStorage.getItem(key)||'{}'),playlistFormat:'MP3 320 kbps',playlistAudio:'MP3 320 kbps'}));
  }
- window.calls=[]; window.__TAURI__={event:{listen:async()=>()=>{}},core:{invoke:async(cmd,args)=>{
+ window.calls=[]; window.fixtureListeners=new Map(); window.__TAURI__={event:{listen:async(name,callback)=>{window.fixtureListeners.set(name,callback);return()=>window.fixtureListeners.delete(name);}},core:{invoke:async(cmd,args)=>{
  window.calls.push([cmd,args]);
+ if(cmd==='analyze_media_url_with_session_for_window' && args.url.endsWith('/progressive')) return new Promise(resolve=>{
+  window.progressArgs=args;
+  window.finishProgress=()=>resolve({kind:'video',title:'Final fixture',creator:'Demo studio',duration_seconds:5,duration_label:'0:05',
+   formats:[{id:'bestvideo*+bestaudio/best',label:'Mejor disponible',audio_only:false},{id:'bestaudio/best',label:'Mejor audio',audio_only:true}],
+   source_audio:{audio_codec:'opus',bitrate_kbps:130},video_choices:[{output_mode:'video_mp4',height:1080,frame_rate:30},{output_mode:'video_mp4',height:720,frame_rate:30}]});
+ });
  if(cmd==='analyze_media_url_with_session_for_window' && args.url.endsWith('/large')) return {
   kind:'playlist',title:'Weekend Sessions',creator:'CDM test collection',thumbnail:'/fixture-art.svg',playlist_truncated:true,playlist_total_count:1350,
   items:Array.from({length:1000},(_,i)=>({source_id:i<2?'repeat':String(i),source_url:'https://example.org/track-'+i,title:'Track '+(i+1),creator:'Demo artist',thumbnail:'/fixture-art.svg',duration_label:'3:20',duration_seconds:200,mp3_320_estimated_output_bytes:8000000}))
@@ -42,6 +48,30 @@ with sync_playwright() as p:
  }; return {};
  }}};})();
  """)
+ # Real rendered preparation frontend, with controlled synthetic native events.
+ # No external provider, protected media, or playback.
+ page.goto(base+'/app-ui/subwindow.html?preview=1&preferredFormat=mp4&source=https%3A%2F%2Fexample.org%2Fprogressive')
+ page.wait_for_function("Boolean(window.progressArgs && window.fixtureListeners.has('media-analysis-first-usable'))")
+ emit_progress = """(stale) => {const a=window.progressArgs;window.fixtureListeners.get('media-analysis-first-usable')({payload:{requestId:a.analysisRequestId+(stale?1:0),generation:a.analysisGeneration,preview:{title:'First usable fixture',creator:'Demo studio',durationLabel:'0:05',availableVideoHeights:[720],audioAvailable:true}}});}"""
+ page.evaluate(emit_progress, True)
+ assert page.get_by_role('heading',name='First usable fixture').count()==0
+ page.evaluate(emit_progress, False)
+ page.get_by_role('heading',name='First usable fixture').wait_for()
+ assert '720p' in page.locator('.media-copy').inner_text()
+ assert page.locator('[data-role=loading-overlay]').is_hidden()
+ assert page.get_by_role('button',name='Download',exact=True).is_disabled()
+ assert page.locator('[data-role=quality]').count()==0
+ page.evaluate('window.finishProgress()')
+ page.get_by_role('heading',name='Final fixture').wait_for()
+ assert page.get_by_role('button',name='Download',exact=True).is_enabled()
+ assert page.locator('[data-role=quality] option').all_text_contents()==['Best available','1080p','720p']
+ page.evaluate(emit_progress, False)
+ assert page.get_by_role('heading',name='Final fixture').count()==1
+ assert page.get_by_role('heading',name='First usable fixture').count()==0
+ if os.environ.get('CDM_ANALYSIS_PROGRESS_ONLY') == '1':
+  browser.close()
+  print('PASS: first usable projection visible, stale progress ignored, final options enabled')
+  raise SystemExit(0)
  page.goto(base+'/app-ui/subwindow.html?preview=1&source=https%3A%2F%2Fexample.org%2Ffixture')
  page.get_by_role('radio',name='MP4').wait_for()
  thumbnail=page.locator('.media-thumb').bounding_box()

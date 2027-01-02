@@ -15,15 +15,17 @@ use super::{
     YOUTUBE_POT_PROFILE,
 };
 use crate::{
-    ensure_public_network_resolution, json_exposes_reproducible_stream,
+    ensure_public_network_resolution, json_exposes_reproducible_stream, media_search_tools,
     normalize_tiktok_source_url, parse_public_http_url, resolver_binary, validate_media_url,
     window_operation_is_cancelled, WindowOperation,
 };
 
 mod analysis_policy;
 mod analysis_trace;
+mod first_usable_progress;
 use analysis_policy::{AnalysisPolicy, AnalysisProvider};
 use analysis_trace::AnalysisTrace;
+use first_usable_progress::FirstUsable;
 
 const ANALYSIS_CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 const ANALYSIS_CACHE_LIMIT: usize = 32;
@@ -65,6 +67,7 @@ pub(super) struct DownloadReuseAttempt {
 
 pub(super) type AnalysisResolution = ResolvedMedia;
 pub(super) type PreviewResolution = ResolvedMedia;
+pub(super) type AnalysisObserver = Box<dyn FnMut(&super::MediaAnalysisPreview) + Send>;
 
 pub(crate) fn media_extraction_profiles(parsed: &Url) -> Vec<&'static str> {
     // Keep the provider's stable profile order. The resolver owns the
@@ -84,6 +87,8 @@ struct CacheEntry {
 }
 
 struct InFlight {
+    // Only the first usable metadata value, kept in the transient flight, not cached.
+    first_usable: FirstUsable<super::MediaAnalysisPreview>,
     result: Mutex<Option<Result<ResolvedMedia, String>>>,
     ready: Condvar,
     consumers: AtomicUsize,
@@ -116,8 +121,16 @@ pub(super) fn resolve_analysis(
     app: AppHandle,
     session: MediaSessionOptions,
     operation: Option<Arc<WindowOperation>>,
+    observer: Option<AnalysisObserver>,
 ) -> Result<AnalysisResolution, String> {
-    resolve_with_policy(url, app, session, operation, ResolutionPolicy::Analysis)
+    resolve_with_policy(
+        url,
+        app,
+        session,
+        operation,
+        ResolutionPolicy::Analysis,
+        observer,
+    )
 }
 
 pub(super) fn resolve_preview(
@@ -132,6 +145,7 @@ pub(super) fn resolve_preview(
         MediaSessionOptions::default(),
         operation,
         ResolutionPolicy::PreviewFast,
+        None,
     )
 }
 
@@ -141,6 +155,7 @@ fn resolve_with_policy(
     session: MediaSessionOptions,
     operation: Option<Arc<WindowOperation>>,
     policy: ResolutionPolicy,
+    observer: Option<AnalysisObserver>,
 ) -> Result<ResolvedMedia, String> {
     let parsed = parse_public_http_url(&url, "El enlace no es válido")?;
     ensure_public_network_resolution(&parsed)?;
@@ -168,6 +183,7 @@ fn resolve_with_policy(
             (existing.clone(), false)
         } else {
             let created = std::sync::Arc::new(InFlight {
+                first_usable: FirstUsable::default(),
                 result: Mutex::new(None),
                 ready: Condvar::new(),
                 consumers: AtomicUsize::new(1),
@@ -181,10 +197,25 @@ fn resolve_with_policy(
         flight: flight.clone(),
     };
     if !leader {
-        return wait_for_shared_analysis(&flight, operation.as_ref());
+        return wait_for_shared_analysis(&flight, operation.as_ref(), observer);
     }
 
-    let result = resolve_uncached(&parsed, &app, session, operation.as_ref(), &flight, policy);
+    let result = resolve_uncached(
+        &parsed,
+        &app,
+        session,
+        operation.as_ref(),
+        &flight,
+        policy,
+        observer,
+    );
+    // Do not cache a cancelled flight. If peers remain active, the leader may
+    // finish for them, but its closed window gets no preview.
+    let result = if shared_operation_cancelled(&flight, operation.as_ref()) {
+        Err("preparation_cancelled".into())
+    } else {
+        result
+    };
     if let Ok(resolution) = &result {
         resolution_cache_put(&key, resolution);
     }
@@ -208,10 +239,11 @@ fn resolve_uncached(
     operation: Option<&Arc<WindowOperation>>,
     flight: &Arc<InFlight>,
     policy: ResolutionPolicy,
+    observer: Option<AnalysisObserver>,
 ) -> Result<ResolvedMedia, String> {
     match policy {
         ResolutionPolicy::Analysis => {
-            resolve_analysis_uncached(parsed, app, session, operation, flight)
+            resolve_analysis_uncached(parsed, app, session, operation, flight, observer)
         }
         ResolutionPolicy::PreviewFast => resolve_preview_uncached(parsed, app, operation, flight),
     }
@@ -238,15 +270,17 @@ fn resolve_analysis_uncached(
     session: MediaSessionOptions,
     operation: Option<&Arc<WindowOperation>>,
     flight: &Arc<InFlight>,
+    observer: Option<AnalysisObserver>,
 ) -> Result<AnalysisResolution, String> {
     resolve_analysis_uncached_using(
         parsed,
         session,
         operation,
         flight,
-        || resolver_binary(app),
+        || media_search_tools(app),
         AnalysisTrace::new,
         None,
+        observer,
     )
 }
 
@@ -258,9 +292,10 @@ fn resolve_analysis_uncached_using(
     session: MediaSessionOptions,
     operation: Option<&Arc<WindowOperation>>,
     flight: &Arc<InFlight>,
-    resolve_binary: impl FnOnce() -> Result<std::path::PathBuf, String>,
+    mut resolve_tools: impl FnMut() -> Result<(std::path::PathBuf, Option<std::path::PathBuf>), String>,
     new_trace: impl FnOnce(&'static str, bool) -> AnalysisTrace,
     signed_fixture_deno: Option<&std::path::Path>,
+    mut observer: Option<AnalysisObserver>,
 ) -> Result<AnalysisResolution, String> {
     let query = parsed.query().unwrap_or_default().to_ascii_lowercase();
     let path = parsed.path().to_ascii_lowercase();
@@ -285,15 +320,29 @@ fn resolve_analysis_uncached_using(
         };
     let mut trace = new_trace(trace_provider, likely_playlist);
     let mut timing = AnalysisPolicy::new(likely_playlist, provider);
-    let binary = resolve_binary().inspect_err(|_| {
-        trace.finish("component_unavailable");
-    })?;
     let mut active_session = session;
     let mut selected: Option<AnalysisResolution> = None;
     let mut last_error = String::new();
     let mut stable_attempts = 0_u8;
 
     for (index, extractor_args) in media_extraction_profiles(parsed).into_iter().enumerate() {
+        if shared_operation_cancelled(flight, operation) {
+            trace.finish("cancelled");
+            return Err("preparation_cancelled".into());
+        }
+        if timing.profile_budget(Instant::now(), index).is_none() {
+            trace.finish("budget_exhausted");
+            break;
+        }
+        // Select both executables from the same complete verified generation
+        // immediately before each spawn. Never use a stale yt-dlp path if the
+        // Deno/support integrity check failed on a later profile.
+        let verification_started = Instant::now();
+        let tools = resolve_tools();
+        trace.runtime_verification(index, verification_started.elapsed(), tools.is_ok());
+        let (binary, verified_deno) = tools.inspect_err(|_| {
+            trace.finish("component_unavailable");
+        })?;
         if shared_operation_cancelled(flight, operation) {
             trace.finish("cancelled");
             return Err("preparation_cancelled".into());
@@ -312,6 +361,7 @@ fn resolve_analysis_uncached_using(
             timing.socket_timeout(),
             analysis_timeout,
             signed_fixture_deno,
+            verified_deno.as_deref(),
             || shared_operation_cancelled(flight, operation),
         );
         let elapsed = attempt_started.elapsed();
@@ -412,9 +462,7 @@ fn resolve_analysis_uncached_using(
                 continue;
             }
         };
-        if provider != AnalysisProvider::Generic
-            && value.get("has_drm").and_then(Value::as_bool) == Some(true)
-        {
+        if value.get("has_drm").and_then(Value::as_bool) == Some(true) {
             trace.record(
                 index,
                 extractor_args,
@@ -468,13 +516,7 @@ fn resolve_analysis_uncached_using(
         let mut selected_changed = true;
         let merged = match &mut selected {
             Some(resolution) => {
-                let quality = media_metadata_quality(&value);
-                let current_quality = media_metadata_quality(&resolution.json);
-                if quality > current_quality
-                    || (quality == current_quality
-                        && selectable_video_count(&value)
-                            > selectable_video_count(&resolution.json))
-                {
+                if prefer_analysis_candidate(&resolution.json, &value) {
                     resolution.json = value;
                     resolution.profile = profile;
                     stable_attempts = 0;
@@ -497,6 +539,9 @@ fn resolve_analysis_uncached_using(
             timing.mark_usable(Instant::now());
         }
         let done = quality_discovery_complete(&merged.json, stable_attempts);
+        if usable && !done && publish_first_usable(flight, operation, &mut observer, &merged.json) {
+            trace.first_preview_published();
+        }
         trace.record(
             index,
             extractor_args,
@@ -533,6 +578,27 @@ fn resolve_analysis_uncached_using(
                 return Err("preparation_cancelled".into());
             }
             let embed_index = media_extraction_profiles(parsed).len();
+            let verification_started = Instant::now();
+            let tools = resolve_tools();
+            trace.runtime_verification(embed_index, verification_started.elapsed(), tools.is_ok());
+            let (binary, verified_deno) = tools.inspect_err(|_| {
+                trace.finish("component_unavailable");
+            })?;
+            if shared_operation_cancelled(flight, operation) {
+                trace.finish("cancelled");
+                return Err("preparation_cancelled".into());
+            }
+            let Some(timeout) = timing
+                .embed_budget(Instant::now())
+                .map(|remaining| remaining.min(timeout))
+            else {
+                trace.finish("budget_exhausted");
+                return Err(sanitize_media_error_for_display(if last_error.is_empty() {
+                    "El enlace no pudo analizarse"
+                } else {
+                    &last_error
+                }));
+            };
             let embed_started = Instant::now();
             let embed_result = extraction::run_tiktok_embed_attempt(
                 &binary,
@@ -541,6 +607,7 @@ fn resolve_analysis_uncached_using(
                 timeout,
                 timing.socket_timeout(),
                 "1",
+                Some(verified_deno.as_deref()),
                 || shared_operation_cancelled(flight, operation),
             );
             let embed_elapsed = embed_started.elapsed();
@@ -779,6 +846,7 @@ fn resolve_preview_uncached(
                 Duration::from_secs(45),
                 "15",
                 "3",
+                None,
                 || shared_operation_cancelled(flight, operation),
             ) {
                 Ok(output) if output.status.success() => {
@@ -896,22 +964,71 @@ fn clone_resolution_result(
         .map_err(Clone::clone)
 }
 
+fn publish_first_usable(
+    flight: &Arc<InFlight>,
+    operation: Option<&Arc<WindowOperation>>,
+    observer: &mut Option<AnalysisObserver>,
+    value: &Value,
+) -> bool {
+    if !analysis_contract_complete(value)
+        || value.get("entries").is_some()
+        || value.get("has_drm").and_then(Value::as_bool) == Some(true)
+    {
+        return false;
+    }
+    if flight.first_usable.get().is_some() || shared_operation_cancelled(flight, operation) {
+        return false;
+    }
+    let Some(preview) = super::analysis::first_usable_preview(value) else {
+        return false;
+    };
+    let Some(progress) = flight.first_usable.publish(preview) else {
+        return false;
+    };
+    flight.ready.notify_all();
+    // A leader can still serve a peer after its own window was closed.
+    // Never send that leader's obsolete progress to its old preparation UI.
+    if !operation.is_some_and(|owner| window_operation_is_cancelled(owner)) {
+        if let Some(observer) = observer.as_mut() {
+            observer(&progress);
+        }
+    }
+    true
+}
+
 fn wait_for_shared_analysis(
     flight: &std::sync::Arc<InFlight>,
     operation: Option<&Arc<WindowOperation>>,
+    mut observer: Option<AnalysisObserver>,
 ) -> Result<AnalysisResolution, String> {
     let mut shared = flight
         .result
         .lock()
         .map_err(|_| "No se pudo esperar al resolvedor".to_string())?;
     loop {
-        if let Some(result) = shared.as_ref() {
-            return clone_resolution_result(result);
-        }
         if flight.cancelled.load(Ordering::SeqCst)
             || operation.is_some_and(|owner| window_operation_is_cancelled(owner))
         {
             return Err("preparation_cancelled".into());
+        }
+        if let Some(result) = shared.as_ref() {
+            return clone_resolution_result(result);
+        }
+        if observer.is_some() {
+            let partial = flight.first_usable.get();
+            if let Some(partial) = partial {
+                drop(shared);
+                if !operation.is_some_and(|owner| window_operation_is_cancelled(owner)) {
+                    if let Some(mut callback) = observer.take() {
+                        callback(&partial);
+                    }
+                }
+                shared = flight
+                    .result
+                    .lock()
+                    .map_err(|_| "No se pudo esperar al resolvedor".to_string())?;
+                continue;
+            }
         }
         let (next, _) = flight
             .ready
@@ -1301,9 +1418,25 @@ fn metadata_complete(value: &Value) -> bool {
 }
 
 fn analysis_contract_complete(value: &Value) -> bool {
-    metadata_complete(value)
+    value.get("has_drm").and_then(Value::as_bool) != Some(true)
+        && metadata_complete(value)
         && json_exposes_reproducible_stream(value)
         && !media_formats(value).is_empty()
+}
+
+fn prefer_analysis_candidate(current: &Value, candidate: &Value) -> bool {
+    // A later profile's impressive raw height/count must not replace an
+    // already usable result with an incomplete one.
+    let current_usable = analysis_contract_complete(current);
+    let candidate_usable = analysis_contract_complete(candidate);
+    if current_usable != candidate_usable {
+        return candidate_usable;
+    }
+    let current_quality = media_metadata_quality(current);
+    let candidate_quality = media_metadata_quality(candidate);
+    candidate_quality > current_quality
+        || (candidate_quality == current_quality
+            && selectable_video_count(candidate) > selectable_video_count(current))
 }
 
 fn quality_discovery_complete(value: &Value, stable_attempts: u8) -> bool {
@@ -1616,13 +1749,15 @@ mod tests {
     #[test]
     fn identical_analysis_waiters_receive_one_shared_result() {
         let flight = std::sync::Arc::new(InFlight {
+            first_usable: FirstUsable::default(),
             result: Mutex::new(None),
             ready: Condvar::new(),
             consumers: AtomicUsize::new(2),
             cancelled: Arc::new(AtomicBool::new(false)),
         });
         let waiter_flight = flight.clone();
-        let waiter = std::thread::spawn(move || wait_for_shared_analysis(&waiter_flight, None));
+        let waiter =
+            std::thread::spawn(move || wait_for_shared_analysis(&waiter_flight, None, None));
         std::thread::sleep(Duration::from_millis(20));
         if let Ok(mut shared) = flight.result.lock() {
             *shared = Some(Ok(AnalysisResolution {
@@ -1637,6 +1772,140 @@ mod tests {
             result.json.get("title").and_then(Value::as_str),
             Some("SHARED")
         );
+    }
+
+    fn usable_progress_fixture(height: u32) -> Value {
+        serde_json::json!({
+            "title":"Fixture metadata", "duration":12,
+            "formats":[
+                {"format_id":"video","height":height,"vcodec":"avc1","acodec":"none","ext":"mp4","url":"https://cdn.example.test/video"},
+                {"format_id":"audio","vcodec":"none","acodec":"mp4a","ext":"m4a","url":"https://cdn.example.test/audio"}
+            ]
+        })
+    }
+    #[test]
+    fn first_usable_progress_is_shared_before_final_and_not_replaced_by_later_profile() {
+        let flight = Arc::new(InFlight {
+            first_usable: FirstUsable::default(),
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+            consumers: AtomicUsize::new(2),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        });
+        let (leader_tx, leader_rx) = std::sync::mpsc::channel();
+        let (peer_tx, peer_rx) = std::sync::mpsc::channel();
+        let waiter_flight = flight.clone();
+        let waiter = std::thread::spawn(move || {
+            wait_for_shared_analysis(
+                &waiter_flight,
+                None,
+                Some(Box::new(move |json| {
+                    peer_tx.send(json.available_video_heights[0]).unwrap();
+                })),
+            )
+        });
+        let mut observer: Option<AnalysisObserver> = Some(Box::new(move |json| {
+            leader_tx.send(json.available_video_heights[0]).unwrap();
+        }));
+        let initial = usable_progress_fixture(720);
+        let final_value = usable_progress_fixture(1080);
+        publish_first_usable(
+            &flight,
+            None,
+            &mut observer,
+            &serde_json::json!({"title":"not ready"}),
+        );
+        assert!(flight.first_usable.get().is_none());
+        publish_first_usable(&flight, None, &mut observer, &initial);
+        assert_eq!(leader_rx.recv_timeout(Duration::from_secs(1)).unwrap(), 720);
+        assert_eq!(peer_rx.recv_timeout(Duration::from_secs(1)).unwrap(), 720);
+        assert!(flight.result.lock().unwrap().is_none());
+        publish_first_usable(&flight, None, &mut observer, &final_value);
+        assert!(leader_rx.try_recv().is_err());
+        assert!(peer_rx.try_recv().is_err());
+        *flight.result.lock().unwrap() = Some(Ok(AnalysisResolution {
+            json: final_value,
+            profile: "new".into(),
+            artifacts: vec![],
+        }));
+        flight.ready.notify_all();
+        assert_eq!(
+            waiter.join().unwrap().unwrap().json["formats"][0]["height"],
+            1080
+        );
+    }
+
+    #[test]
+    fn cancelled_waiter_does_not_get_late_first_usable_progress() {
+        let flight = Arc::new(InFlight {
+            first_usable: FirstUsable::default(),
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+            consumers: AtomicUsize::new(1),
+            cancelled: Arc::new(AtomicBool::new(true)),
+        });
+        flight
+            .first_usable
+            .publish(
+                super::super::analysis::first_usable_preview(&usable_progress_fixture(720))
+                    .unwrap(),
+            )
+            .unwrap();
+        let result = wait_for_shared_analysis(
+            &flight,
+            None,
+            Some(Box::new(|_| panic!("cancelled progress emitted"))),
+        );
+        assert_eq!(result.err().as_deref(), Some("preparation_cancelled"));
+    }
+
+    #[test]
+    fn first_usable_is_not_replaced_by_later_higher_unusable_raw_metadata() {
+        let current = usable_progress_fixture(720);
+        let mut broken = usable_progress_fixture(2160);
+        broken["formats"][0].as_object_mut().unwrap().remove("url");
+        broken["formats"][1].as_object_mut().unwrap().remove("url");
+        assert!(!prefer_analysis_candidate(&current, &broken));
+        assert!(prefer_analysis_candidate(&broken, &current));
+        assert!(prefer_analysis_candidate(
+            &current,
+            &usable_progress_fixture(1080)
+        ));
+        let mut drm = usable_progress_fixture(2160);
+        drm["has_drm"] = serde_json::json!(true);
+        assert!(!prefer_analysis_candidate(&current, &drm));
+    }
+
+    #[test]
+    fn analysis_joint_runtime_preflight_error_stops_before_any_spawn_or_progress() {
+        let flight = Arc::new(InFlight {
+            first_usable: FirstUsable::default(),
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+            consumers: AtomicUsize::new(1),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        });
+        let parsed = Url::parse("https://www.youtube.com/watch?v=synthetic").unwrap();
+        let mut verified = 0;
+        let result = resolve_analysis_uncached_using(
+            &parsed,
+            MediaSessionOptions::default(),
+            None,
+            &flight,
+            || {
+                verified += 1;
+                Err("verified generation unavailable".into())
+            },
+            |provider, playlist| AnalysisTrace::with_path(None, provider, playlist),
+            None,
+            Some(Box::new(|_| panic!("unverified runtime emitted progress"))),
+        );
+        assert_eq!(verified, 1);
+        assert_eq!(
+            result.err().as_deref(),
+            Some("verified generation unavailable")
+        );
+        assert!(flight.first_usable.get().is_none());
     }
 
     #[test]
@@ -1680,6 +1949,7 @@ mod tests {
     #[test]
     fn four_preview_consumers_share_one_flight() {
         let flight = std::sync::Arc::new(InFlight {
+            first_usable: FirstUsable::default(),
             result: Mutex::new(None),
             ready: Condvar::new(),
             consumers: AtomicUsize::new(1),
@@ -1695,6 +1965,7 @@ mod tests {
     #[test]
     fn dropping_one_preview_consumer_keeps_another_active() {
         let flight = std::sync::Arc::new(InFlight {
+            first_usable: FirstUsable::default(),
             result: Mutex::new(None),
             ready: Condvar::new(),
             consumers: AtomicUsize::new(0),
@@ -1768,6 +2039,7 @@ pub(crate) fn qa_real_folder_metadata_trace(
     let parsed = Url::parse(&format!("http://{address}/private-fixture-marker.mp4"))
         .map_err(|e| e.to_string())?;
     let flight = Arc::new(InFlight {
+        first_usable: FirstUsable::default(),
         result: Mutex::new(None),
         ready: Condvar::new(),
         consumers: AtomicUsize::new(1),
@@ -1778,11 +2050,12 @@ pub(crate) fn qa_real_folder_metadata_trace(
         MediaSessionOptions::default(),
         None,
         &flight,
-        || Ok(binary.to_path_buf()),
+        || Ok((binary.to_path_buf(), Some(deno.to_path_buf()))),
         |provider, playlist| {
             AnalysisTrace::with_path(Some(output.to_path_buf()), provider, playlist)
         },
         Some(deno),
+        None,
     );
     stop.store(true, Ordering::SeqCst);
     server

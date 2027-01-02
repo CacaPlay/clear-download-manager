@@ -59,12 +59,36 @@ pub(crate) async fn analyze_media_url_with_session_for_window(
     use_brave_cookies: bool,
     cookies_path: Option<String>,
     window_label: String,
+    analysis_request_id: Option<u64>,
+    analysis_generation: Option<u64>,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, LocalState>,
 ) -> Result<MediaAnalysisSnapshot, String> {
     let label = window_label.trim().to_string();
+    if label != window.label() {
+        return Err("La ventana de preparación no coincide".into());
+    }
     let operation = current_window_operation(&state.preparation_operations, &label)
         .ok_or_else(|| "La operación de preparación ya no está activa".to_string())?;
+    let observer = analysis_request_id.zip(analysis_generation).map(
+        |(request_id, generation)| -> crate::media::AnalysisProgressCallback {
+            let destination = app.clone();
+            let label = label.clone();
+            let owner = operation.clone();
+            Box::new(move |preview| {
+                if !window_operation_is_cancelled(&owner) {
+                    let _ = destination.emit_to(
+                        label.as_str(),
+                        "media-analysis-first-usable",
+                        serde_json::json!({
+                            "requestId": request_id, "generation": generation, "preview": preview
+                        }),
+                    );
+                }
+            })
+        },
+    );
     tauri::async_runtime::spawn_blocking(move || {
         crate::media::analyze_media_url_with_session_for_window(
             url,
@@ -72,6 +96,7 @@ pub(crate) async fn analyze_media_url_with_session_for_window(
             cookies_path,
             app,
             operation.clone(),
+            observer,
         )
     })
     .await

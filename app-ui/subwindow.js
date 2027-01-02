@@ -1,3 +1,4 @@
+import { acceptFirstUsableAnalysis } from './modules/media/analysis-progress.js';
 import { MEDIA_OUTPUT_OPTIONS, constrainedVideoSelector, videoChoices } from './modules/media/output-options.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
 import { lucideIcon, playlistPrepLogo } from './assets/icons/lucide.js';
@@ -183,6 +184,7 @@ const state = {
   title: '',
   creator: '',
   analysis: null,
+  analysisPreview: null,
   direct: null,
   busy: false,
   phase: 'Preparando enlace…',
@@ -302,7 +304,9 @@ async function invokeMediaAnalysisWithRetry(url, generation = state.sizeGenerati
          url: source,
          useBraveCookies: Boolean(state.sessionConsent),
          cookiesPath: state.cookiesPath || null,
-         windowLabel
+         windowLabel,
+         analysisRequestId: requestId,
+         analysisGeneration: generation
        }, {
          onProgress: progress => {
            if (analysisIsCurrent(requestId, generation)) updateComponentInstallProgress(progress);
@@ -657,6 +661,29 @@ function audioOutputControl(source) {
   </fieldset>`;
 }
 
+// First usable options are real observations, not a final choice list.
+// Keep existing preferences and controls untouched until the final snapshot.
+function analysisProgressMarkup() {
+  const preview = state.analysisPreview;
+  const sourceThumbnail = safeThumbnail(preview.thumbnail);
+  const thumbnail = sourceThumbnail || './assets/brand/clear-download-manager-celeste.webp';
+  const heights = preview.availableVideoHeights.map(height => height + 'p').join(' · ');
+  return `<div class="multimedia-grid" aria-live="polite">
+    <article class="panel media-hero">
+      <div class="media-thumb"><img class="${sourceThumbnail ? '' : 'is-placeholder'}" src="${escapeHtml(thumbnail)}" data-role="thumbnail" data-thumbnail-placeholder="${sourceThumbnail ? '0' : '1'}" alt="" loading="eager" decoding="async"></div>
+      <div class="media-copy">
+        <h2 class="media-title" data-i18n-skip>${escapeHtml(preview.title)}</h2>
+        ${preview.creator ? `<p class="media-meta" data-i18n-skip>${escapeHtml(preview.creator)}</p>` : ''}
+        ${preview.durationLabel ? `<p class="media-meta">${escapeHtml(preview.durationLabel)}</p>` : ''}
+        ${heights ? `<p class="media-meta">${tr('Resoluciones encontradas', 'Resolutions found')}: ${escapeHtml(heights)}</p>` : ''}
+        ${preview.audioAvailable ? `<p class="media-meta">${tr('Audio disponible', 'Audio available')}</p>` : ''}
+        <p class="media-meta" data-role="analysis-progress-status">${tr('Comprobando más calidades…', 'Checking additional qualities…')}</p>
+      </div>
+    </article>
+    <p class="inline-note">${tr('Las opciones de descarga se activarán al terminar la comprobación.', 'Download options will become available when checking finishes.')}</p>
+  </div>`;
+}
+
 function mediaMarkup() {
   const analysis = state.analysis || {};
   const audio = outputModeIsAudio();
@@ -902,7 +929,9 @@ function render() {
     ? httpCompactStateMarkup()
     : state.error
     ? `<section class="state-message"><strong>${escapeHtml(state.error)}</strong><button type="button" class="btn" data-action="retry-analysis">Reintentar análisis</button></section>`
-    : !state.analysis && !state.direct
+    : state.busy && state.analysisPreview && !state.analysis && !state.direct
+      ? analysisProgressMarkup()
+      : !state.analysis && !state.direct
       ? `<section class="state-message">${icon('link')}<h2>Preparar una descarga</h2><p>Pega un enlace multimedia, playlist o archivo directo y pulsa Analizar.</p></section>`
       : isPlaylist ? playlistMarkup() : isDirect ? directMarkup() : mediaMarkup();
   const confirmLabel = isPlaylist ? playlistConfirmLabel() : isDirect ? tr('Iniciar descarga', 'Start download') : tr('Descargar', 'Download');
@@ -910,11 +939,12 @@ function render() {
   if (httpCompact) {
     root.innerHTML = `<section class="app-window http-compact-window" data-window-type="http" aria-labelledby="window-title">${titlebar}<main class="content http-compact-content"><h1 id="window-title" class="visually-hidden">${title}</h1>${body}</main></section>`;
   } else {
-    const footerStatus = state.busy ? tr('Analizando contenido', 'Analyzing content')
+    const footerStatus = state.busy && state.analysisPreview ? tr('Comprobando más calidades…', 'Checking additional qualities…')
+      : state.busy ? tr('Analizando contenido', 'Analyzing content')
       : state.error ? tr('No se puede confirmar esta fuente', 'This source cannot be confirmed')
       : isPlaylist && state.analysis ? playlistFooterStatus()
       : tr('Listo para confirmar', 'Ready to confirm');
-    root.innerHTML = `<section class="app-window" data-window-type="${isPlaylist ? 'playlist' : 'multimedia'}" aria-labelledby="window-title">${titlebar}<h1 id="window-title" class="visually-hidden">${title}</h1><form class="url-row" data-role="source-form"><div>${platformLogo(state.source)}</div><input class="url-input" data-role="url" value="${escapeHtml(state.source)}" placeholder="Pega un enlace multimedia, playlist o archivo directo" aria-label="Enlace de descarga"><button type="submit" class="btn" data-action="analyze" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Analizando…' : 'Analizar'}</button></form><main class="content" style="position:relative">${body}<div class="loading-overlay" data-role="loading-overlay" ${state.busy ? '' : 'hidden'}><div class="loading-card">${state.componentProgress ? renderOptionalComponentProgress(state.componentProgress) : `<div class="spinner"></div><strong data-role="loading-title">${escapeHtml(state.phase)}</strong><span data-role="loading-detail">Espera a que termine el análisis para confirmar la descarga.</span>`}</div></div></main><footer class="footer"><div class="status"><span class="status-dot"></span><span data-role="footer-status">${escapeHtml(footerStatus)}</span></div><div class="actions"><button type="button" class="btn" data-action="close">${tr('Cancelar', 'Cancel')}</button><button type="button" class="btn primary strong" data-action="download" ${confirmBlocked ? 'disabled' : ''}>${confirmLabel}</button></div></footer></section>`;
+    root.innerHTML = `<section class="app-window" data-window-type="${isPlaylist ? 'playlist' : 'multimedia'}" aria-labelledby="window-title">${titlebar}<h1 id="window-title" class="visually-hidden">${title}</h1><form class="url-row" data-role="source-form"><div>${platformLogo(state.source)}</div><input class="url-input" data-role="url" value="${escapeHtml(state.source)}" placeholder="Pega un enlace multimedia, playlist o archivo directo" aria-label="Enlace de descarga"><button type="submit" class="btn" data-action="analyze" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Analizando…' : 'Analizar'}</button></form><main class="content" style="position:relative">${body}<div class="loading-overlay" data-role="loading-overlay" ${state.busy && !state.analysisPreview ? '' : 'hidden'}><div class="loading-card">${state.componentProgress ? renderOptionalComponentProgress(state.componentProgress) : `<div class="spinner"></div><strong data-role="loading-title">${escapeHtml(state.phase)}</strong><span data-role="loading-detail">Espera a que termine el análisis para confirmar la descarga.</span>`}</div></div></main><footer class="footer"><div class="status"><span class="status-dot"></span><span data-role="footer-status">${escapeHtml(footerStatus)}</span></div><div class="actions"><button type="button" class="btn" data-action="close">${tr('Cancelar', 'Cancel')}</button><button type="button" class="btn primary strong" data-action="download" ${confirmBlocked ? 'disabled' : ''}>${confirmLabel}</button></div></footer></section>`;
   }
   // HTTP and multimedia renderers share the same runtime catalog.  Applying
   // it after either branch prevents compact HTTP states from retaining the
@@ -1079,6 +1109,7 @@ function preparationErrorKind(error) {
 }
 
 function recordPreparationError(error, source) {
+  state.analysisPreview = null;
   state.errorKind = preparationErrorKind(error);
   state.focusHttpError = true;
   state.error = friendlyAnalysisError(error, source);
@@ -1117,6 +1148,7 @@ function normalizeDirectInspection(result) {
     descriptor: directFileDescriptor(filename, result?.content_type || '')
   };
   state.analysis = null;
+  state.analysisPreview = null;
   state.kind = 'direct';
   if (!state.filenameTouched) state.filename = '';
 }
@@ -1135,6 +1167,7 @@ async function analyzeSource() {
   state.focusHttpError = false;
   state.componentProgress = null;
   state.analysis = null;
+  state.analysisPreview = null;
   state.direct = null;
   state.playlistFilter = '';
   state.playlistFolder = '';
@@ -1164,6 +1197,7 @@ async function analyzeSource() {
         : tr('Resolviendo metadatos multimedia…', 'Resolving media metadata…');
       const media = await invokeMediaAnalysisWithRetry(inspected?.normalized_url || source, generation, requestId);
       if (!analysisIsCurrent(requestId, generation)) return;
+      state.analysisPreview = null;
       state.analysis = media;
       state.kind = media?.kind === 'playlist' ? 'playlist' : 'media';
       state.title = String(media?.title || 'Contenido multimedia');
@@ -1477,10 +1511,26 @@ window.addEventListener('beforeunload', () => {
   state.sizeQueue = [];
   state.listController?.abort();
   abortController.abort();
+  unlistenFirstUsableAnalysis?.();
 }, { once: true });
+
+let unlistenFirstUsableAnalysis;
+async function bindFirstUsableAnalysis() {
+  const listen = window.__TAURI__?.event?.listen;
+  if (typeof listen !== 'function' || isHttpPreparation) return;
+  try {
+    const unlisten = await listen('media-analysis-first-usable', ({ payload }) => {
+      if (analysisIsCurrent(payload?.requestId, payload?.generation)
+        && acceptFirstUsableAnalysis(state, payload)) render();
+    });
+    if (state.closeRequested) unlisten();
+    else unlistenFirstUsableAnalysis = unlisten;
+  } catch { /* final snapshot remains the fallback */ }
+}
 
 async function bootstrap() {
   void bindDestinationPickerState();
+  await Promise.race([bindFirstUsableAnalysis(), new Promise(resolve => window.setTimeout(resolve, 500))]);
   try {
     const [languages, preference] = await Promise.all([
       invoke('get_system_ui_languages').catch(() => null),
