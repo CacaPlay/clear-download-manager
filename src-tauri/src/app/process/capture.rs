@@ -111,8 +111,8 @@ impl CapturedChild {
             command.process_group(0);
         }
         #[cfg(windows)]
-        let job = CaptureJob::new()
-            .map_err(|_| format!("No se pudo aislar el proceso de {context}"))?;
+        let job =
+            CaptureJob::new().map_err(|_| format!("No se pudo aislar el proceso de {context}"))?;
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = command
             .spawn()
@@ -323,7 +323,10 @@ fn classify_pipe_read(result: io::Result<usize>) -> io::Result<PipeRead> {
         Ok(0) => Ok(PipeRead::Eof),
         Ok(count) => Ok(PipeRead::Bytes(count)),
         Err(error)
-            if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) =>
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
         {
             Ok(PipeRead::Pending)
         }
@@ -477,9 +480,7 @@ where
             // Preserve the exact cancellation sentinel expected by the
             // frontend/resolver. Other failures report a reap that could
             // not be confirmed; no successful output can escape here.
-            if !reaped
-                && !matches!(error.as_str(), "search_cancelled" | "preparation_cancelled")
-            {
+            if !reaped && !matches!(error.as_str(), "search_cancelled" | "preparation_cancelled") {
                 return Err(format!(
                     "{error}; no se confirmó la terminación del proceso externo"
                 ));
@@ -621,12 +622,9 @@ mod tests {
             ("stdout-overflow", "salida"),
             ("stderr-overflow", "diagnóstico"),
         ] {
-            let error = capture_fixture(
-                &mut fixture_command(mode),
-                limits,
-                Duration::from_secs(10),
-            )
-            .unwrap_err();
+            let error =
+                capture_fixture(&mut fixture_command(mode), limits, Duration::from_secs(10))
+                    .unwrap_err();
             assert!(
                 error.contains(&format!("superó el límite de {stream}")),
                 "{error}"

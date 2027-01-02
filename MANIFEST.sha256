@@ -300,7 +300,7 @@ a5a3b326fd65808a2a423b0107570b3416e3b0555b7f61d3edf6d1ca0e33660c  docs/audits/20
 a731e2cf70dd90bcb1389f65205a7e80b74af8b409cd229733f797f3cec92be8  docs/audits/cdm-1.1.0-test-acceptance.md
 f8a0b2f5b8ebbf2b68120534446a6da8c669ad7cf73bc9d96da02ef70ef93ef2  docs/audits/cdm-2027-01-01-integrity.md
 8e01e806463c1df0e34736e9b8b8d8cb30ca253ce7137c634e78bb344bba06b6  docs/audits/cdm-linux-test-acceptance.md
-fb4eb999115734d49f1d4029b15ae4c458e6518c20e6f014a07e02a10a30931a  docs/audits/finite-capture-review-20270102.md
+92f5c3580192b6962492ffe47f87d7de1e99eb2a1aa45beff6d26f69a2c39bb7  docs/audits/finite-capture-review-20270102.md
 4b3a752f6935bcec2917cf439e9a883d8b8a9c28d0bc7a9105b8ad962aedcc45  docs/audits/media-analysis-exact-choice-20270101.md
 7d13e615c6830b59a85cae7787ae27f93546b8d1bd9ea466df7cf388d93900cb  docs/audits/media-folder-candidate/files-sha256.txt
 c22c6da7d6b908f2d0ed00bec2c495d9ac9fae27dd111d53e650646342d5923a  docs/audits/media-folder-candidate/INTEGRATED-QA.md
@@ -770,8 +770,8 @@ da6cdf5bef01b74bd5357e6f37f6f91ebd45be89d34af3f606f5c00d775f3682  src-tauri/reso
 a8ca9ca108ccd655927d2dd89b30e480d63e6bb1f16f690ee9c425a6fc806f2d  src-tauri/src/app/bootstrap.rs
 9cbda6943348488c0044a2b8f7678a3a440af0b4927971c738c2a7fd6a64a639  src-tauri/src/app/mod.rs
 bb40bc04364f61e0d9c50d7be306d84880cceb01c335e41a05f22acddc14a42f  src-tauri/src/app/network.rs
-60de103228f0bf587a57febd0bb99cb6880fbadb2e43fd11f8adf6643a111f0f  src-tauri/src/app/process/capture.rs
-46df5e60139b4e596845c696369b99fec176a6b7bf3f39db86414cbdf73f8485  src-tauri/src/app/process.rs
+5146f9f97012322f352069af45d9d7e8a1553c101a32c0357627fd36a6946f15  src-tauri/src/app/process/capture.rs
+55c715fd6ed9e8aa0b786c043ce14072f5df5c1644c7febf3148fcadb5dda88c  src-tauri/src/app/process.rs
 8a2516cc4b3b2480969e072c2f81824251838b8e614486c8e20ebf2c680d9b10  src-tauri/src/app/runtime.rs
 fb61da10c81ed0daef7888b860587d0d86ae337e9853d1c95542afe0fc4b039b  src-tauri/src/app/state.rs
 423e2388d588a71f6da7a9e283488b71c0f6db85e31e4d7f5a1f576dbfb6de48  src-tauri/src/catalog_tooling.rs
@@ -847,7 +847,7 @@ c5b784dc7e30327c791abcd93b4ad5161e258565f2315e517dd2dde576c48445  src-tauri/src/
 f3722c59315846e80a60a31acbe8a96230c7ea10fd93d75a842b329b0acccb1a  src-tauri/src/media/resolver/analysis_trace.rs
 ad3f98a9d2270302a329fa6958a5a796c0d12ffdb5611d486961309ee09f2138  src-tauri/src/media/resolver/first_usable_progress.rs
 8dc37f20196682026b1c428fa3de3ee850c00e03278d25703b67b41b6075709a  src-tauri/src/media/resolver.rs
-b0d7f3dbeb904469583ca2976472df37c9ec3c52899af39681592f0a2a9bf94f  src-tauri/src/media/search.rs
+887d03e3e22c8830aa73ad1de496c3512c9c5c72fa5b71f00192230740974a25  src-tauri/src/media/search.rs
 a1ef3b2fae0e4b84712ee0454432999bcfaa6f3349e03ab1e2f311ed2655f05a  src-tauri/src/media/session.rs
 dbdd1c4faa04c83ec9737e925cbf8350c3803b725d55b4b91df9bc4ca7926724  src-tauri/src/no_update_manager.rs
 56ff152c6e0c8c02fc0af13379a786577495625a3b3772298470b18fd38dc18c  src-tauri/src/priority.rs
