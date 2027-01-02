@@ -923,6 +923,7 @@ fn refresh_media_info(
     let output = super::command_output_with_timeout_cancelable(
         &mut command,
         Duration::from_secs(90),
+        crate::CaptureLimits::MEDIA,
         "la renovación del enlace multimedia",
         || {
             connection

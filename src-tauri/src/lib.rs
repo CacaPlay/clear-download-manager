@@ -34,7 +34,7 @@ pub(crate) use app::network::{
 pub(crate) use app::process::{
     background_command, command_output_with_timeout, command_output_with_timeout_cancelable,
     command_output_with_timeout_cancelable_owned, external_processes_active,
-    register_external_process, terminate_external_processes, ExternalProcessKind,
+    register_external_process, terminate_external_processes, CaptureLimits, ExternalProcessKind,
     ExternalProcessRegistry,
 };
 pub(crate) use app::runtime::{

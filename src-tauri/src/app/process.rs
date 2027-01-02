@@ -1,8 +1,7 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    io::{BufReader, Read},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     sync::{atomic::Ordering, Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -119,29 +118,49 @@ pub(crate) fn background_command(program: impl AsRef<OsStr>) -> Command {
     Command::new(program)
 }
 
+mod capture;
+use capture::capture_finite_command_output;
+pub(crate) use capture::CaptureLimits;
+
 pub(crate) fn command_output_with_timeout(
     command: &mut Command,
     timeout: Duration,
     context: &str,
 ) -> Result<Output, String> {
-    command_output_with_timeout_cancelable_owned(command, timeout, context, || false, None)
+    command_output_with_timeout_cancelable_owned(
+        command,
+        timeout,
+        CaptureLimits::TOOL,
+        context,
+        || false,
+        None,
+    )
 }
 
 pub(crate) fn command_output_with_timeout_cancelable<F>(
     command: &mut Command,
     timeout: Duration,
+    limits: CaptureLimits,
     context: &str,
     is_cancelled: F,
 ) -> Result<Output, String>
 where
     F: Fn() -> bool,
 {
-    command_output_with_timeout_cancelable_owned(command, timeout, context, is_cancelled, None)
+    command_output_with_timeout_cancelable_owned(
+        command,
+        timeout,
+        limits,
+        context,
+        is_cancelled,
+        None,
+    )
 }
 
 pub(crate) fn command_output_with_timeout_cancelable_owned<F>(
     command: &mut Command,
     timeout: Duration,
+    limits: CaptureLimits,
     context: &str,
     is_cancelled: F,
     owner: Option<&Arc<WindowOperation>>,
@@ -149,81 +168,30 @@ pub(crate) fn command_output_with_timeout_cancelable_owned<F>(
 where
     F: Fn() -> bool,
 {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("No se pudo iniciar {context}: {error}"))?;
-    let _owned_process = if let Some(owner) = owner {
-        match register_window_process(owner, child.id()) {
-            Ok(guard) => Some(guard),
-            Err(_) => {
-                kill_process_tree(child.id());
-                let _ = child.wait();
-                return Err("preparation_cancelled".into());
-            }
-        }
-    } else {
-        None
-    };
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| format!("No se pudo leer la salida de {context}"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| format!("No se pudo leer el diagnóstico de {context}"))?;
-    let stdout_reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = BufReader::new(stdout).read_to_end(&mut bytes);
-        bytes
-    });
-    let stderr_reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = BufReader::new(stderr).read_to_end(&mut bytes);
-        bytes
-    });
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            break status;
-        }
-        if is_cancelled()
-            || owner.is_some_and(|operation| operation.cancelled.load(Ordering::SeqCst))
-        {
-            if owner.is_some() {
-                kill_process_tree(child.id());
+    capture_finite_command_output(
+        command,
+        Some(timeout),
+        limits,
+        context,
+        || {
+            if is_cancelled()
+                || owner.is_some_and(|operation| operation.cancelled.load(Ordering::SeqCst))
+            {
+                Some(if owner.is_some() {
+                    "preparation_cancelled"
+                } else {
+                    "search_cancelled"
+                })
             } else {
-                let _ = child.kill();
+                None
             }
-            let _ = child.wait();
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
-            return Err(if owner.is_some() {
-                "preparation_cancelled"
-            } else {
-                "search_cancelled"
-            }
-            .into());
-        }
-        if started.elapsed() >= timeout {
-            if owner.is_some() {
-                kill_process_tree(child.id());
-            } else {
-                let _ = child.kill();
-            }
-            let _ = child.wait();
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
-            return Err(format!(
-                "{context} tardó demasiado y se canceló para evitar una carga infinita"
-            ));
-        }
-        thread::sleep(Duration::from_millis(90));
-    };
-    Ok(Output {
-        status,
-        stdout: stdout_reader.join().unwrap_or_default(),
-        stderr: stderr_reader.join().unwrap_or_default(),
-    })
+        },
+        |pid| match owner {
+            Some(owner) => register_window_process(owner, pid)
+                .map(Some)
+                .map_err(|_| "preparation_cancelled".into()),
+            None => Ok(None),
+        },
+    )
 }
+
