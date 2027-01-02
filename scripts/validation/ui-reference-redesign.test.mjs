@@ -15,6 +15,7 @@ const settingsCss = await readFile(new URL('../../app-ui/modules/settings/styles
 const appearanceCss = await readFile(new URL('../../app-ui/modules/appearance/styles.css', import.meta.url), 'utf8');
 const baseCss = await readFile(new URL('../../app-ui/download-manager/styles/01-base.css', import.meta.url), 'utf8');
 const componentCss = await readFile(new URL('../../app-ui/download-manager/styles/03-components.css', import.meta.url), 'utf8');
+const headerCss = await readFile(new URL('../../app-ui/download-manager/styles/workspace-refinement.css', import.meta.url), 'utf8');
 const legacyToolbarCss = await readFile(new URL('../../app-ui/download-manager/styles/06-legacy-order.css', import.meta.url), 'utf8');
 const overrideCss = await readFile(new URL('../../app-ui/download-manager/styles/05-overrides.css', import.meta.url), 'utf8');
 const subwindowCss = await readFile(new URL('../../app-ui/subwindow.css', import.meta.url), 'utf8');
@@ -305,11 +306,11 @@ test('Download toolbar groups creation actions and exposes sort, all, select and
   assert.match(componentCss, /dm-add-dropdown \.dm-helper-chips button > \.dm-playlist-logo/);
   assert.match(html, /data-dm-sort-select/);
   assert.match(html, /data-dm-toggle="inspector"/);
-  const dividerAt = html.indexOf('dm-toolbar-divider');
   const categoryAt = html.indexOf('data-dm-category-toggle');
   const selectionAt = html.indexOf('data-dm-selection-toggle');
   const sortAt = html.indexOf('data-dm-sort-select');
-  assert.ok(categoryAt < dividerAt && dividerAt < selectionAt && selectionAt < sortAt);
+  assert.ok(categoryAt < selectionAt && selectionAt < sortAt);
+  assert.doesNotMatch(html, /dm-toolbar-divider/);
   const selectedHtml = downloadToolbarMarkup({
     jobs: [], preferences: { category: 'all', sortOrder: 'newest' }, selectionMode: true,
     selectedJobIds: new Set(), addMenuOpen: false, categoryMenuOpen: false,
@@ -351,9 +352,10 @@ test('Download toolbar groups creation actions and exposes sort, all, select and
   assert.match(componentCss, /dm-progress-wrap\s*\{[^}]*max-width:\s*none !important;[^}]*margin-left:\s*0 !important/s);
   assert.equal(translate('en', 'Ninguna'), 'None');
   assert.match(englishSelectedHtml, /aria-label="Change selected priority"/);
-  assert.match(html, /dm-toolbar-divider/);
-  assert.match(componentCss, /dm-zen-head-actions \.dm-compact-stats[\s\S]{0,240}grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/);
-  assert.match(componentCss, /\.dm-zen-secondary-row \.dm-add-menu-toggle[\s\S]{0,1500}min-height: 2\.5rem !important/);
+  assert.doesNotMatch(html, /dm-toolbar-divider/);
+  assert.match(headerCss, /\.dm-zen-top \.dm-compact-stats\s*\{[^}]*grid-template-columns:\s*minmax\(2\.4rem, \.7fr\) minmax\(4\.05rem, 1\.1fr\) minmax\(4\.8rem, 1\.4fr\)/);
+  assert.match(headerCss, /\.dm-compact-stats > span\s*\{[^}]*border:\s*0 !important/);
+  assert.match(componentCss, /\.dm-zen-secondary-row \.dm-add-menu-toggle[\s\S]{0,1500}min-height: 2\.25rem !important/);
 });
 
 test('supplied two-tone image icons replace the Settings rail and download-entry glyphs', async () => {
@@ -513,7 +515,7 @@ test('selection toolbar keeps its controls on one line at the reference width an
   assert.match(componentCss, /@media \(min-width: 1100px\) and \(max-width: 1180px\)\s*\{[\s\S]*?\.dm-zen-secondary-row\s*\{[^}]*flex-wrap:\s*nowrap !important/s);
   assert.match(componentCss, /@media \(min-width: 1100px\) and \(max-width: 1180px\)[\s\S]*?\.dm-selection-tools\s*\{[^}]*flex-wrap:\s*nowrap !important/s);
   assert.match(componentCss, /@media \(min-width: 1100px\) and \(max-width: 1180px\)[\s\S]*?\.dm-details-toggle\s*\{[^}]*margin-left:\s*auto !important/s);
-  assert.match(componentCss, /@media \(min-width: 821px\) and \(max-width: 1099px\)[\s\S]*?\.dm-zen-secondary-row:has\(\.dm-selection-tools\) > \.dm-toolbar-divider\s*\{[^}]*flex:\s*0 0 100% !important/s);
+  assert.match(componentCss, /@media \(min-width: 821px\) and \(max-width: 1099px\)[\s\S]*?\.dm-zen-secondary-row:has\(\.dm-selection-tools\) > \.dm-zen-toolbar-actions\s*\{[^}]*flex:\s*1 1 100% !important/s);
 });
 
 test('bulk select label stays short and localized after selecting a row', () => {

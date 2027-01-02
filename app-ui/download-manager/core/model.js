@@ -99,7 +99,8 @@ export function loadDownloadManagerPreferences() {
         accent: legacy.accent,
         success: legacy.success,
         warning: legacy.warning,
-        danger: legacy.danger
+        danger: legacy.danger,
+        sidebarCollapsed: legacy.sidebarCollapsed
       };
       migrated = true;
     }
@@ -110,7 +111,7 @@ export function loadDownloadManagerPreferences() {
   const iconAndProgressMigration = Number(stored.appearanceRevision || 0) < APPEARANCE_REVISION;
   if (phase19Migration) {
     stored.layout = 'zen-sidebar';
-    stored.sidebarCollapsed = true;
+    if (typeof stored.sidebarCollapsed !== 'boolean') stored.sidebarCollapsed = DEFAULT_DOWNLOAD_MANAGER_PREFERENCES.sidebarCollapsed;
     stored.inspectorCollapsed = true;
     stored.uiScale = Math.round(Math.max(70, Math.min(150, Number(stored.uiScale || 125))) / 5) * 5;
     stored.textScale = Math.round(Math.max(100, Math.min(140, Number(stored.textScale || 120))) / 5) * 5;
@@ -175,7 +176,7 @@ export function normalizePreferences(value = {}) {
     iconColorMode: ICON_COLOR_MODES.includes(String(value.iconColorMode || '')) ? String(value.iconColorMode) : DEFAULT_DOWNLOAD_MANAGER_PREFERENCES.iconColorMode,
     iconColor: hex.test(String(value.iconColor || '')) ? value.iconColor : DEFAULT_DOWNLOAD_MANAGER_PREFERENCES.iconColor,
     selectedJobId: Number.isFinite(Number(value.selectedJobId)) ? Number(value.selectedJobId) : null,
-    sidebarCollapsed: Boolean(value.sidebarCollapsed),
+    sidebarCollapsed: typeof value.sidebarCollapsed === 'boolean' ? value.sidebarCollapsed : DEFAULT_DOWNLOAD_MANAGER_PREFERENCES.sidebarCollapsed,
     inspectorCollapsed: Boolean(value.inspectorCollapsed),
     lowerPanelCollapsed: true,
     compactRows: Boolean(value.compactRows),

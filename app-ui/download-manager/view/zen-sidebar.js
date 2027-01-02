@@ -81,7 +81,6 @@ export function downloadToolbarMarkup(context) {
   const visible = Array.isArray(context.visible) ? context.visible : [];
   return `<div class="dm-zen-secondary-row">
     <div class="dm-zen-secondary-actions">${newDownloadMenuMarkup(context)}${categoryOptions(context.jobs || [], context.preferences?.category || 'all', Boolean(context.categoryMenuOpen), context.translate)}</div>
-    <span class="dm-toolbar-divider" aria-hidden="true"></span>
     <div class="dm-zen-toolbar-actions">${selectionControlsMarkup({ ...context, visible })}${sortControlMarkup(context)}<button type="button" class="dm-details-toggle" data-dm-toggle="inspector" title="Mostrar detalles" aria-label="Mostrar detalles">${dmIcon('panel', 18)}</button></div>
   </div>`;
 }

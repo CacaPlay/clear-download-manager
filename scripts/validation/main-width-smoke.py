@@ -35,13 +35,13 @@ with running_server(handler) as server, sync_playwright() as p:
     page = browser.new_page(reduced_motion='reduce')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(origin + '/') else route.abort())
     page.route(origin + '/width-fixture', lambda route: route.fulfill(
-        content_type='text/html', body='<!doctype html><html><body></body></html>'))
+        content_type='text/html', body='<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/app-ui/styles.css"></head><body></body></html>'))
     page.goto(origin + '/width-fixture')
     page.evaluate("""async () => {
       const {renderDownloadManager,bindDownloadManager} = await import('/app-ui/download-manager/index.js');
       const {localizeDom} = await import('/app-ui/modules/i18n/runtime.js');
       const {saveLocale} = await import('/app-ui/modules/i18n/index.js');
-      document.body.innerHTML = '<link rel="stylesheet" href="/app-ui/styles.css"><div id="app" style="height:100vh"></div>';
+      document.body.innerHTML = '<div id="app" style="height:100vh"></div>';
       const job = {id:1, title:'Long example title with enough characters to verify that widening the window reveals much more of the original download name',status:'completed',kind:'video', downloaded_bytes:500,total_bytes:500};
       const processing = {id:2,title:'Processing sample',status:'running',stage:'Convirtiendo',kind:'video',downloaded_bytes:0};
       const context = {snapshot:{jobs:[job, processing]},locale:'es',appearance:{theme:'dark'},
@@ -61,7 +61,6 @@ with running_server(handler) as server, sync_playwright() as p:
       };
       draw();
     }""")
-    page.locator('[data-dm-nav-toggle]').click()
     assert page.locator('.dm-zen-nav').evaluate('(nav) => !nav.classList.contains("is-collapsed")')
     for theme, locale, text_scale in (('dark', 'es', 100), ('light', 'en', 100), ('light', 'es', 120)):
         title_widths = []
@@ -88,9 +87,13 @@ with running_server(handler) as server, sync_playwright() as p:
             field = page.locator('.dm-unified-input-wrap').bounding_box()
             action = page.locator('[data-dm-unified-submit]').bounding_box()
             assert page.locator('[data-dm-unified-submit]').inner_text().strip() == ('Analyze' if locale == 'en' else 'Analizar'), (theme, width, locale, page.locator('[data-dm-unified-submit]').inner_text())
-            assert field and action and action['x'] - (field['x'] + field['width']) >= 5, (theme, width, 'button gap')
+            group = page.locator('.dm-unified-controls').bounding_box()
+            assert field and action and group
+            assert 2 <= action['x'] - (field['x'] + field['width']) <= 6, (theme, width, 'inset button separation')
+            assert group['x'] <= field['x'] and action['x'] + action['width'] <= group['x'] + group['width'], (theme, width, 'integrated search group')
             assert abs(field['height'] - action['height']) <= 2, (theme, width, 'button height')
             search.fill('anime amv')
+            page.locator('.dm-unified-suggestions').wait_for(state='visible', timeout=3000)
             bar = page.locator('.dm-zen-top').bounding_box(timeout=2500)
             results = page.locator('.dm-unified-suggestions').bounding_box(timeout=2500)
             assert results and bar

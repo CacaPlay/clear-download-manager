@@ -154,6 +154,7 @@
     "check:ui-reference-v3": "node scripts/validation/phase32_ui_reference_v3.mjs",
     "check:phase13:subwindows": "node scripts/validation/phase13_subwindows.mjs",
     "check:phase13:tauri-smoke": "node scripts/validation/phase13_tauri_subwindow_smoke.mjs",
+    "check:main-header": "python scripts/validation/main-header-navigation-layout.py",
     "check:ui-v5": "node scripts/validation/ui-v5-structural-gate.mjs",
     "check:ui-v5:parity": "python scripts/validation/ui-v5-browser-harness.py",
     "check:ui-v5:performance": "python scripts/validation/ui-v5-playlist-performance.py",
@@ -161,7 +162,7 @@
     "check:subwindows:interaction": "python scripts/validation/phase34_subwindow_interaction.py",
     "check:pre2i-stabilization": "node scripts/validation/pre2i-stabilization.mjs && python scripts/validation/pre2i_player_interaction.py",
     "test:optional-component-flow": "node --test scripts/validation/optional-component-install.test.mjs scripts/validation/app-complements-navigation.test.mjs scripts/validation/component-install-command-async.test.mjs",
-    "test:ui-v1.0.0": "node --test scripts/validation/ui-v1.0.0-assets.test.mjs scripts/validation/ui-v1.0.0-theme-motion.test.mjs scripts/validation/update-discovery.test.mjs scripts/validation/update-notice.test.mjs scripts/validation/v1-settings-reset.test.mjs"
+    "test:ui-v1.0.0": "node --test scripts/validation/ui-v1.0.0-assets.test.mjs scripts/validation/ui-v1.0.0-theme-motion.test.mjs scripts/validation/update-discovery.test.mjs scripts/validation/update-notice.test.mjs scripts/validation/v1-settings-reset.test.mjs scripts/validation/navigation-preference.test.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.5",

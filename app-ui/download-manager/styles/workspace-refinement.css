@@ -8,39 +8,123 @@
   scrollbar-gutter: auto;
 }
 
-#app .dm-host .dm-unified-controls {
+/* Main header: one search control with an inset primary action, one quiet
+   summary group and compact secondary controls. The real main width (not the
+   window width) determines how much room stats can occupy. */
+#app .dm-host .dm-zen-top {
+  container: cdm-header / inline-size;
+  row-gap: .4rem !important;
+}
+#app .dm-host .dm-zen-top .dm-unified-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: .5rem;
+  gap: .2rem;
   min-width: 0;
+  min-height: 2.85rem;
+  height: 2.85rem;
+  padding: 3px;
+  border: 1px solid var(--dm-border);
+  border-radius: .75rem;
+  background: var(--dm-surface);
 }
-#app .dm-host .dm-unified-input-wrap {
-  grid-template-columns: auto minmax(0, 1fr) auto !important;
-  padding-block: 0 !important;
-  padding-inline-end: .375rem !important;
-  overflow: hidden;
-  box-shadow: none !important;
+#app .dm-host .dm-zen-top .dm-unified-controls:focus-within {
+  border-color: var(--dm-accent-detail);
 }
-#app .dm-host .dm-unified-input-wrap:has(input:focus) {
-  border-color: var(--dm-accent-detail) !important;
-}
-#app .dm-host .dm-unified-input-wrap:has(input:focus-visible) {
+#app .dm-host .dm-zen-top .dm-unified-controls:has(input:focus-visible) {
   outline: 1px solid var(--dm-accent-detail);
   outline-offset: 1px;
 }
-#app .dm-host .dm-unified-controls > .dm-unified-submit {
+#app .dm-host .dm-zen-top .dm-unified-input-wrap {
+  grid-template-columns: auto minmax(0, 1fr) auto !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 0 .375rem 0 .55rem !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  overflow: hidden;
+}
+#app .dm-host .dm-zen-top .dm-unified-input-wrap input {
+  font-size: calc(.98rem * var(--dm-text-scale, 1)) !important;
+  font-weight: 500 !important;
+}
+#app .dm-host .dm-zen-top .dm-unified-input-wrap input::placeholder {
+  font-weight: 450 !important;
+}
+#app .dm-host .dm-zen-top .dm-unified-input-wrap > svg { width: 20px; height: 20px; }
+#app .dm-host .dm-zen-top .dm-unified-controls > .dm-unified-submit {
   align-self: stretch;
   height: auto !important;
+  min-height: 0 !important;
   min-width: 0 !important;
   width: auto !important;
   margin: 0 !important;
-  padding-inline: clamp(.65rem, 1.3vw, 1.125rem) !important;
-  border-radius: .75rem !important;
+  padding-inline: .8rem !important;
+  border-radius: .5rem !important;
   box-shadow: none !important;
 }
-#app .dm-host .dm-unified-controls > .dm-unified-submit span {
+#app .dm-host .dm-zen-top .dm-unified-controls > .dm-unified-submit span {
   display: inline !important;
   white-space: nowrap;
+}
+@media (min-width: 821px) {
+  #app .dm-host.dm-host.dm-host .dm-zen-top .dm-zen-head-actions {
+    width: 13rem !important;
+    min-width: 13rem !important;
+    flex: 0 0 13rem !important;
+  }
+  #app .dm-host.dm-host.dm-host .dm-zen-top .dm-compact-stats {
+    grid-template-columns: minmax(2.4rem, .7fr) minmax(4.05rem, 1.1fr) minmax(4.8rem, 1.4fr) !important;
+    border-radius: .75rem;
+    box-shadow: none;
+    background: var(--dm-surface);
+    padding-inline: .16rem;
+  }
+  #app .dm-host.dm-host.dm-host .dm-zen-top .dm-compact-stats > span {
+    border: 0 !important;
+    padding: .18rem .1rem !important;
+    gap: .1rem;
+  }
+  #app .dm-host.dm-host.dm-host .dm-zen-top .dm-compact-stats small {
+    font-size: .62rem !important;
+  }
+  #app .dm-host.dm-host.dm-host .dm-zen-top .dm-compact-stats strong {
+    font-size: .81rem !important;
+  }
+  @container cdm-header (max-width: 720px) {
+    #app .dm-host.dm-host.dm-host .dm-zen-top .dm-zen-head-actions {
+      width: 11.8rem !important;
+      min-width: 11.8rem !important;
+      flex-basis: 11.8rem !important;
+    }
+  }
+}
+#app .dm-host.dm-host.dm-host .dm-zen-top .dm-zen-secondary-row,
+#app .dm-host.dm-host.dm-host .dm-zen-top .dm-zen-secondary-actions,
+#app .dm-host.dm-host.dm-host .dm-zen-top .dm-zen-toolbar-actions {
+  min-height: 2.4rem !important;
+  padding-top: 0;
+}
+/* Let the two ordinary action groups share one line whenever their
+   actual content fits. Bulk-selection keeps its dedicated wrap rules. */
+#app .dm-host.dm-host.dm-host .dm-zen-top .dm-zen-secondary-row:not(:has(.dm-selection-tools)) > :is(.dm-zen-secondary-actions, .dm-zen-toolbar-actions) {
+  flex: 0 0 auto !important;
+  width: max-content !important;
+  max-width: 100% !important;
+  flex-wrap: wrap !important;
+}
+#app .dm-host.dm-host.dm-host .dm-zen-top .dm-zen-secondary-row:not(:has(.dm-selection-tools)) > .dm-zen-toolbar-actions {
+  margin-left: auto !important;
+  justify-content: flex-end !important;
+}
+#app .dm-host.dm-host.dm-host .dm-zen-top .dm-zen-secondary-row:not(:has(.dm-selection-tools)) .dm-category-control {
+  flex: 0 1 auto !important;
+}
+#app .dm-host.dm-host.dm-host .dm-zen-top .dm-zen-secondary-row .dm-add-menu-toggle {
+  min-width: 0 !important;
+  padding-inline: .64rem !important;
+  gap: .35rem !important;
 }
 .dm-unified-suggestions footer {
   flex-wrap: wrap;
@@ -77,15 +161,15 @@
 .dm-host .dm-source-address code { overflow: hidden; text-overflow: ellipsis; }
 
 @media (forced-colors: active) {
-  #app .dm-host .dm-unified-input-wrap:has(input:focus-visible) { outline-color: Highlight; }
+  #app .dm-host .dm-zen-top .dm-unified-controls:has(input:focus-visible) { outline-color: Highlight; }
 }
 
 /* Keep live progress and text stationary; use the shared timings for feedback. */
-html[data-motion-mode="on"] #app :is(.dm-unified-input-wrap, .dm-torrent-queue td),
-html[data-motion-mode="system"][data-reduced-motion="false"] #app :is(.dm-unified-input-wrap, .dm-torrent-queue td) {
+html[data-motion-mode="on"] #app :is(.dm-unified-controls, .dm-torrent-queue td),
+html[data-motion-mode="system"][data-reduced-motion="false"] #app :is(.dm-unified-controls, .dm-torrent-queue td) {
   transition: background-color var(--motion-duration-fast) var(--motion-ease-standard),
               border-color var(--motion-duration-fast) var(--motion-ease-standard);
 }
 @media (prefers-reduced-motion: reduce) {
-  #app :is(.dm-unified-input-wrap, .dm-torrent-queue td) { transition: none !important; }
+  #app :is(.dm-unified-controls, .dm-torrent-queue td) { transition: none !important; }
 }

@@ -33,7 +33,7 @@ export const DEFAULT_DOWNLOAD_MANAGER_PREFERENCES = Object.freeze({
   danger: DEFAULT_PROGRESS_ERROR_COLOR,
   iconColorMode: DEFAULT_ICON_COLOR_MODE,
   iconColor: DEFAULT_ICON_COLOR,
-  sidebarCollapsed: true,
+  sidebarCollapsed: false,
   inspectorCollapsed: true,
   lowerPanelCollapsed: true,
   compactRows: false,
