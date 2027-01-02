@@ -510,3 +510,241 @@ fn ambiguous_json_oversized_recipe_and_missing_or_wrong_file_are_rejected() {
     let recipe = VerifiedRecipe::parse(&sign_recipe(p, &rk), &proof, &trust, 1500, 0).unwrap();
     assert!(recipe.verify_local_inputs(&temp).is_err());
 }
+
+#[cfg(windows)]
+mod windows_native {
+    use super::*;
+
+    const CHILD: &str = "folder_v3::acquisition_recipe_qa::windows_native::windows_december_reopen_child";
+
+    fn read_ephemeral_key(path: &Path) -> SigningKey {
+        assert_eq!(metadata(path, false).unwrap().len(), 32);
+        let mut seed: [u8; 32] = bounded(path, 32).unwrap().try_into().unwrap();
+        fs::remove_file(path).unwrap();
+        let key = SigningKey::from_bytes(&seed);
+        seed.fill(0);
+        key
+    }
+
+    fn ephemeral_keys(root: &Path) -> (SigningKey, SigningKey, TrustedKeys) {
+        let recipe = read_ephemeral_key(&root.join("recipe-seed.bin"));
+        let proof = read_ephemeral_key(&root.join("proof-seed.bin"));
+        let rp = recipe.verifying_key().to_bytes();
+        let pp = proof.verifying_key().to_bytes();
+        assert_ne!(rp, pp);
+        // Reject known repository production/ordinary QA and public unit-test keys.
+        for public in [rp, pp] {
+            let encoded = STANDARD.encode(public);
+            assert_ne!(encoded, "zysvJaYHVxSS5rFZ8FOdCM29HZVjmANqXE1wQG/RvcY=");
+            assert_ne!(encoded, "VmFFlBFPcTFAsUDbjFQTDJA40vvEHMe9MWfmcCCB2fw=");
+            assert_ne!(public, SigningKey::from_bytes(&[0x63; 32]).verifying_key().to_bytes());
+            assert_ne!(public, SigningKey::from_bytes(&[0x64; 32]).verifying_key().to_bytes());
+            assert_ne!(public, SigningKey::from_bytes(&[0x91; 32]).verifying_key().to_bytes());
+        }
+        let trust = TrustedKeys::from_public_key_bytes([
+            (RECIPE_KEY.into(), rp), (PROOF_KEY.into(), pp),
+        ]).unwrap();
+        (recipe, proof, trust)
+    }
+
+    fn copy_verified(source: &Path, target: &Path, bytes: u64, sha: &str) {
+        let mut input = open_verified_file(source, bytes, sha).unwrap();
+        input.rewind().unwrap();
+        check_dirs(target.parent().unwrap()).unwrap();
+        let mut output = OpenOptions::new().create_new(true).write(true).open(target).unwrap();
+        assert_eq!(hash_reader(&mut input, bytes, &mut output).unwrap(), (bytes, sha.into()));
+        output.sync_all().unwrap();
+    }
+
+    fn flip_first_byte(path: &Path) {
+        let mut file = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let mut byte = [0u8; 1];
+        file.read_exact(&mut byte).unwrap();
+        file.rewind().unwrap();
+        file.write_all(&[byte[0] ^ 1]).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    fn check_builder_receipt(dir: &Path) {
+        let report: serde_json::Value = serde_json::from_slice(
+            &bounded(&dir.join("prepare-report.json"), MAX_PROOF).unwrap()
+        ).unwrap();
+        assert_eq!(report["candidateOnly"], true);
+        assert_eq!(report["distributionApproval"], PENDING);
+        assert_eq!(report["fixtureSignaturesGenerated"], false);
+        assert_eq!(report["notAnActivationProof"], true);
+        assert_eq!(report["upstreamVersion"], "2026.12.12");
+        assert_eq!(report["upstreamFolderSha256"], expected_upstream().folder.sha256);
+        assert_eq!(report["legacyPackageSha256"], expected_support().sha256);
+        assert_eq!(report["compression"], "ZIP_STORED");
+        for sequence in [1, 2] {
+            let e = expected_generation(sequence).unwrap();
+            let row = &report["generations"][sequence as usize - 1];
+            assert_eq!(row["version"], e.version);
+            assert_eq!(row["manifestSha256"], e.manifest_sha256);
+            assert_eq!(row["packageSha256"], e.package_sha256);
+            assert_eq!(row["packageBytes"], 202_153_083u64);
+            assert_eq!(row["files"], 146);
+            assert_eq!(row["installedBytes"], 202_104_092u64);
+            assert_eq!(row["sameEnvironmentByteReproduced"], true);
+        }
+    }
+
+    fn child_public(name: &str) -> [u8; 32] {
+        let raw = std::env::var(name).unwrap();
+        let bytes: [u8; 32] = STANDARD.decode(&raw).unwrap().try_into().unwrap();
+        assert_eq!(STANDARD.encode(bytes), raw);
+        bytes
+    }
+
+    fn launch_version(paths: &Paths, expected: &str) -> io::Result<()> {
+        assert_eq!(expected, "2026.12.12");
+        super::super::tests::launch_folder_version(paths, expected)
+    }
+
+    fn reopen_child(root: &Path, recipe_public: [u8; 32], proof_public: [u8; 32], sequence: u64) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", CHILD, "--nocapture"])
+            .env("CDM_DECEMBER_REOPEN_ROOT", root)
+            .env("CDM_DECEMBER_REOPEN_RECIPE_PUBLIC", STANDARD.encode(recipe_public))
+            .env("CDM_DECEMBER_REOPEN_PROOF_PUBLIC", STANDARD.encode(proof_public))
+            .env("CDM_DECEMBER_REOPEN_SEQUENCE", sequence.to_string())
+            .output().unwrap();
+        assert!(output.status.success(), "independent December reopen failed");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("DECEMBER_NATIVE_CHILD_VERIFIED"));
+    }
+
+    #[test]
+    #[ignore = "called only by dedicated disposable December Windows native fixture"]
+    fn windows_december_reopen_child() {
+        let root = PathBuf::from(std::env::var_os("CDM_DECEMBER_REOPEN_ROOT").unwrap());
+        assert_eq!(root.file_name().unwrap(), "component-store");
+        assert!(root.parent().unwrap().file_name().unwrap().to_str().unwrap()
+            .starts_with("cdm-december-native-qa-"));
+        assert_eq!(fs::read(root.join("media-tools/active.json")).unwrap(), b"legacy namespace sentinel");
+        let sequence: u64 = std::env::var("CDM_DECEMBER_REOPEN_SEQUENCE").unwrap().parse().unwrap();
+        let expected = expected_generation(sequence).unwrap();
+        let trust = TrustedKeys::from_public_key_bytes([
+            (RECIPE_KEY.into(), child_public("CDM_DECEMBER_REOPEN_RECIPE_PUBLIC")),
+            (PROOF_KEY.into(), child_public("CDM_DECEMBER_REOPEN_PROOF_PUBLIC")),
+        ]).unwrap();
+        let store = Store::new(&root, trust).unwrap();
+        let state = store.state().unwrap().unwrap();
+        let (verified, paths) = store.open_ref(&state.active).unwrap();
+        assert_eq!(verified.payload.sequence, sequence);
+        assert_eq!(verified.payload.manifest, expected.manifest);
+        assert_eq!(verified.payload.package_sha256, expected.package_sha256);
+        assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, paths.yt_dlp);
+        launch_version(&paths, "2026.12.12").unwrap();
+        println!("DECEMBER_NATIVE_CHILD_VERIFIED");
+    }
+
+    #[test]
+    #[ignore = "requires exact official software and ephemeral test seeds in dedicated Windows runner"]
+    fn windows_december_signed_native_recipe_fixture() {
+        let external = PathBuf::from(std::env::var_os("CDM_DECEMBER_NATIVE_INPUTS").unwrap());
+        assert_eq!(external.file_name().unwrap(), "december-native-inputs");
+        check_dirs(&external).unwrap();
+        check_builder_receipt(&external.join("candidate"));
+        let report_path = PathBuf::from(std::env::var_os("CDM_DECEMBER_NATIVE_REPORT").unwrap());
+        let (rk, pk, trust) = ephemeral_keys(&external);
+        let rp = rk.verifying_key().to_bytes();
+        let pp = pk.verifying_key().to_bytes();
+        let staging = tempfile::Builder::new().prefix("cdm-december-native-qa-").tempdir().unwrap();
+        let root = staging.path();
+        let inputs = expected_upstream();
+        for (name, pin) in [
+            ("yt-dlp_win.zip", inputs.folder),
+            ("SHA2-256SUMS", inputs.checksum_manifest),
+            ("SHA2-256SUMS.sig", inputs.checksum_signature),
+            ("public.key", inputs.publisher_key),
+            ("media-tools-1.0.1.cdmcomponent", expected_support()),
+        ] {
+            copy_verified(&external.join(name), &root.join(name), pin.bytes, &pin.sha256);
+        }
+        fs::create_dir(root.join("candidate")).unwrap();
+        for sequence in [1, 2] {
+            let e = expected_generation(sequence).unwrap();
+            let name = format!("media-tools-{}.unsigned.cdmcomponent", e.version);
+            copy_verified(&external.join("candidate").join(&name), &root.join("candidate").join(&name),
+                          202_153_083, e.package_sha256);
+        }
+        let component_root = root.join("component-store");
+        fs::create_dir(&component_root).unwrap();
+        let legacy = component_root.join("media-tools");
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("active.json"), b"legacy namespace sentinel").unwrap();
+
+        let (p1, proof1) = fixture(1, &pk);
+        let raw1 = sign_recipe(p1, &rk);
+        assert!(Verified::parse(&proof1, &TrustedKeys::empty(), Some(1500)).is_err());
+        let v1 = VerifiedRecipe::parse(&raw1, &proof1, &trust, 1500, 0).unwrap()
+            .verify_local_inputs(&staging).unwrap();
+        let store = Store::new(&component_root, trust.clone()).unwrap();
+        v1.install_verified_reconstruction(&store, 1500, launch_version).unwrap();
+        let old = store.resolve().unwrap().unwrap();
+        assert!(old.ffmpeg.is_file() && old.ffprobe.is_file() && old.deno.is_file());
+        reopen_child(&component_root, rp, pp, 1);
+
+        let (p2, proof2) = fixture(2, &pk);
+        let raw2 = sign_recipe(p2, &rk);
+        let support_path = root.join("media-tools-1.0.1.cdmcomponent");
+        flip_first_byte(&support_path);
+        assert!(VerifiedRecipe::parse(&raw2, &proof2, &trust, 1500, 1).unwrap()
+            .verify_local_inputs(&staging).is_err());
+        flip_first_byte(&support_path);
+        let v2 = VerifiedRecipe::parse(&raw2, &proof2, &trust, 1500, 1).unwrap()
+            .verify_local_inputs(&staging).unwrap();
+        let package2 = root.join("candidate/media-tools-1.0.3-folder-refresh-qa.2.unsigned.cdmcomponent");
+        flip_first_byte(&package2);
+        assert!(v2.install_verified_reconstruction(&store, 1500, |_, _| panic!("changed package reached health")).is_err());
+        flip_first_byte(&package2);
+        assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, old.yt_dlp);
+
+        let lease = store.open_session().unwrap().unwrap();
+        let store = Store::new(&component_root, trust.clone()).unwrap();
+        assert!(v2.install_verified_reconstruction(&store, 1500, |_, _| panic!("active lease permitted update")).is_err());
+        drop(lease);
+        assert!(v2.install_verified_reconstruction(&store, 1500, |_, _| Err(invalid("injected health failure"))).is_err());
+        assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, old.yt_dlp);
+        v2.install_verified_reconstruction(&store, 1500, launch_version).unwrap();
+        let new = store.resolve().unwrap().unwrap();
+        assert_ne!(new.yt_dlp, old.yt_dlp);
+        assert!(old.yt_dlp.is_file());
+        reopen_child(&component_root, rp, pp, 2);
+
+        let python = new.yt_dlp.parent().unwrap().join("_internal/python314.dll");
+        flip_first_byte(&python);
+        assert!(store.resolve().is_err());
+        flip_first_byte(&python);
+        assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, new.yt_dlp);
+        flip_first_byte(&new.deno);
+        assert!(store.resolve().is_err());
+        store.rollback().unwrap();
+        assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, old.yt_dlp);
+        reopen_child(&component_root, rp, pp, 1);
+        assert!(v1.install_verified_reconstruction(&store, 1500, |_, _| panic!("replay reached health")).is_err());
+        assert_eq!(fs::read(legacy.join("active.json")).unwrap(), b"legacy namespace sentinel");
+
+        // Numeric/hash/boolean receipt only. Neither key nor proof is exported.
+        let report = serde_json::json!({
+            "schemaVersion": 1, "candidateOnly": true, "productionDistributionApproved": false,
+            "sourceReviewPending": true, "runtimeVersion": "2026.12.12",
+            "recipePublicKeySha256": digest(&rp), "proofPublicKeySha256": digest(&pp),
+            "generation1PackageSha256": expected_generation(1).unwrap().package_sha256,
+            "generation2PackageSha256": expected_generation(2).unwrap().package_sha256,
+            "generation1ManifestSha256": expected_generation(1).unwrap().manifest_sha256,
+            "generation2ManifestSha256": expected_generation(2).unwrap().manifest_sha256,
+            "filesVerified": 146, "installedBytesVerified": 202_104_092u64,
+            "exactSignedRecipeAndProof": true, "realNativeInstall": true,
+            "versionProbeAndIndependentReopen": true, "changedInputRejected": true,
+            "changedPackageRejected": true, "activeLeaseRejectedUpdate": true,
+            "failedHealthPreservedPrevious": true, "secondGenerationInstalled": true,
+            "installedPythonTamperRejected": true, "installedDenoTamperRejected": true,
+            "verifiedRollbackAndIndependentReopen": true, "replayRejected": true,
+            "legacyNamespacePreserved": true, "appBuild": false, "proofOrKeyExported": false
+        });
+        write_new(&report_path, &serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        println!("DECEMBER_NATIVE_SIGNED_RECIPE_VERIFIED: 146 files, actual runtime 2026.12.12, two generations, rollback and replay");
+    }
+}
