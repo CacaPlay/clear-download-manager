@@ -1,0 +1,33 @@
+name: December runtime Windows source provenance
+on:
+  push:
+    branches: ["qa/media-runtime-provenance-windows-20270102"]
+permissions:
+  contents: read
+concurrency:
+  group: december-runtime-provenance-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  exact-toolcache-provenance:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      # Exact same setup-python action used by upstream release; fixed patch.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+          check-latest: true
+      - name: Compare exact official toolcache SQLite and bundled Microsoft DLLs
+        shell: pwsh
+        run: scripts/validation/runtime-refresh-provenance-windows.ps1
+      - name: Upload only hash and version receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: december-provenance-receipt-${{ github.sha }}
+          path: ${{ runner.temp }}/december-provenance-receipt.json
+          if-no-files-found: error
+          retention-days: 7
