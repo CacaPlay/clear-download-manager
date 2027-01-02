@@ -1,7 +1,7 @@
-name: CDM public UI benchmark recheck (no build)
+name: CDM public UI signed restore benchmark (no build)
 on:
   push:
-    branches: ["work/media-speed-ui-recheck-20270101"]
+    branches: ["work/media-speed-ui-public-restore-20270101"]
 permissions:
   contents: read
   actions: read
@@ -72,6 +72,7 @@ jobs:
           $package=Join-Path $testInputs 'speed-folder-v3.cdmcomponent'
           if((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant() -ne $receipt.packageSha256){throw 'native proof digest mismatch'}
           Copy-Item -LiteralPath $package -Destination (Join-Path $inputs 'speed-folder.cdmcomponent')
+          Copy-Item -LiteralPath $legacy -Destination (Join-Path $inputs 'media-tools-1.0.1.cdmcomponent')
       - name: Install verified public v1.1.6 in disposable runner and perform one UI smoke per build
         shell: pwsh
         run: |
@@ -98,6 +99,46 @@ jobs:
             Write-Warning $reason
             $env:CDM_PUBLIC_EXE=Join-Path $env:RUNNER_TEMP 'no-verified-public-install.exe'
           }
+          $negative=Join-Path $env:RUNNER_TEMP 'speed-public-negative-control.json'
+          if(!(Test-Path -LiteralPath $env:CDM_PUBLIC_EXE)){
+            '{"status":"inconclusive","reason":"verified-public-installer-unavailable"}'|Set-Content -LiteralPath $report -Encoding utf8
+            '{"negativePassed":false,"reason":"public-install-unavailable"}'|Set-Content -LiteralPath $negative -Encoding utf8
+            return
+          }
+          $package=Join-Path $env:CDM_SPEED_INPUTS 'media-tools-1.0.1.cdmcomponent'
+          $catalog=(Resolve-Path 'distribution/components/component-catalog-v2.json').Path
+          # Restore only genuine publisher-signed bytes from the public tag.
+          # The native product still verifies the stored signature, manifest and
+          # every runtime digest exactly as for an already installed component.
+          python -B scripts/validation/restore-public-mediatools-fixture.py --mode stage --package $package --catalog $catalog
+          if($LASTEXITCODE -ne 0){
+            '{"status":"inconclusive","reason":"signed-fixture-restore-failed"}'|Set-Content -LiteralPath $report -Encoding utf8
+            '{"negativePassed":false,"reason":"signed-fixture-restore-failed"}'|Set-Content -LiteralPath $negative -Encoding utf8
+            return
+          }
+          python -B scripts/validation/restore-public-mediatools-fixture.py --mode corrupt --package $package --catalog $catalog
+          if($LASTEXITCODE -ne 0){throw 'negative test preparation failed'}
+          try{
+            $env:CDM_UIA_NEGATIVE_CONTROL='1'
+            $env:CDM_SPEED_UI_REPORT=$negative
+            node scripts/validation/speed-ui-public-benchmark.mjs
+            if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $negative)){
+              '{"negativePassed":false,"reason":"negative-control-infrastructure"}'|Set-Content -LiteralPath $negative -Encoding utf8
+            }
+          }finally{
+            Remove-Item Env:CDM_UIA_NEGATIVE_CONTROL -ErrorAction SilentlyContinue
+            python -B scripts/validation/restore-public-mediatools-fixture.py --mode restore --package $package --catalog $catalog
+            if($LASTEXITCODE -ne 0){throw 'original official pins could not be restored'}
+          }
+          $neg=Get-Content -LiteralPath $negative -Raw|ConvertFrom-Json
+          if(!$neg.negativePassed){
+            '{"status":"inconclusive","reason":"native-corruption-control-not-observed"}'|Set-Content -LiteralPath $report -Encoding utf8
+            return
+          }
+          # Known release WebViews don't expose a CDP port on this runner.
+          # One and the same real accessible input/observation path for both.
+          $env:CDM_UIA_ONLY='1'
+          $env:CDM_SPEED_UI_REPORT=$report
           node scripts/validation/speed-ui-public-benchmark.mjs
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $report)){
             '{"status":"inconclusive","reason":"benchmark-infrastructure-failure"}'|Set-Content -LiteralPath $report -Encoding utf8
@@ -105,7 +146,9 @@ jobs:
       - name: Upload sanitized diagnostic or paired metadata-only UI timings
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: CDM-Public-v1.1.6-vs-Optimized-UI-Recheck
-          path: ${{ runner.temp }}/speed-public-ui-report.json
+          name: CDM-Public-v1.1.6-vs-Optimized-UI-Signed-Restore
+          path: |
+            ${{ runner.temp }}/speed-public-ui-report.json
+            ${{ runner.temp }}/speed-public-negative-control.json
           if-no-files-found: error
           retention-days: 14

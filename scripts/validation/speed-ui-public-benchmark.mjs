@@ -204,7 +204,7 @@ function nativeProcessProbe(pid,port) {
 const UIA_SCRIPT=fileURLToPath(new URL('./speed-ui-uia.ps1',import.meta.url));
 function nativeUia(pid,port,mode,query='') {
   if(!Number.isInteger(pid)||pid<=0)return {outcome:'uia-no-process',inputReady:false};
-  const args=['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',UIA_SCRIPT,'-AppPid',String(pid),'-DebugPort',String(port),'-Mode',mode];
+  const args=['-STA','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',UIA_SCRIPT,'-AppPid',String(pid),'-DebugPort',String(port),'-Mode',mode];
   if(mode!=='Probe')args.push('-Query',query);
   const run=spawnSync('powershell.exe',args,{
     encoding:'utf8',windowsHide:true,timeout:mode==='Provision'?190000:35000,maxBuffer:65536,
@@ -283,8 +283,23 @@ async function main() {
     inputs:resolve(process.env.CDM_SPEED_INPUTS),publicExe:resolve(process.env.CDM_PUBLIC_EXE)};
   const report={schemaVersion:1,comparison:'actual-public-v1.1.6-vs-release-optimized-QA',
     publicInstallerSha256:PUBLIC_SHA,method:'real packaged WebView2 DOM, metadata-only, 25ms polling; DOM-visible not display pixel timing',publicRuntime:null,rows:[],status:'inconclusive'};
+  if(process.env.CDM_UIA_NEGATIVE_CONTROL==='1'){
+    const diagnostics={};
+    let result;
+    try{result=await withApp('public',conf,c=>measureTrial(c,'NASA public domain archive'),diagnostics,{uiaOnly:true});}
+    catch{result={outcome:'qa-infrastructure-error',count:0};}
+    const negativePassed=['ui-error','ui-component-required'].includes(result?.outcome)
+      && result?.inputAccepted===true && result.count===0;
+    const negative={status:negativePassed?'rejected-corrupt-runtime':'inconclusive',negativePassed,
+      outcome:result?.outcome||'qa-infrastructure-error',inputAccepted:result?.inputAccepted===true,
+      count:Number.isInteger(result?.count)?result.count:0,diagnostics};
+    writeFileSync(reportPath,JSON.stringify(negative,null,2));
+    console.log(JSON.stringify(negative));
+    return;
+  }
   report.smokes={};
   const modes=['public','optimized'];
+  const uiaOnly=process.env.CDM_UIA_ONLY==='1';
   for(const mode of modes){
     const diag={};
     if(mode==='public'&&!existsSync(conf.publicExe)){
@@ -299,8 +314,13 @@ async function main() {
           if(mode==='public') report.publicRuntime=await installPublic(connection.ws);
           return {status:'ready',transport:'cdp'};
         }
-        return {status:'probe-ready',transport:'uia'};
-      },diag,{allowUia:true});
+        if(uiaOnly&&mode==='public'){
+          const setup=nativeUia(connection.pid,connection.port,'Provision','NASA public domain archive');
+          if(!setup.ready||!setup.exactPins||setup.version!=='1.0.1'||setup.ytDlp!=='2026.08.19')throw Error('public-runtime-pin-mismatch');
+          report.publicRuntime={version:setup.version,ready:setup.ready,exactPins:setup.exactPins,ytDlp:setup.ytDlp};
+        }
+        return {status:uiaOnly?'ready':'probe-ready',transport:'uia'};
+      },diag,{allowUia:true,uiaOnly});
       report.smokes[mode]={...diag,...smoke};
     }catch(error){
       const known=['unexpected-cdp-listener','main-ui-not-ready','unexpected-build-or-profile','public-runtime-pin-mismatch','public-component-status-failed','public-catalog-refresh-failed','public-catalog-install-failed','evaluation-failed','evaluation-timeout','endpoint-unreachable','endpoint-http-error','endpoint-invalid-list','app-target-missing','cdp-nonlocal-socket','cdp-connect-timeout','cdp-connect-failed','endpoint-read-failed','app-exited','uia-input-unavailable'];
@@ -311,9 +331,11 @@ async function main() {
   // Never compare different observation paths. If one release WebView refuses
   // CDP, try UIA for both, after one accessibility smoke each. No blind repeats.
   let transport=null;
-  if(modes.every(m=>report.smokes[m]?.status==='ready'&&report.smokes[m]?.transport==='cdp')){
+  if(uiaOnly&&modes.every(m=>report.smokes[m]?.status==='ready'&&report.smokes[m]?.transport==='uia')){
+    transport='uia';
+  }else if(modes.every(m=>report.smokes[m]?.status==='ready'&&report.smokes[m]?.transport==='cdp')){
     transport='cdp';
-  }else if(modes.every(m=>['ready','probe-ready'].includes(report.smokes[m]?.status)||report.smokes[m]?.uia?.mainWindowPresent||report.smokes[m]?.native?.mainWindowPresent)){
+  }else if(!uiaOnly&&modes.every(m=>['ready','probe-ready'].includes(report.smokes[m]?.status)||report.smokes[m]?.uia?.mainWindowPresent||report.smokes[m]?.native?.mainWindowPresent)){
     report.uiaSmokes={};
     for(const mode of modes){
       const diag={};
@@ -343,10 +365,17 @@ async function main() {
         const diag={};
         try{r=await withApp(mode,conf,c=>measureTrial(c,QUERIES[i]),diag,{uiaOnly:transport==='uia'});}
         catch{r={outcome:'qa-infrastructure-error',count:0};}
-        const allowed=['ok','ui-timeout','ui-error','empty','input-missing','qa-infrastructure-error'];
+        const allowed=['ok','ui-timeout','ui-error','ui-component-required','empty','input-missing','qa-infrastructure-error'];
         const row={mode,pair:i+1,outcome:allowed.includes(r?.outcome)?r.outcome:'qa-infrastructure-error',
           count:Number.isInteger(r?.count)&&r.count>=0&&r.count<=20?r.count:0};
         for(const field of ['firstVisibleMs','firstTenMs','firstThumbnailMs','allReadyMs'])row[field]=Number.isFinite(r?.[field])?r[field]:null;
+        if(transport==='uia'){
+          row.inputAccepted=r?.inputAccepted===true;
+          row.listboxFound=r?.listboxFound===true;
+          row.readyFound=r?.readyFound===true;
+          row.maxOptions=Number.isInteger(r?.maxOptions)?r.maxOptions:0;
+          if(!row.inputAccepted)row.outcome='qa-infrastructure-error';
+        }
         if(r?.visibleDocument===false || (row.outcome==='ok'&&!Number.isFinite(row.firstVisibleMs)))row.outcome='qa-infrastructure-error';
         if(row.outcome==='qa-infrastructure-error'||row.outcome==='input-missing'){
           row.infrastructure=diag;infrastructureFailure=true;

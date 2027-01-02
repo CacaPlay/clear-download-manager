@@ -51,16 +51,45 @@ try {
         return $null
     }
     function Put-Query($InputElement,[string]$Text) {
+        # The previous ValuePattern-only provisioning could not prove an
+        # input event. Paste the fixed educational query as a real user would,
+        # only into the verified foreground app HWND on this disposable runner.
+        Add-Type -AssemblyName System.Windows.Forms
+        if (-not ('CdmFixtureWindow' -as [type])) {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class CdmFixtureWindow {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+        }
+        $native=Get-Process -Id $AppPid
+        $native.Refresh()
+        $handle=$native.MainWindowHandle
+        if($handle -eq [IntPtr]::Zero){throw 'No native window'}
+        [void][CdmFixtureWindow]::SetForegroundWindow($handle)
         $InputElement.SetFocus()
-        $valuePattern=$InputElement.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        $valuePattern.SetValue('')
-        Start-Sleep -Milliseconds 120
-        $current=Get-Input (Get-Root)
-        if (!$current) {throw 'Input disappeared'}
-        $current.SetFocus()
-        $valuePattern=$current.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        Start-Sleep -Milliseconds 60
+        if([CdmFixtureWindow]::GetForegroundWindow() -ne $handle){throw 'Foreground window did not match disposable CDM'}
+        $focused=[System.Windows.Automation.AutomationElement]::FocusedElement
+        if(!$focused -or (($focused.GetRuntimeId() -join ',') -ne ($InputElement.GetRuntimeId() -join ','))){throw 'Foreground search input did not match'}
+        [System.Windows.Forms.Clipboard]::SetText($Text)
+        [System.Windows.Forms.SendKeys]::SendWait('^a')
+        if([CdmFixtureWindow]::GetForegroundWindow() -ne $handle){throw 'Foreground changed'}
         $clock=[Diagnostics.Stopwatch]::StartNew()
-        $valuePattern.SetValue($Text)
+        [System.Windows.Forms.SendKeys]::SendWait('^v')
+        $accepted=$false
+        for($i=0;$i -lt 12;$i++){
+            $current=Get-Input (Get-Root)
+            if($current){
+                $value=$current.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+                if($value.Current.Value -ceq $Text){$accepted=$true;break}
+            }
+            Start-Sleep -Milliseconds 35
+        }
+        if(!$accepted){throw 'Paste was not observed at the actual input'}
         return $clock
     }
     function Public-Ready {
@@ -135,15 +164,17 @@ try {
         exit 0
     }
     $watch=Put-Query $searchInput $Query
-    $first=$null;$ten=$null;$complete=$null;$count=0;$outcome='ui-timeout'
+    $first=$null;$ten=$null;$complete=$null;$count=0;$outcome='ui-timeout';$listboxFound=$false;$readyFound=$false;$maxOptions=0
     $optionCond=[System.Windows.Automation.PropertyCondition]::new($typeProp,[System.Windows.Automation.ControlType]::ListItem)
     while($watch.ElapsedMilliseconds -lt 22000) {
         $root=Get-Root
         if(!$root){$outcome='qa-infrastructure-error';break}
         $panel=Find-Name $root @('Search suggestions','Sugerencias de búsqueda')
         if($panel){
+            $listboxFound=$true
             $options=$panel.FindAll($scope,$optionCond)
             $count=$options.Count
+            $maxOptions=[Math]::Max($maxOptions,$count)
             $visible=$false
             foreach($item in $options){if(!$item.Current.IsOffscreen){$visible=$true;break}}
             $ms=$watch.ElapsedMilliseconds
@@ -152,7 +183,10 @@ try {
             $ready=Find-Name $panel @('Ready','Listos')
             $empty=Find-Name $panel @('No matches found.','No se encontraron coincidencias.')
             $failure=Find-Name $panel @('Retry search','Reintentar búsqueda')
+            $required=Find-Name $panel @('Download and install','Descargar e instalar')
+            if($required){$outcome='ui-component-required';break}
             if($failure){$outcome='ui-error';break}
+            if($ready){$readyFound=$true}
             if($ready -and ($count -gt 0 -or $empty)){
                 $complete=$ms
                 $outcome=if($count -gt 0 -and $null -ne $first){'ok'}elseif($empty){'empty'}else{'qa-infrastructure-error'}
@@ -161,7 +195,7 @@ try {
         }
         Start-Sleep -Milliseconds 50
     }
-    Emit @{outcome=$outcome;count=$count;firstVisibleMs=$first;firstTenMs=$ten;firstThumbnailMs=$null;allReadyMs=$complete}
+    Emit @{outcome=$outcome;count=$count;firstVisibleMs=$first;firstTenMs=$ten;firstThumbnailMs=$null;allReadyMs=$complete;inputAccepted=$true;listboxFound=$listboxFound;readyFound=$readyFound;maxOptions=$maxOptions}
 } catch {
     # Never print UI names, provider messages, commands or paths.
     Emit @{outcome='uia-internal-error';inputReady=$false;count=0}
