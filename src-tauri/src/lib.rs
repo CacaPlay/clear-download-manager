@@ -14,6 +14,11 @@ pub fn qa_probe_folder_media(
 ) -> std::io::Result<()> {
     components::qa_folder_probe(proof, package)
 }
+#[cfg(all(feature = "qa-media-exact-desktop-test", not(windows)))]
+compile_error!("The exact desktop fixture is isolated Windows QA only.");
+#[cfg(feature = "qa-media-exact-desktop-test")]
+mod qa_exact_desktop;
+
 #[cfg(feature = "qa-component-manager")]
 mod qa_build;
 #[cfg(all(windows, feature = "qa-media-speed-demo"))]
@@ -1745,6 +1750,8 @@ fn run_app() {
             }
             #[cfg(feature = "qa-media-speed-demo")]
             speed_demo::mark_ready(components::global().is_some_and(|manager| manager.has_folder_session()))?;
+            #[cfg(feature = "qa-media-exact-desktop-test")]
+            qa_exact_desktop::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

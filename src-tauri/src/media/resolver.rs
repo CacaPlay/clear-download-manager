@@ -358,7 +358,16 @@ fn resolve_analysis_uncached_using(
     let mut last_error = String::new();
     let mut stable_attempts = 0_u8;
 
-    for (index, extractor_args) in media_extraction_profiles(parsed).into_iter().enumerate() {
+    let profiles = media_extraction_profiles(parsed);
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    let profiles = if crate::qa_exact_desktop::fixture_scenario(parsed) == Some("late") {
+        // The second actual extraction exercises genuine later enrichment of
+        // the authored DASH fixture. No fabricated JSON or production policy.
+        vec!["", ""]
+    } else {
+        profiles
+    };
+    for (index, extractor_args) in profiles.into_iter().enumerate() {
         if shared_operation_cancelled(flight, operation) {
             trace.finish("cancelled");
             return Err("preparation_cancelled".into());
@@ -572,6 +581,17 @@ fn resolve_analysis_uncached_using(
             timing.mark_usable(Instant::now());
         }
         let done = quality_discovery_complete(&merged.json, stable_attempts);
+        #[cfg(feature = "qa-media-exact-desktop-test")]
+        let done = if index == 0
+            && crate::qa_exact_desktop::fixture_scenario(parsed).is_some()
+            && usable
+        {
+            // Controlled delay only for the fixed local fixture; options are
+            // still constructed from genuine signed-runtime extraction.
+            false
+        } else {
+            done
+        };
         if usable && !done && flight.first_usable.get().is_none() {
             let preview = super::analysis::first_usable_preview(&merged.json);
             #[cfg(feature = "qa-media-performance")]
@@ -607,6 +627,10 @@ fn resolve_analysis_uncached_using(
                 preview,
             ) {
                 trace.first_preview_published();
+                #[cfg(feature = "qa-media-exact-desktop-test")]
+                crate::qa_exact_desktop::hold_after_projection(parsed, || {
+                    shared_operation_cancelled(flight, operation)
+                });
             }
         }
         trace.record(
@@ -794,6 +818,10 @@ fn resolve_analysis_uncached_using(
         }
     }
     trace.returned_result(selected.is_some());
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    if let Some(resolution) = selected.as_ref() {
+        crate::qa_exact_desktop::record_final(parsed, &resolution.json);
+    }
     selected.ok_or_else(|| {
         if last_error.is_empty() {
             "El enlace no pudo analizarse".to_string()

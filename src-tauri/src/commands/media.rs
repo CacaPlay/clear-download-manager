@@ -357,6 +357,8 @@ pub(crate) fn queue_media_download_secure(
             let label = window.label().to_owned();
             let operation = current_window_operation(&state.preparation_operations, &label)
                 .ok_or_else(|| "La preparación multimedia ya no está activa".to_string())?;
+            #[cfg(feature = "qa-media-exact-desktop-test")]
+            let qa_source = url.clone();
             let receipt = crate::media::redeem_exact_preparation(
                 &label,
                 &operation,
@@ -373,6 +375,8 @@ pub(crate) fn queue_media_download_secure(
                 destination_root,
                 state,
             )?;
+            #[cfg(feature = "qa-media-exact-desktop-test")]
+            crate::qa_exact_desktop::record_queue(&qa_source, receipt.job_id);
             emit_download_queued(&app, &receipt, "media");
             return Ok(receipt);
         }

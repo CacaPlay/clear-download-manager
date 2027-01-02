@@ -1684,6 +1684,8 @@ pub(crate) fn inspect_download_url(url: String) -> Result<DownloadUrlInspection,
     ]
     .iter()
     .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")));
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    let media_host = media_host || crate::qa_exact_desktop::fixture_scenario(&parsed).is_some();
     let direct_extensions = [
         ".zip",
         ".7z",

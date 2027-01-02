@@ -168,6 +168,10 @@ pub(crate) fn url_has_public_http_target(parsed: &Url) -> bool {
 }
 
 fn progress_acceptance_url_allowed(parsed: &Url) -> bool {
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    if crate::qa_exact_desktop::allows_fixture(parsed) {
+        return true;
+    }
     if cfg!(debug_assertions)
         && std::env::var("CDM_MEDIA_E2E_ACCEPTANCE")
             .map(|value| value.trim() == "1")

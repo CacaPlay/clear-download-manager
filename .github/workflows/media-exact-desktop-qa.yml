@@ -1,0 +1,163 @@
+name: CDM exact desktop QA Windows
+
+on:
+  push:
+    branches: ["work/media-exact-desktop-qa-20270102"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-exact-desktop-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CDM_QA_EXPECTED_IDENTIFIER: lat.cacaplay.cleardownloadmanager.qa.speed
+      CDM_QA_EXPECTED_COMPONENT_ENDPOINT: http://127.0.0.1:49301/component-catalog-v1.json
+      CDM_QA_EXPECTED_COMPONENT_KEY_ID: component-catalog-qa-20260927
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+      - name: Rust
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+          components: rustfmt
+          targets: x86_64-pc-windows-msvc
+      - name: Fast source gates and deterministic preparation tool
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          npm run check:manifest
+          if ($LASTEXITCODE -ne 0) { throw 'source manifest failed' }
+          npm run test:media-download-regressions
+          if ($LASTEXITCODE -ne 0) { throw 'frontend regressions failed' }
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Rust formatting failed' }
+          cargo test --manifest-path scripts/validation/folder-v3-harness/Cargo.toml --locked
+          if ($LASTEXITCODE -ne 0) { throw 'native preparation tests failed' }
+          cargo build --manifest-path scripts/validation/folder-v3-harness/Cargo.toml --locked --release --bin speed-demo-prepare
+          if ($LASTEXITCODE -ne 0) { throw 'offline preparation tool failed' }
+      - name: Prepare exact official inputs and one ephemeral benchmark proof
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputs = Join-Path $env:RUNNER_TEMP 'speed-demo-inputs'
+          $kit = Join-Path $env:RUNNER_TEMP 'speed-demo-kit'
+          New-Item -ItemType Directory -Path $inputs,$kit | Out-Null
+          $folder = Join-Path $inputs 'yt-dlp_win.zip'
+          $legacy = Join-Path $inputs 'media-tools-1.0.1.cdmcomponent'
+          curl.exe --fail --location --retry 2 --max-time 180 --output $folder 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp_win.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'folder download failed' }
+          curl.exe --fail --location --retry 2 --max-time 180 --output $legacy 'https://github.com/CacaPlay/clear-download-manager/releases/download/components-47742868613-1/media-tools-1.0.1.cdmcomponent'
+          if ($LASTEXITCODE -ne 0) { throw 'legacy download failed' }
+          $tool = (Resolve-Path 'scripts/validation/folder-v3-harness/target/release/speed-demo-prepare.exe').Path
+          $native = Join-Path $inputs 'speed-folder.cdmcomponent'
+          $repro = Join-Path $inputs 'speed-folder-repro.cdmcomponent'
+          & $tool $folder $legacy $native
+          if ($LASTEXITCODE -ne 0) { throw 'native package preparation failed' }
+          & $tool $folder $legacy $repro
+          if ($LASTEXITCODE -ne 0) { throw 'native package reproduction failed' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $native).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $repro).Hash) { throw 'native package not byte reproducible' }
+          $env:CDM_SPEED_SIGN_SEED_FILE = Join-Path $env:RUNNER_TEMP ('speed-ephemeral-' + [Guid]::NewGuid().ToString('N'))
+          $env:CDM_SPEED_SIGN_PACKAGE = $native
+          $env:CDM_SPEED_SIGN_OUTPUT = $kit
+          # Only ephemeral random bytes in a temporary CI file, never printed,
+          # cached, uploaded, committed or embedded into any executable.
+          python -c "import os,secrets,pathlib; pathlib.Path(os.environ['CDM_SPEED_SIGN_SEED_FILE']).write_bytes(secrets.token_bytes(32))"
+          if ($LASTEXITCODE -ne 0) { throw 'could not generate ephemeral key' }
+          try {
+            cargo test --manifest-path scripts/validation/folder-v3-harness/Cargo.toml --locked --lib folder_v3::tests::speed_demo_ephemeral_sign_and_verify -- --ignored --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { throw 'benchmark signing and actual health verification failed' }
+          } finally {
+            if (Test-Path -LiteralPath $env:CDM_SPEED_SIGN_SEED_FILE) { Remove-Item -LiteralPath $env:CDM_SPEED_SIGN_SEED_FILE -Force }
+          }
+          $public = (Get-Content -LiteralPath (Join-Path $kit 'speed-public-key.txt') -Raw).Trim()
+          if ($public.Length -ne 44) { throw 'invalid ephemeral public key' }
+          "CDM_SPEED_DEMO_PUBLIC_KEY=$public" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Copy-Item -LiteralPath $tool -Destination (Join-Path $kit 'speed-demo-prepare.exe')
+      - name: Full Windows library suite and one release-optimized QA desktop build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $qaConfig = Get-Content -LiteralPath 'src-tauri/tauri.qa-speed.conf.json' -Raw | ConvertFrom-Json
+          $env:TAURI_CONFIG = $qaConfig | ConvertTo-Json -Depth 30 -Compress
+          cargo test --release --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features qa-media-exact-desktop-test --lib -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'Full Windows library suite failed' }
+          Remove-Item Env:TAURI_CONFIG
+          npx.cmd --no-install tauri build --no-bundle --config src-tauri/tauri.qa-speed.conf.json --features qa-media-exact-desktop-test -- --no-default-features
+          if ($LASTEXITCODE -ne 0) { throw 'isolated release-optimized QA app build failed' }
+      - name: Actual desktop DOM to native IPC, dispatcher and exact 100-percent output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP 'exact-desktop-media'
+          $serverReport = Join-Path $env:RUNNER_TEMP 'exact-desktop-server.json'
+          $report = Join-Path $env:RUNNER_TEMP 'exact-desktop-report.json'
+          python -B scripts/validation/prepare-exact-media-fixture.py --output $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'fixture decode failed' }
+          $kit = Join-Path $env:RUNNER_TEMP 'speed-demo-kit'
+          $inputs = Join-Path $env:RUNNER_TEMP 'speed-demo-inputs'
+          $receipt = Get-Content -LiteralPath (Join-Path $kit 'speed-proof-receipt.json') -Raw | ConvertFrom-Json
+          $env:CDM_SPEED_PROFILE = 'optimized'
+          $env:CDM_SPEED_FOLDER_PACKAGE = Join-Path $inputs 'speed-folder.cdmcomponent'
+          $env:CDM_SPEED_FOLDER_PROOF = Join-Path $kit 'speed-folder-proof.json'
+          $env:CDM_QA_EARLY_CHOICE = '1'
+          $env:CDM_QA_EXACT_DESKTOP_TEST = '1'
+          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'exact-desktop-webview2'
+          $profile = Join-Path (Join-Path (Join-Path $env:APPDATA 'lat.cacaplay.cleardownloadmanager.qa.speed') ('ab-' + $receipt.fixturePublicKeySha256.Substring(0,16))) 'B-optimizado'
+          if (Test-Path -LiteralPath $profile) { throw 'QA profile unexpectedly exists' }
+          $exe = (Resolve-Path 'src-tauri/target/release/clear-download-manager.exe').Path
+          $script = (Resolve-Path 'scripts/validation/exact-desktop-fixture-server.py').Path
+          $server = Start-Process python.exe -ArgumentList @('-B', ('"' + $script + '"'), '--fixture', ('"' + $fixture + '"'), '--report', ('"' + $serverReport + '"')) -PassThru -NoNewWindow
+          $process = $null
+          try {
+            $deadline = (Get-Date).AddSeconds(15)
+            while (!(Test-Path -LiteralPath $serverReport)) {
+              if ($server.HasExited -or (Get-Date) -gt $deadline) { throw 'fixture server failed' }
+              Start-Sleep -Milliseconds 200
+            }
+            $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+            $deadline = (Get-Date).AddSeconds(300)
+            $marker = Join-Path $profile 'exact-desktop-report.json'
+            while (!(Test-Path -LiteralPath $marker)) {
+              if ($process.HasExited -or (Get-Date) -gt $deadline) { throw 'actual desktop QA report missing or timeout' }
+              Start-Sleep -Milliseconds 300
+            }
+            Copy-Item -LiteralPath $marker -Destination $report
+            if (!$process.WaitForExit(30000)) { throw 'QA desktop did not close normally' }
+            if ($process.ExitCode -ne 0) { throw 'QA desktop exit failed' }
+            $startup = Get-Content -LiteralPath (Join-Path $profile 'speed-demo-ready.json') -Raw | ConvertFrom-Json
+            if (!$startup.ready -or !$startup.folder -or $startup.debugAssertions -ne $false -or $startup.buildProfile -ne 'release') { throw 'not actual release-optimized signed folder QA' }
+            python -B scripts/validation/verify-exact-desktop-report.py --report $report --server-report $serverReport
+            if ($LASTEXITCODE -ne 0) { throw 'exact desktop end-to-end gate failed' }
+          } finally {
+            if ($null -ne $process -and !$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            if (!$server.HasExited) { Stop-Process -Id $server.Id -Force }
+          }
+      - name: Upload only sanitized numeric QA receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: CDM-exact-desktop-QA-report-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/exact-desktop-report.json
+            ${{ runner.temp }}/exact-desktop-server.json
+          if-no-files-found: ignore
+          retention-days: 7
