@@ -63,3 +63,54 @@ implemented, nor that network provider selections succeed. Future integration
 will use one combined Windows/Debian build rather than a build per primitive.
 The production Windows signed v3 folder catalog approval, GPL corresponding
 source/notices and installed Windows full E2E remain independent release gates.
+
+## Phase 2b: dormant native receiver
+
+The next source milestone implements the receiving side but still deliberately
+does not create early jobs or expose an IPC command. Exact proof/track
+construction remains test-only until the sending side is wired. SQL adds a
+nullable `media_jobs.exact_choice` field (legacy = NULL). Non-NULL malformed
+records fail closed. Strict job records must include the version, normalized
+source digest, verified runtime identity and exact profile/selector contract;
+unknown fields are rejected. No raw URL beyond the already-existing source URL
+column, cookies, token or preparation data in this new field.
+
+ComponentManager now produces all four executable paths + an identity from the
+same full inventory verification. Folder v3 identity is domain-separated and
+derived from the validated leased proof SHA; v1/v2 from the approved, fully
+verified manifest inventory. Existing search path calls the same verification.
+Exact worker jobs force anonymous mode (even after a global session preference
+changes), use only that exact allowed profile and exact selector, revalidate
+complete generation + paths before each spawn, use verified Deno, and skip
+reuse, embed, HLS, profile-less refresh and final generic fallback branches.
+The old path is unchanged for NULL rows. Existing ffprobe final A/V/container,
+height and FPS validation remains mandatory.
+
+Selector additionally pins MP4/WebM extensions; source JSON adapter rejects
+DRM, playlist, private URL, ambiguous/malformed numeric IDs, unknown codecs and
+non-direct protocols (HLS etc. remain final-only). Proof ledger activates only
+monotonically increasing operation generation/request, tombstones consumed
+and cancelled scopes, and invalidates *all* options on successful redemption,
+including concurrent different-token confirmation. Tokens are still not
+issued by production IPC; OS entropy and current native operation synchronization
+are required at the next step.
+
+Local tests: 21/21 passed in a small cargo crate importing actual CDM selector,
+proof ledger, durable JSON decoder, artifact adapter and native network module
+(15 choice tests, 1 durable JSON, 1 artifact, 4 existing network). Isolated
+harness's dead-code warnings are expected because it does not import the rest
+of CDM. Observed red→green for concurrent double-confirm (2 successful
+redemptions reduced to 1), extension filters, and earlier contract tests.
+SQLite exact repository CREATE/ALTER statements tested in memory: existing
+job gets NULL, updated record persists. Added app-level migration,
+ComponentManager identity/corruption and exact process-argument tests; full Tauri
+compile and actual strict download worker fixture not yet run.
+
+Still required before any early confirm button or real record: native
+request ledger synchronized with cancellation/retry/close, tie artifact to
+actual verified generation and media identity, separately issue tokens to
+shared-flight consumers, atomic job + metadata insertion, strict queue
+redemption after destination selection, and output evidence. Verify older app
+downgrade behavior: an old version does not understand the new column and must
+not resume strict jobs using its legacy fallback policy. Keep early creation
+QA-only and isolated until a safe compatibility strategy is implemented.

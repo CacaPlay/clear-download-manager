@@ -30,6 +30,21 @@ pub(crate) use folder_v3::qa_probe as qa_folder_probe;
 #[cfg(target_os = "linux")]
 mod linux_test;
 
+/// One full verified generation supplies extraction, processing and Deno.
+pub(crate) struct VerifiedMediaChoiceSnapshot {
+    pub(crate) identity: [u8; 32],
+    pub(crate) runtime: MediaRuntimePaths,
+    pub(crate) deno: Option<PathBuf>,
+}
+
+fn media_generation_identity(domain: &[u8], approved_inventory: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(domain);
+    hash.update([0]);
+    hash.update(approved_inventory);
+    hash.finalize().into()
+}
+
 const COMPONENT_SCHEMA_VERSION: u32 = 1;
 const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_COMPONENT_BYTES: u64 = 512 * 1024 * 1024;
@@ -1617,13 +1632,31 @@ impl ComponentManager {
     pub(crate) fn resolve_media_search_tools(
         &self,
     ) -> Result<(PathBuf, Option<PathBuf>), ComponentError> {
+        let snapshot = self.resolve_media_choice_snapshot()?;
+        Ok((snapshot.runtime.yt_dlp, snapshot.deno))
+    }
+
+    pub(crate) fn resolve_media_choice_snapshot(
+        &self,
+    ) -> Result<VerifiedMediaChoiceSnapshot, ComponentError> {
         let id = ComponentId::MediaTools;
         #[cfg(all(windows, feature = "qa-media-folder-v3"))]
         if let Some(session) = &self.folder_session {
-            let (paths, _) = session
-                .verified()
+            let (paths, _, proof_sha256) = session
+                .verified_with_identity()
                 .map_err(|_| ComponentError::Corrupted(id))?;
-            return Ok((paths.yt_dlp, Some(paths.deno)));
+            return Ok(VerifiedMediaChoiceSnapshot {
+                identity: media_generation_identity(b"cdm-folder-v3", proof_sha256.as_bytes()),
+                runtime: MediaRuntimePaths {
+                    yt_dlp: paths.yt_dlp,
+                    ffmpeg_dir: paths
+                        .ffmpeg
+                        .parent()
+                        .ok_or(ComponentError::Corrupted(id))?
+                        .to_path_buf(),
+                },
+                deno: Some(paths.deno),
+            });
         }
         let installing = self
             .installing
@@ -1671,7 +1704,25 @@ impl ComponentManager {
             .contains(&Capability::JsRuntime)
             .then(|| resolve_path(Capability::JsRuntime))
             .transpose()?;
-        Ok((yt_dlp, js_runtime))
+        let ffmpeg = resolve_path(Capability::MediaMerge)?;
+        let ffprobe = resolve_path(Capability::MediaProbe)?;
+        let ffmpeg_dir = ffmpeg
+            .parent()
+            .ok_or(ComponentError::Corrupted(id))?
+            .to_path_buf();
+        if ffprobe.parent() != Some(ffmpeg_dir.as_path()) {
+            return Err(ComponentError::Corrupted(id));
+        }
+        // The manifest comes from the same read_active/verify_directory
+        // operation, including signed catalog equality or embedded pins.
+        // Hash the approved inventory, not an unverified filesystem path.
+        let inventory = serde_json::to_vec(&manifest)
+            .map_err(|error| ComponentError::InvalidManifest(error.to_string()))?;
+        Ok(VerifiedMediaChoiceSnapshot {
+            identity: media_generation_identity(b"cdm-legacy-v1-v2", &inventory),
+            runtime: MediaRuntimePaths { yt_dlp, ffmpeg_dir },
+            deno: js_runtime,
+        })
     }
 
     pub(crate) fn install_component_from_package(

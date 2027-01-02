@@ -460,6 +460,11 @@ pub(crate) struct Session {
 }
 impl Session {
     pub(crate) fn verified(&self) -> io::Result<(Paths, String)> {
+        let (paths, version, _) = self.verified_with_identity()?;
+        Ok((paths, version))
+    }
+
+    pub(crate) fn verified_with_identity(&self) -> io::Result<(Paths, String, String)> {
         if self.store.state()?.as_ref() != Some(&self.state) {
             return Err(invalid("leased folder pointer changed"));
         }
@@ -473,7 +478,11 @@ impl Session {
         {
             return Err(invalid("leased generation conflicts with state"));
         }
-        Ok((paths, verified.payload.manifest.version.clone()))
+        Ok((
+            paths,
+            verified.payload.manifest.version.clone(),
+            self.state.active.proof_sha256.clone(),
+        ))
     }
 }
 

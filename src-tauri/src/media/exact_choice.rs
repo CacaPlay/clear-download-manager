@@ -1,4 +1,5 @@
 //! Exact early-choice contract (no IPC/UI exposure until worker integration).
+#[cfg(test)]
 use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ExactVideo {
@@ -31,18 +32,25 @@ impl ExactVideo {
             _ => return None,
         };
         let base = if self.audio_id.is_some() { "bv" } else { "b" };
+        let (video_ext, audio_ext) = match self.mode.as_str() {
+            "video_mp4" => ("[ext=mp4]", "[ext=m4a]"),
+            "video_webm" => ("[ext=webm]", "[ext=webm]"),
+            "video_mkv" => ("", ""),
+            _ => return None,
+        };
         let selector = format!(
-            "{base}[format_id={}][height={}]{fps}",
+            "{base}[format_id={}]{video_ext}[height={}]{fps}",
             self.video_id, self.height
         );
         Some(match &self.audio_id {
-            Some(audio) => format!("{selector}+ba[format_id={audio}]"),
+            Some(audio) => format!("{selector}+ba[format_id={audio}]{audio_ext}"),
             None => selector,
         })
     }
 }
 /// Validated track observation from exactly one extraction artifact. The
 /// caller must derive these fields from native extractor JSON, not IPC.
+#[cfg(test)]
 pub(super) struct Track {
     pub(super) id: String,
     pub(super) public_http: bool,
@@ -53,6 +61,7 @@ pub(super) struct Track {
     pub(super) height: Option<u32>,
     pub(super) fps: Option<u32>,
 }
+#[cfg(test)]
 pub(super) fn choices_from_artifact(profile: &str, tracks: &[Track]) -> Vec<ExactVideo> {
     // Keep ambiguous IDs out even when the conflicting row is private/DRM.
     // Never combine tracks supplied by callers from different artifacts.
@@ -64,6 +73,7 @@ pub(super) fn choices_from_artifact(profile: &str, tracks: &[Track]) -> Vec<Exac
         track.public_http
             && !track.drm
             && counts.get(track.id.as_str()) == Some(&1)
+            && matches!(track.extension.as_str(), "mp4" | "webm" | "m4a" | "mkv")
             && !track.id.is_empty()
             && track.id.len() <= 16
             && track.id.bytes().all(|byte| byte.is_ascii_digit())
@@ -115,6 +125,7 @@ pub(super) fn choices_from_artifact(profile: &str, tracks: &[Track]) -> Vec<Exac
 // request context. Caller must supply cryptographic randomness and reverify the
 // signed runtime before redemption. This module deliberately has no IPC entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) struct Scope {
     pub(super) window: String,
     pub(super) generation: u64,
@@ -125,22 +136,61 @@ pub(super) struct Scope {
     pub(super) runtime_digest: [u8; 32],
 }
 
+#[cfg(test)]
 pub(super) type Token = [u8; 32];
 
+#[cfg(test)]
 struct Proof {
     scope: Scope,
     choice: ExactVideo,
     expires: u64,
 }
 
+#[cfg(test)]
 const MAX_PENDING_PROOFS: usize = 512;
+#[cfg(test)]
 const MAX_PROOF_TTL_SECONDS: u64 = 120;
 
 #[derive(Default)]
+#[cfg(test)]
 pub(super) struct ChoiceProofs {
     pending: HashMap<Token, Proof>,
+    current: HashMap<String, (Scope, bool)>,
 }
+#[cfg(test)]
 impl ChoiceProofs {
+    // Activation and redemption share a lock, preserving ordering even when
+    // late enrichment and confirmation arrive concurrently.
+    pub(super) fn activate(&mut self, scope: Scope) -> bool {
+        if !scope.anonymous
+            || scope.window.is_empty()
+            || scope.generation == 0
+            || scope.request == 0
+        {
+            return false;
+        }
+        if let Some((current, closed)) = self.current.get(&scope.window) {
+            if current == &scope {
+                return !closed;
+            }
+            if scope.generation < current.generation
+                || (scope.generation == current.generation && scope.request <= current.request)
+            {
+                return false;
+            }
+        } else if self.current.len() >= 64 {
+            return false;
+        }
+        self.pending
+            .retain(|_, proof| proof.scope.window != scope.window);
+        self.current.insert(scope.window.clone(), (scope, false));
+        true
+    }
+    fn is_current(&self, scope: &Scope) -> bool {
+        self.current
+            .get(&scope.window)
+            .is_some_and(|(current, closed)| current == scope && !closed)
+    }
     // now/expires are monotonic seconds; expiration supplied by caller must
     // already account for the provider URL safety margin.
     pub(super) fn issue(
@@ -153,7 +203,8 @@ impl ChoiceProofs {
     ) -> Option<Token> {
         self.pending.retain(|_, proof| proof.expires > now);
         let expires = expires.min(now.saturating_add(MAX_PROOF_TTL_SECONDS));
-        if !scope.anonymous
+        if !self.is_current(&scope)
+            || !scope.anonymous
             || token == [0; 32]
             || expires <= now
             || choice.selector().is_none()
@@ -185,19 +236,27 @@ impl ChoiceProofs {
     }
     pub(super) fn redeem(&mut self, token: Token, scope: &Scope, now: u64) -> Option<ExactVideo> {
         self.pending.retain(|_, proof| proof.expires > now);
-        if !self
-            .pending
-            .get(&token)
-            .is_some_and(|proof| &proof.scope == scope)
+        if !self.is_current(scope)
+            || !self
+                .pending
+                .get(&token)
+                .is_some_and(|proof| &proof.scope == scope)
         {
             return None;
         }
-        self.pending.remove(&token).map(|proof| proof.choice)
+        let choice = self.pending.remove(&token).map(|proof| proof.choice)?;
+        self.invalidate(&scope.window, scope.generation);
+        Some(choice)
     }
     pub(super) fn invalidate(&mut self, window: &str, generation: u64) {
         self.pending.retain(|_, proof| {
             proof.scope.window != window || proof.scope.generation != generation
         });
+        if let Some((scope, closed)) = self.current.get_mut(window) {
+            if scope.generation == generation {
+                *closed = true;
+            }
+        }
     }
 }
 /// Durable job provenance contains no stream URL, headers, cookies, token,
@@ -251,7 +310,7 @@ mod tests {
     fn pair_pins_ids_height_rate_and_never_has_alternatives() {
         assert_eq!(
             choice().selector().as_deref(),
-            Some("bv[format_id=136][height=720][fps>=29][fps<=31]+ba[format_id=140]")
+            Some("bv[format_id=136][ext=mp4][height=720][fps>=29][fps<=31]+ba[format_id=140][ext=m4a]")
         );
     }
     #[test]
@@ -261,7 +320,7 @@ mod tests {
         value.fps = None;
         assert_eq!(
             value.selector().as_deref(),
-            Some("b[format_id=136][height=720]")
+            Some("b[format_id=136][ext=mp4][height=720]")
         );
     }
     #[test]
@@ -294,9 +353,14 @@ mod tests {
             runtime_digest: [8; 32],
         }
     }
+    fn active_proofs() -> ChoiceProofs {
+        let mut registry = ChoiceProofs::default();
+        assert!(registry.activate(scope()));
+        registry
+    }
     #[test]
     fn stable_identity_survives_enrichment_and_cannot_be_redeemed_twice() {
-        let mut registry = ChoiceProofs::default();
+        let mut registry = active_proofs();
         let ctx = scope();
         let first = registry
             .issue([1; 32], ctx.clone(), choice(), 10, 100)
@@ -316,7 +380,7 @@ mod tests {
     }
     #[test]
     fn proof_scope_rejects_other_window_generation_request_source_and_runtime() {
-        let mut registry = ChoiceProofs::default();
+        let mut registry = active_proofs();
         let ctx = scope();
         let token = registry
             .issue([1; 32], ctx.clone(), choice(), 10, 100)
@@ -353,7 +417,7 @@ mod tests {
     }
     #[test]
     fn expiration_and_invalidation_fail_closed() {
-        let mut registry = ChoiceProofs::default();
+        let mut registry = active_proofs();
         let ctx = scope();
         assert!(registry
             .issue([0; 32], ctx.clone(), choice(), 10, 100)
@@ -373,7 +437,7 @@ mod tests {
     }
     #[test]
     fn token_collision_does_not_replace_existing_proof() {
-        let mut registry = ChoiceProofs::default();
+        let mut registry = active_proofs();
         let ctx = scope();
         let token = registry
             .issue([1; 32], ctx.clone(), choice(), 10, 100)
@@ -440,7 +504,7 @@ mod tests {
     }
     #[test]
     fn authenticated_scope_never_issues_provisional_proofs() {
-        let mut registry = ChoiceProofs::default();
+        let mut registry = active_proofs();
         let authenticated = Scope {
             anonymous: false,
             ..scope()
@@ -451,7 +515,7 @@ mod tests {
     }
     #[test]
     fn ttl_cap_and_duplicate_delivery_do_not_extend_original_expiry() {
-        let mut registry = ChoiceProofs::default();
+        let mut registry = active_proofs();
         let context = scope();
         let token = registry
             .issue([1; 32], context.clone(), choice(), 10, u64::MAX)
@@ -543,5 +607,72 @@ mod tests {
                 &selector
             )
             .is_none());
+    }
+    #[test]
+    fn two_different_options_cannot_both_confirm_same_preparation() {
+        use std::sync::{Arc, Mutex};
+        let ctx = scope();
+        let mut proofs = active_proofs();
+        let first = proofs
+            .issue([1; 32], ctx.clone(), choice(), 10, 100)
+            .unwrap();
+        let mut second_choice = choice();
+        second_choice.height = 1080;
+        let second = proofs
+            .issue([2; 32], ctx.clone(), second_choice, 10, 100)
+            .unwrap();
+        let shared = Arc::new(Mutex::new(proofs));
+        let handles = [first, second]
+            .into_iter()
+            .map(|token| {
+                let registry = shared.clone();
+                let scope = ctx.clone();
+                std::thread::spawn(move || {
+                    registry.lock().unwrap().redeem(token, &scope, 20).is_some()
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .filter(|v| *v)
+                .count(),
+            1
+        );
+    }
+    #[test]
+    fn stale_enrichment_cannot_reopen_confirmed_cancelled_or_superseded_request() {
+        let mut registry = active_proofs();
+        let previous = scope();
+        let next = Scope {
+            request: previous.request + 1,
+            ..previous.clone()
+        };
+        let first = registry
+            .issue([1; 32], previous.clone(), choice(), 10, 100)
+            .unwrap();
+        assert!(registry.activate(next.clone()));
+        assert!(!registry.activate(previous.clone()));
+        assert!(registry.redeem(first, &previous, 11).is_none());
+        assert!(registry
+            .issue([2; 32], previous, choice(), 11, 100)
+            .is_none());
+        let token = registry
+            .issue([3; 32], next.clone(), choice(), 11, 100)
+            .unwrap();
+        assert!(registry.redeem(token, &next, 12).is_some());
+        assert!(!registry.activate(next.clone()));
+        assert!(registry
+            .issue([4; 32], next.clone(), choice(), 13, 100)
+            .is_none());
+        let new_window = Scope {
+            generation: next.generation + 1,
+            request: 1,
+            ..next
+        };
+        assert!(registry.activate(new_window.clone()));
+        registry.invalidate(&new_window.window, new_window.generation);
+        assert!(!registry.activate(new_window));
     }
 }

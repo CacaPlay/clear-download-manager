@@ -565,12 +565,16 @@ pub(crate) fn run_media_worker_inner(
     if crate::job_uses_legacy_removed_provider(&connection, id)? {
         return Err(crate::legacy_removed_provider_error());
     }
-    let (source_url, selector, output_mode, destination_dir, requested_filename, expected_duration_seconds):
-        (String, String, String, String, String, Option<f64>) = connection.query_row(
-        "SELECT source_url,format_selector,output_mode,destination_dir,requested_filename,expected_duration_seconds FROM media_jobs WHERE job_id=?1",
+    let (source_url, selector, output_mode, destination_dir, requested_filename, expected_duration_seconds, exact_choice):
+        (String, String, String, String, String, Option<f64>, Option<String>) = connection.query_row(
+        "SELECT source_url,format_selector,output_mode,destination_dir,requested_filename,expected_duration_seconds,exact_choice FROM media_jobs WHERE job_id=?1",
         params![id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
     ).map_err(|error| error.to_string())?;
+    let exact_choice = exact_choice
+        .as_deref()
+        .map(super::super::exact_choice_durable::decode_exact_job)
+        .transpose()?;
     let initial_status: String = connection
         .query_row("SELECT status FROM jobs WHERE id=?1", params![id], |row| {
             row.get(0)
@@ -613,6 +617,42 @@ pub(crate) fn run_media_worker_inner(
     ensure_public_network_resolution(&parsed_source)?;
     let parsed_source = normalize_tiktok_source_url(parsed_source);
     let source_url = parsed_source.to_string();
+    // A persisted early selection always resumes anonymously, regardless of
+    // later global cookie settings. No stored session paths or secrets.
+    let strict_snapshot = exact_choice
+        .as_ref()
+        .map(|choice| {
+            let snapshot = crate::components::global()
+                .ok_or_else(crate::components::media_tools_required_error)?
+                .resolve_media_choice_snapshot()
+                .map_err(|error| error.to_string())?;
+            choice
+                .validated_attempt(
+                    super::super::exact_choice_durable::source_digest(&source_url),
+                    snapshot.identity,
+                    &media_extraction_profiles(&parsed_source),
+                    true,
+                    &output_mode,
+                    &selector,
+                )
+                .ok_or_else(|| {
+                    "La selección multimedia exacta ya no es válida; vuelve a analizar el enlace"
+                        .to_string()
+                })?;
+            // Strict early choices require the verified JS runtime from this
+            // snapshot. Never substitute host Node or a different generation.
+            if snapshot.deno.is_none() {
+                return Err(
+                    "La selección exacta requiere componentes multimedia verificados".to_string(),
+                );
+            }
+            Ok::<_, String>(snapshot)
+        })
+        .transpose()?;
+    let runtime = strict_snapshot
+        .as_ref()
+        .map(|snapshot| &snapshot.runtime)
+        .unwrap_or(runtime);
     fs::create_dir_all(&destination_dir).map_err(|error| error.to_string())?;
     let started_at = SystemTime::now();
     fs::create_dir_all(&work_dir).map_err(|error| {
@@ -645,54 +685,71 @@ pub(crate) fn run_media_worker_inner(
             clip_media_requested_filename(requested_filename.trim(), output_name_limit)
         )
     };
-    let mut active_session = session.clone();
-    let mut download_attempts = media_extraction_profiles(&parsed_source)
-        .iter()
-        .map(|extractor_args| {
-            (
-                (*extractor_args).to_string(),
-                source_url.clone(),
-                parsed_source.clone(),
-                selector.clone(),
-                None,
-            )
-        })
-        .collect::<Vec<_>>();
-    if let Some(reuse) = resolver::prepare_download_reuse(
-        &parsed_source,
-        &active_session,
-        &selector,
-        &output_mode,
-        &work_dir,
-        id,
-    ) {
-        download_attempts.insert(
-            0,
-            (
-                reuse.extractor_args,
-                reuse.source_url,
-                reuse.parsed_source,
-                reuse.selector,
-                Some(reuse.info_json),
-            ),
-        );
-    }
-    if let Some(embed_source) = tiktok_embed_source_url(&parsed_source) {
-        if let Ok(embed_parsed) = Url::parse(&embed_source) {
-            // The public embed exposes a progressive MP4 even when the normal
-            // TikTok webpage extractor is rejected. It is deliberately last so
-            // the primary source and its format selection remain unchanged.
-            download_attempts.push((
-                String::new(),
-                embed_source,
-                embed_parsed,
-                if super::super::selector_pins_video(&selector) {
-                    selector.clone()
-                } else {
-                    "best".into()
-                },
-                None,
-            ));
+    let strict = exact_choice.is_some();
+    let mut active_session = if strict {
+        MediaSessionOptions::default()
+    } else {
+        session.clone()
+    };
+    let mut download_attempts = if let Some(choice) = exact_choice.as_ref() {
+        vec![(
+            choice.choice.profile.clone(),
+            source_url.clone(),
+            parsed_source.clone(),
+            selector.clone(),
+            None,
+        )]
+    } else {
+        media_extraction_profiles(&parsed_source)
+            .iter()
+            .map(|extractor_args| {
+                (
+                    (*extractor_args).to_string(),
+                    source_url.clone(),
+                    parsed_source.clone(),
+                    selector.clone(),
+                    None,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    if !strict {
+        if let Some(reuse) = resolver::prepare_download_reuse(
+            &parsed_source,
+            &active_session,
+            &selector,
+            &output_mode,
+            &work_dir,
+            id,
+        ) {
+            download_attempts.insert(
+                0,
+                (
+                    reuse.extractor_args,
+                    reuse.source_url,
+                    reuse.parsed_source,
+                    reuse.selector,
+                    Some(reuse.info_json),
+                ),
+            );
+        }
+        if let Some(embed_source) = tiktok_embed_source_url(&parsed_source) {
+            if let Ok(embed_parsed) = Url::parse(&embed_source) {
+                // The public embed exposes a progressive MP4 even when the normal
+                // TikTok webpage extractor is rejected. It is deliberately last so
+                // the primary source and its format selection remain unchanged.
+                download_attempts.push((
+                    String::new(),
+                    embed_source,
+                    embed_parsed,
+                    if super::super::selector_pins_video(&selector) {
+                        selector.clone()
+                    } else {
+                        "best".into()
+                    },
+                    None,
+                ));
+            }
         }
     }
     let mut refresh_attempts = 0usize;
@@ -728,6 +785,25 @@ pub(crate) fn run_media_worker_inner(
         let bandwidth_policy = crate::downloads::read_job_bandwidth_policy(&connection, id);
         output_path = None;
         media_id = None;
+        let strict_attempt_snapshot = if let Some(previous) = strict_snapshot.as_ref() {
+            let current = crate::components::global()
+                .ok_or_else(crate::components::media_tools_required_error)?
+                .resolve_media_choice_snapshot()
+                .map_err(|error| error.to_string())?;
+            if current.identity != previous.identity
+                || current.runtime.yt_dlp != previous.runtime.yt_dlp
+                || current.runtime.ffmpeg_dir != previous.runtime.ffmpeg_dir
+                || current.deno != previous.deno
+            {
+                return Err(
+                    "Los componentes de la selección exacta cambiaron; vuelve a analizar el enlace"
+                        .into(),
+                );
+            }
+            Some(current)
+        } else {
+            None
+        };
         let mut command = build_media_download_command(
             runtime,
             &attempt_parsed,
@@ -741,6 +817,9 @@ pub(crate) fn run_media_worker_inner(
             &active_session,
             info_json.as_deref(),
             &bandwidth_policy,
+            strict_attempt_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.deno.as_deref()),
         );
 
         let mut child = match command.spawn() {
@@ -998,6 +1077,22 @@ pub(crate) fn run_media_worker_inner(
                 last_download_error = error;
             } else if last_download_error.is_empty() {
                 last_download_error = "La descarga multimedia no pudo completarse".into();
+            }
+            if strict {
+                if matches!(
+                    classify_media_process_error(&last_download_error),
+                    MediaFailureClass::Captcha
+                ) {
+                    persist_media_intervention_required(&connection, id);
+                    return Err(
+                        "intervention_required: la plataforma solicitó una verificación humana"
+                            .into(),
+                    );
+                }
+                // Every fallback below changes profile, source, selector or
+                // session; none is authorized for a persisted exact choice.
+                // Pause/resume can re-extract the same original strict choice.
+                break;
             }
             if active_session.use_brave_cookies
                 && is_browser_cookie_copy_error(&last_download_error)

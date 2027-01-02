@@ -790,6 +790,29 @@ fn media_search_tools_resolve_from_one_verified_component_snapshot() {
 }
 
 #[test]
+fn media_choice_snapshot_binds_runtime_inventory_and_checks_sibling_integrity() {
+    let temp = tempdir().expect("temp dir");
+    let (manager, pins) = manager_in(temp.path());
+    let package = make_package(temp.path(), ComponentId::MediaTools, "1.0.0", &pins);
+    let installed = manager.install_component_from_package(&package).unwrap();
+    let first = manager.resolve_media_choice_snapshot().unwrap();
+    let second = manager.resolve_media_choice_snapshot().unwrap();
+    assert_eq!(first.identity, second.identity);
+    assert_eq!(first.runtime.yt_dlp, second.runtime.yt_dlp);
+    assert_eq!(first.deno, second.deno);
+    assert_eq!(first.runtime.ffmpeg_dir, installed.directory.unwrap());
+    let upgraded = make_package(temp.path(), ComponentId::MediaTools, "1.0.1", &pins);
+    let status = manager.install_component_from_package(&upgraded).unwrap();
+    let next = manager.resolve_media_choice_snapshot().unwrap();
+    assert_ne!(first.identity, next.identity);
+    fs::write(status.directory.unwrap().join("ffprobe.exe"), b"tampered").unwrap();
+    assert!(matches!(
+        manager.resolve_media_choice_snapshot(),
+        Err(ComponentError::Corrupted(ComponentId::MediaTools))
+    ));
+}
+
+#[test]
 fn component_install_cancel_is_accepted_only_during_download() {
     let operation = ComponentOperationControl::new();
     assert!(!operation.request_cancel().unwrap());

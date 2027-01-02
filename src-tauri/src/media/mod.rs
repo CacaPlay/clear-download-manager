@@ -12,9 +12,11 @@ const MAX_PLAYLIST_ITEMS: usize = 1000;
 
 mod analysis;
 mod download;
-// Native exact-choice contract remains test-only until durable worker wiring.
-#[cfg(test)]
+// Strict persisted selection contract. Provisional proof issuance remains test-only.
 mod exact_choice;
+#[cfg(test)]
+mod exact_choice_artifact;
+mod exact_choice_durable;
 mod extraction;
 mod finalization;
 mod formats;
@@ -973,11 +975,15 @@ fn build_media_download_command(
     session: &MediaSessionOptions,
     info_json: Option<&Path>,
     bandwidth_policy: &crate::downloads::BandwidthPolicy,
+    verified_deno: Option<Option<&Path>>,
 ) -> Command {
     let mut command = background_command(&runtime.yt_dlp);
     let format_selector =
         media_format_selector(parsed_source, selector, output_mode, extractor_args);
-    enable_available_js_runtime(&mut command);
+    match verified_deno {
+        Some(deno) => crate::enable_js_runtime_path(&mut command, deno),
+        None => enable_available_js_runtime(&mut command),
+    }
     configure_tiktok_command(&mut command, parsed_source);
     configure_extractor_attempt(&mut command, parsed_source, extractor_args);
     configure_session_arguments(&mut command, session);
@@ -1585,6 +1591,7 @@ mod online_embed_tests {
                     &session,
                     None,
                     &policy,
+                    None,
                 );
                 let args = command
                     .get_args()
@@ -1730,5 +1737,51 @@ mod failure_state_tests {
             .query_row("SELECT status FROM jobs WHERE id=1", [], |row| row.get(0))
             .expect("read paused job state");
         assert_eq!(paused_status, "paused");
+    }
+}
+
+#[cfg(test)]
+mod exact_download_command_tests {
+    use super::*;
+    #[test]
+    fn exact_selector_and_verified_runtime_are_not_rewritten() {
+        let source = Url::parse("https://www.youtube.com/watch?v=example").unwrap();
+        let runtime = MediaRuntimePaths {
+            yt_dlp: PathBuf::from("fixture/yt-dlp"),
+            ffmpeg_dir: PathBuf::from("fixture"),
+        };
+        let policy = crate::downloads::BandwidthPolicy::default();
+        let selector =
+            "bv[format_id=136][ext=mp4][height=720][fps>=29][fps<=31]+ba[format_id=140][ext=m4a]";
+        let deno = Path::new("fixture/deno");
+        let command = build_media_download_command(
+            &runtime,
+            &source,
+            source.as_str(),
+            selector,
+            "video_mp4",
+            Path::new("fixture"),
+            "%(title)s.%(ext)s",
+            "",
+            false,
+            &MediaSessionOptions::default(),
+            None,
+            &policy,
+            Some(Some(deno)),
+        );
+        let args = command
+            .get_args()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        let format_index = args.iter().position(|arg| arg == "--format").unwrap();
+        assert_eq!(args[format_index + 1], selector);
+        assert_eq!(selector_requested_height(selector), Some(720));
+        assert_eq!(selector_requested_fps(selector), Some(30));
+        assert!(args
+            .iter()
+            .any(|arg| arg == &format!("deno:{}", deno.display())));
+        assert!(!args.iter().any(|arg| arg == "--cookies"
+            || arg == "--cookies-from-browser"
+            || arg == "--load-info-json"));
     }
 }

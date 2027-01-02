@@ -274,6 +274,7 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE playlist_items ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE playlist_items ADD COLUMN last_error TEXT",
         "ALTER TABLE playlist_items ADD COLUMN automatic_retries INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE media_jobs ADD COLUMN exact_choice TEXT",
         "ALTER TABLE media_jobs ADD COLUMN thumbnail TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE media_jobs ADD COLUMN requested_filename TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE media_jobs ADD COLUMN expected_duration_seconds REAL",
@@ -608,6 +609,43 @@ mod tests {
             )
             .expect("detail column query");
         assert_eq!(detail_column_count, 1);
+    }
+
+    #[test]
+    fn exact_media_choice_is_nullable_for_existing_jobs_and_persists_across_migration() {
+        let connection = Connection::open_in_memory().unwrap();
+        migrate(&connection).unwrap();
+        connection
+            .execute(
+                "INSERT INTO jobs(title,detail,status) VALUES('fixture','','queued')",
+                [],
+            )
+            .unwrap();
+        let id = connection.last_insert_rowid();
+        connection.execute("INSERT INTO media_jobs(job_id,source_url,format_selector,output_mode,destination_dir) VALUES(?1,'https://example.com/video','best','video_mp4','fixture')",[id]).unwrap();
+        let initial: Option<String> = connection
+            .query_row(
+                "SELECT exact_choice FROM media_jobs WHERE job_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(initial.is_none());
+        connection
+            .execute(
+                "UPDATE media_jobs SET exact_choice='test-fixture' WHERE job_id=?1",
+                [id],
+            )
+            .unwrap();
+        migrate(&connection).unwrap();
+        let persisted: Option<String> = connection
+            .query_row(
+                "SELECT exact_choice FROM media_jobs WHERE job_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted.as_deref(), Some("test-fixture"));
     }
 
     #[test]
