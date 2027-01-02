@@ -48,9 +48,9 @@ pub(crate) use app::runtime::{
 #[cfg(test)]
 pub(crate) use app::state::WindowOperationRegistry;
 pub(crate) use app::state::{
-    begin_window_operation, current_window_operation, invalidate_window_operation,
-    register_window_process, window_operation_is_cancelled, LocalState, WindowOperation,
-    WorkerCompletion, WorkerCompletionGuard,
+    begin_window_operation, current_window_operation, current_window_operation_for_generation,
+    invalidate_window_operation, register_window_process, window_operation_is_cancelled,
+    LocalState, WindowOperation, WorkerCompletion, WorkerCompletionGuard,
 };
 
 #[cfg(all(feature = "github-updater", feature = "microsoft-store"))]
@@ -2015,6 +2015,51 @@ mod tests {
         let second = begin_window_operation(&registry, "media-prep");
         assert!(second.generation > first.generation);
         assert!(!window_operation_is_cancelled(&second));
+    }
+
+    #[test]
+    fn replaced_preparation_document_cannot_acquire_new_owner_by_reused_label() {
+        let registry: WindowOperationRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let first = begin_window_operation(&registry, "media-prep");
+        assert!(current_window_operation_for_generation(
+            &registry,
+            "media-prep",
+            Some(first.generation)
+        )
+        .is_some());
+        let next = begin_window_operation(&registry, "media-prep");
+        assert!(window_operation_is_cancelled(&first));
+        assert!(current_window_operation_for_generation(
+            &registry,
+            "media-prep",
+            Some(first.generation)
+        )
+        .is_none());
+        assert!(current_window_operation_for_generation(&registry, "media-prep", None).is_none());
+        let current =
+            current_window_operation_for_generation(&registry, "media-prep", Some(next.generation))
+                .unwrap();
+        assert!(Arc::ptr_eq(&current, &next));
+        invalidate_window_operation(&registry, "media-prep");
+        assert!(current_window_operation_for_generation(
+            &registry,
+            "media-prep",
+            Some(next.generation)
+        )
+        .is_none());
+        let reopened = begin_window_operation(&registry, "media-prep");
+        assert!(current_window_operation_for_generation(
+            &registry,
+            "media-prep",
+            Some(next.generation)
+        )
+        .is_none());
+        assert!(current_window_operation_for_generation(
+            &registry,
+            "media-prep",
+            Some(reopened.generation)
+        )
+        .is_some());
     }
 
     #[test]

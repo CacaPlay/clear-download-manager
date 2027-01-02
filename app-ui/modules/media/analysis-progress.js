@@ -13,6 +13,8 @@ export function acceptFirstUsableAnalysis(state, payload) {
   if (!state?.busy || state.closeRequested || state.analysis || state.error || state.analysisPreview) return false;
   if (!Number.isSafeInteger(payload?.requestId) || payload.requestId !== state.activeAnalysisRequestId
     || !Number.isSafeInteger(payload?.generation) || payload.generation !== state.sizeGeneration) return false;
+  if (!Number.isSafeInteger(payload?.preparationGeneration) || payload.preparationGeneration <= 0
+    || payload.preparationGeneration !== state.preparationGeneration) return false;
   const preview = payload.preview;
   const title = typeof preview?.title === 'string' ? preview.title.trim().slice(0, 400) : '';
   const heights = [...new Set((Array.isArray(preview?.availableVideoHeights) ? preview.availableVideoHeights : [])
@@ -41,7 +43,7 @@ export function acceptFirstUsableAnalysis(state, payload) {
     semantic.add(key);
     return true;
   }).slice(0,64).map(({token,outputMode,height,frameRate}) => ({token,outputMode,height,frameRate}));
-  state.earlyChoiceContext = {requestId:payload.requestId,generation:payload.generation};
+  state.earlyChoiceContext = {requestId:payload.requestId,generation:payload.generation,preparationGeneration:payload.preparationGeneration};
   state.earlyPreview = state.analysisPreview;
   state.earlyChoiceToken = '';
   return true;
@@ -51,7 +53,8 @@ function earlyContextCurrent(state) {
   return Boolean(state?.earlyChoiceContext && !state.closeRequested && !state.error
     && !state.sessionConsent && !state.cookiesPath
     && state.earlyChoiceContext.requestId === state.activeAnalysisRequestId
-    && state.earlyChoiceContext.generation === state.sizeGeneration);
+    && state.earlyChoiceContext.generation === state.sizeGeneration
+    && state.earlyChoiceContext.preparationGeneration === state.preparationGeneration);
 }
 
 export function currentEarlyChoice(state) {

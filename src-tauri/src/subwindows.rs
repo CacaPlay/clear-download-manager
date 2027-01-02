@@ -500,10 +500,16 @@ fn append_preparation_options(query: &mut Serializer<String>, options: Option<&V
     }
 }
 
-fn preparation_route(kind: &str, source: &str, options: Option<&Value>) -> Result<String, String> {
+fn preparation_route(
+    kind: &str,
+    source: &str,
+    options: Option<&Value>,
+    generation: u64,
+) -> Result<String, String> {
     let mut query = Serializer::new(String::new());
     query.append_pair("subwindow", "preparation");
     query.append_pair("kind", kind);
+    query.append_pair("preparationGeneration", &generation.to_string());
     if !source.trim().is_empty() {
         query.append_pair("source", source.trim());
     }
@@ -597,15 +603,15 @@ pub(crate) fn open_preparation_window_now(
         preferred_min_width,
         preferred_min_height,
     );
-    let route = preparation_route(&kind, &source, options.as_ref())?;
     close_other_preparation_window(&app, label);
     // A failed replacement must not leave Main disabled after the previous
     // reusable preparation window was hidden.
     let _ = set_main_modal_state(&app, true);
-    begin_window_operation(
+    let operation = begin_window_operation(
         &app.state::<crate::LocalState>().preparation_operations,
         label,
     );
+    let route = preparation_route(&kind, &source, options.as_ref(), operation.generation)?;
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.set_title(title);
         if label == HTTP_PREPARATION_LABEL {

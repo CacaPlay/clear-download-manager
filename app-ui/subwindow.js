@@ -31,6 +31,10 @@ const root = document.querySelector('#subwindow-root');
 const isHttpPreparation = windowLabel === 'http-prep';
 const previewMode = query.has('preview');
 const sourceFromQuery = String(query.get('source') || '').trim();
+// Allocated by the native open/reopen operation, not a counter reset by the
+// reused webview document. Static browser previews may omit it (final-only).
+const routeGeneration = Number(query.get('preparationGeneration') || 0);
+const preparationGeneration = Number.isSafeInteger(routeGeneration) && routeGeneration > 0 ? routeGeneration : null;
 const abortController = new AbortController();
 const thumbnailCache = new Map();
 const analysisCache = new Map();
@@ -181,6 +185,7 @@ const handoffMediaPreferences = (() => {
 const state = {
   kind: requestedKind,
   source: sourceFromQuery,
+  preparationGeneration,
   title: '',
   creator: '',
   analysis: null,
@@ -311,7 +316,8 @@ async function invokeMediaAnalysisWithRetry(url, generation = state.sizeGenerati
          cookiesPath: state.cookiesPath || null,
          windowLabel,
          analysisRequestId: requestId,
-         analysisGeneration: generation
+         analysisGeneration: generation,
+         preparationGeneration
        }, {
          onProgress: progress => {
            if (analysisIsCurrent(requestId, generation)) updateComponentInstallProgress(progress);
@@ -1367,7 +1373,7 @@ async function confirmDownload() {
         outputMode: earlyChoice.outputMode, expectedDurationSeconds: Number(state.analysis?.duration_seconds || 0) || null,
         filename: state.filenameTouched && state.filename.trim() ? state.filename.trim() : null,
         useBraveCookies: false, cookiesPath: null, earlyChoiceToken: earlyChoice.token,
-        analysisRequestId: state.activeAnalysisRequestId
+        analysisRequestId: state.activeAnalysisRequestId, preparationGeneration
       });
       await closePreparationAndReturnToMain();
       return;

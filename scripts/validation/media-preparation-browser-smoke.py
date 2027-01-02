@@ -50,11 +50,14 @@ with sync_playwright() as p:
  """)
  # Real rendered preparation frontend, with controlled synthetic native events.
  # No external provider, protected media, or playback.
- page.goto(base+'/app-ui/subwindow.html?preview=1&preferredFormat=mp4&source=https%3A%2F%2Fexample.org%2Fprogressive')
+ page.goto(base+'/app-ui/subwindow.html?preview=1&preparationGeneration=41&preferredFormat=mp4&source=https%3A%2F%2Fexample.org%2Fprogressive')
  page.wait_for_function("Boolean(window.progressArgs && window.fixtureListeners.has('media-analysis-first-usable'))")
- emit_progress = """(stale) => {const a=window.progressArgs;window.fixtureListeners.get('media-analysis-first-usable')({payload:{requestId:a.analysisRequestId+(stale?1:0),generation:a.analysisGeneration,preview:{title:'First usable fixture',creator:'Demo studio',durationLabel:'0:05',availableVideoHeights:[720],audioAvailable:true}}});}"""
+ emit_progress = """(stale) => {const a=window.progressArgs;window.fixtureListeners.get('media-analysis-first-usable')({payload:{requestId:a.analysisRequestId+(stale?1:0),generation:a.analysisGeneration,preparationGeneration:a.preparationGeneration,preview:{title:'First usable fixture',creator:'Demo studio',durationLabel:'0:05',availableVideoHeights:[720],audioAvailable:true}}});}"""
  page.evaluate(emit_progress, True)
  assert page.get_by_role('heading',name='First usable fixture').count()==0
+ # Reused webview label and reset local counters cannot admit prior page events.
+ page.evaluate("""()=>{const a=window.progressArgs;window.fixtureListeners.get('media-analysis-first-usable')({payload:{requestId:a.analysisRequestId,generation:a.analysisGeneration,preparationGeneration:a.preparationGeneration-1,preview:{title:'Old window fixture',availableVideoHeights:[720],audioAvailable:true}}});}""")
+ assert page.get_by_role('heading',name='Old window fixture').count()==0
  page.evaluate(emit_progress, False)
  page.get_by_role('heading',name='First usable fixture').wait_for()
  assert '720p' in page.locator('.media-copy').inner_text()
@@ -72,9 +75,9 @@ with sync_playwright() as p:
  # final snapshot cannot silently substitute resolution or format.
  token='a'*64
  for finalize_before_confirm in (False,True):
-  page.goto(base+'/app-ui/subwindow.html?preview=1&preferredFormat=mp4&source=https%3A%2F%2Fexample.org%2Fprogressive')
+  page.goto(base+'/app-ui/subwindow.html?preview=1&preparationGeneration=41&preferredFormat=mp4&source=https%3A%2F%2Fexample.org%2Fprogressive')
   page.wait_for_function("Boolean(window.progressArgs && window.fixtureListeners.has('media-analysis-first-usable'))")
-  page.evaluate("""(token)=>{const a=window.progressArgs;window.fixtureListeners.get('media-analysis-first-usable')({payload:{requestId:a.analysisRequestId,generation:a.analysisGeneration,preview:{title:'First usable exact fixture',durationLabel:'0:05',availableVideoHeights:[720],audioAvailable:true},exactChoices:[{token,outputMode:'video_mp4',height:720,frameRate:30}]}})}""",token)
+  page.evaluate("""(token)=>{const a=window.progressArgs;window.fixtureListeners.get('media-analysis-first-usable')({payload:{requestId:a.analysisRequestId,generation:a.analysisGeneration,preparationGeneration:a.preparationGeneration,preview:{title:'First usable exact fixture',durationLabel:'0:05',availableVideoHeights:[720],audioAvailable:true},exactChoices:[{token,outputMode:'video_mp4',height:720,frameRate:30}]}})}""",token)
   page.get_by_role('heading',name='First usable exact fixture').wait_for()
   assert page.get_by_role('button',name='Download',exact=True).is_disabled()
   page.locator('[data-role=early-choice]').check()
@@ -90,6 +93,7 @@ with sync_playwright() as p:
   assert receipt['earlyChoiceToken']==token and receipt['outputMode']=='video_mp4'
   assert receipt['formatSelector']=='' and receipt['url']=='https://example.org/progressive'
   assert receipt['analysisRequestId']==page.evaluate('window.progressArgs.analysisRequestId')
+  assert receipt['preparationGeneration']==41
  if os.environ.get('CDM_ANALYSIS_PROGRESS_ONLY') == '1':
   browser.close()
   print('PASS: first usable projection visible, stale progress ignored, final options enabled; exact choice confirmed before/after final without replacement')

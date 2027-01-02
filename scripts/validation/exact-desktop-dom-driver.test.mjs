@@ -42,7 +42,7 @@ async function runDriver({ rejection=staleReason, visibleSource=source, disabled
   };
   const context = {
     URLSearchParams,
-    location:{pathname:'/subwindow.html',search:'?source='+encodeURIComponent(source)},
+    location:{pathname:'/subwindow.html',search:'?preparationGeneration=41&source='+encodeURIComponent(source)},
     document,
     sessionStorage:{getItem:()=>stale,removeItem:()=>{}},
     MutationObserver: class {
@@ -72,6 +72,7 @@ test('stale rejection must be exact and fresh download uses actual enabled DOM c
   assert.equal(result.calls[0][0],'queue_media_download_secure');
   assert.equal(result.calls[0][1].earlyChoiceToken,stale);
   assert.equal(result.calls[0][1].url,staleSource);
+  assert.equal(result.calls[0][1].preparationGeneration,41);
 });
 test('unrelated stale rejection cannot count as stale proof or trigger the download', async ()=>{
   const result=await runDriver({rejection:'invalid args'});

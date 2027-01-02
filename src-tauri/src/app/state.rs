@@ -153,6 +153,19 @@ pub(crate) fn current_window_operation(
         .and_then(|operations| operations.get(label).cloned())
 }
 
+// A reusable webview label is not a document identity. The route receives this
+// generation from its native owner; calls queued by a former document cannot
+// rebind themselves to the newly opened operation with the same label.
+pub(crate) fn current_window_operation_for_generation(
+    registry: &WindowOperationRegistry,
+    label: &str,
+    generation: Option<u64>,
+) -> Option<Arc<WindowOperation>> {
+    let operation = current_window_operation(registry, label)?;
+    (generation == Some(operation.generation) && !window_operation_is_cancelled(&operation))
+        .then_some(operation)
+}
+
 pub(crate) fn finish_window_operation(
     registry: &WindowOperationRegistry,
     label: &str,

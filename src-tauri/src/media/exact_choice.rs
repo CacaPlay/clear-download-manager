@@ -320,6 +320,50 @@ impl PreparationRegistry {
         }
         self.proofs.issue(token, scope, choice, now, expires)
     }
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    pub(super) fn rejection_stage(
+        &self,
+        owner: &RequestOwner,
+        token: &Token,
+        runtime_digest: [u8; 32],
+        now: u64,
+    ) -> crate::qa_exact_desktop::SubmitStage {
+        use crate::qa_exact_desktop::SubmitStage::*;
+        let Some(current) = self.requests.get(&owner.window) else {
+            return RegistryOwnerMissing;
+        };
+        if current.generation != owner.generation {
+            return RegistryGenerationMismatch;
+        }
+        if current.request != owner.request {
+            return RegistryRequestMismatch;
+        }
+        if current.source_digest != owner.source_digest {
+            return RegistrySourceMismatch;
+        }
+        if !current.anonymous || !owner.anonymous {
+            return RegistryAnonymousMismatch;
+        }
+        let Some(proof) = self.proofs.pending.get(token) else {
+            return RegistryTokenMissing;
+        };
+        let scope = &proof.scope;
+        if scope.window != owner.window
+            || scope.generation != owner.generation
+            || scope.request != owner.request
+            || scope.source_digest != owner.source_digest
+            || !scope.anonymous
+        {
+            return RegistryScopeMismatch;
+        }
+        if scope.runtime_digest != runtime_digest {
+            return RegistryRuntimeMismatch;
+        }
+        if proof.expires <= now || !self.proofs.is_current(scope) {
+            return RegistryExpiredOrClosed;
+        }
+        RegistryOtherFailure
+    }
     pub(super) fn redeem(
         &mut self,
         owner: &RequestOwner,
@@ -825,6 +869,60 @@ mod tests {
             .issue(&owner, ctx, [2; 32], choice(), 11, 100)
             .is_none());
     }
+    #[test]
+    fn previous_document_duplicate_and_wrong_token_preserve_current_generation_proof() {
+        let former_scope = scope();
+        let former = RequestOwner {
+            window: former_scope.window.clone(),
+            generation: former_scope.generation,
+            request: 1,
+            source_digest: former_scope.source_digest,
+            anonymous: true,
+        };
+        let former_scope = Scope {
+            request: former.request,
+            ..former_scope
+        };
+        let mut registry = PreparationRegistry::default();
+        assert!(registry.begin(former.clone()));
+        let old_token = registry
+            .issue(&former, former_scope.clone(), [1; 32], choice(), 10, 100)
+            .unwrap();
+        let current = RequestOwner {
+            generation: former.generation + 1,
+            source_digest: [42; 32],
+            ..former.clone()
+        };
+        let current_scope = Scope {
+            generation: current.generation,
+            source_digest: current.source_digest,
+            ..former_scope.clone()
+        };
+        assert!(registry.begin(current.clone()));
+        let token = registry
+            .issue(&current, current_scope.clone(), [2; 32], choice(), 11, 100)
+            .unwrap();
+        // A late old-page request may have a larger JS request counter, but
+        // its native generation is older and cannot invalidate the new proof.
+        let old_duplicate = RequestOwner {
+            request: former.request + 1,
+            ..former.clone()
+        };
+        assert!(!registry.begin(old_duplicate));
+        assert!(registry
+            .issue(&former, former_scope, [3; 32], choice(), 12, 100)
+            .is_none());
+        assert!(registry
+            .redeem(&current, old_token, current_scope.runtime_digest, 12)
+            .is_none());
+        assert!(registry
+            .redeem(&former, token, current_scope.runtime_digest, 12)
+            .is_none());
+        assert!(registry
+            .redeem(&current, token, current_scope.runtime_digest, 12)
+            .is_some());
+    }
+
     #[test]
     fn redemption_derives_durable_identity_from_native_scope_not_caller() {
         let ctx = scope();

@@ -15,6 +15,10 @@
   const confirm = () => document.querySelector('button[data-action="download"]');
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const run = async () => {
+    const preparationGeneration=Number(new URLSearchParams(location.search).get('preparationGeneration'));
+    if (!Number.isSafeInteger(preparationGeneration) || preparationGeneration <= 0) {
+      await emit('driver-error'); return;
+    }
     const deadline = Date.now() + 25000;
     let radio;
     while (!(radio=earlyRadio())) {
@@ -40,7 +44,7 @@
         await window.__TAURI__.core.invoke('queue_media_download_secure', {
           url: staleSource, title: 'QA stale', thumbnail:null,formatSelector:'',
           outputMode:'video_mp4',expectedDurationSeconds:1,filename:null,
-          useBraveCookies:false,cookiesPath:null,earlyChoiceToken:stale,analysisRequestId:1
+          useBraveCookies:false,cookiesPath:null,earlyChoiceToken:stale,analysisRequestId:1,preparationGeneration
         });
         await emit('stale-accepted'); return;
       } catch (error) {

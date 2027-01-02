@@ -61,6 +61,7 @@ pub(crate) async fn analyze_media_url_with_session_for_window(
     window_label: String,
     analysis_request_id: Option<u64>,
     analysis_generation: Option<u64>,
+    preparation_generation: Option<u64>,
     window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, LocalState>,
@@ -69,8 +70,12 @@ pub(crate) async fn analyze_media_url_with_session_for_window(
     if label != window.label() {
         return Err("La ventana de preparación no coincide".into());
     }
-    let operation = current_window_operation(&state.preparation_operations, &label)
-        .ok_or_else(|| "La operación de preparación ya no está activa".to_string())?;
+    let operation = current_window_operation_for_generation(
+        &state.preparation_operations,
+        &label,
+        preparation_generation,
+    )
+    .ok_or_else(|| "La operación de preparación ya no está activa".to_string())?;
     #[cfg(feature = "qa-media-performance")]
     let exact_owner = analysis_request_id.and_then(|request| {
         crate::media::begin_exact_preparation(
@@ -91,7 +96,8 @@ pub(crate) async fn analyze_media_url_with_session_for_window(
                 if !window_operation_is_cancelled(&owner) {
                     #[allow(unused_mut)]
                     let mut payload = serde_json::json!({
-                        "requestId": request_id, "generation": generation, "preview": &preview
+                        "requestId": request_id, "generation": generation,
+                        "preparationGeneration": owner.generation, "preview": &preview
                     });
                     #[cfg(feature = "qa-media-performance")]
                     if let Some(exact_owner) = exact_owner.as_ref() {
@@ -340,6 +346,7 @@ pub(crate) fn queue_media_download_secure(
     cookies_path: Option<String>,
     early_choice_token: Option<String>,
     analysis_request_id: Option<u64>,
+    preparation_generation: Option<u64>,
     window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, LocalState>,
@@ -370,8 +377,14 @@ pub(crate) fn queue_media_download_secure(
                 "La opción anticipada no corresponde al análisis actual".to_string()
             })?;
             let label = window.label().to_owned();
-            let operation = current_window_operation(&state.preparation_operations, &label)
-                .ok_or_else(|| "La preparación multimedia ya no está activa".to_string())?;
+            let operation = current_window_operation_for_generation(
+                &state.preparation_operations,
+                &label,
+                preparation_generation,
+            )
+            .ok_or_else(|| {
+                "La opción anticipada ya no es válida; vuelve a analizar el enlace".to_string()
+            })?;
             #[cfg(feature = "qa-media-exact-desktop-test")]
             crate::qa_exact_desktop::record_submit_stage(
                 &url,
@@ -402,7 +415,7 @@ pub(crate) fn queue_media_download_secure(
         }
         #[cfg(not(feature = "qa-media-performance"))]
         {
-            let _ = (token, analysis_request_id, window);
+            let _ = (token, analysis_request_id, preparation_generation, window);
             return Err(
                 "La confirmación anticipada sólo está disponible en la edición de prueba".into(),
             );

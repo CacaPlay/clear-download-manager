@@ -261,7 +261,7 @@ pub(crate) fn redeem_exact_preparation(
         &source,
         crate::qa_exact_desktop::SubmitStage::RuntimeVerified,
     );
-    let record = match redeem_current(&owner, operation, token, runtime.identity) {
+    let record = match redeem_current(&owner, operation, token, runtime.identity, Some(&source)) {
         Ok(record) => record,
         Err(error) => {
             #[cfg(feature = "qa-media-exact-desktop-test")]
@@ -302,6 +302,7 @@ fn redeem_current(
     operation: &Arc<WindowOperation>,
     token: [u8; 32],
     runtime_identity: [u8; 32],
+    _qa_source: Option<&str>,
 ) -> Result<super::exact_choice::DurableChoice, String> {
     let invalid =
         || "La opción anticipada ya no es válida; vuelve a analizar el enlace".to_string();
@@ -309,9 +310,17 @@ fn redeem_current(
     if !enabled() || window_operation_is_cancelled(operation) {
         return Err(invalid());
     }
-    registry
-        .redeem(owner, token, runtime_identity, now())
-        .ok_or_else(invalid)
+    let clock = now();
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    let category = registry.rejection_stage(owner, &token, runtime_identity, clock);
+    let result = registry.redeem(owner, token, runtime_identity, clock);
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    if result.is_none() {
+        if let Some(source) = _qa_source {
+            crate::qa_exact_desktop::record_submit_stage(source, category);
+        }
+    }
+    result.ok_or_else(invalid)
 }
 
 #[cfg(all(test, windows, feature = "qa-media-folder-v3"))]
@@ -337,7 +346,7 @@ pub(super) fn qa_fixture_issue_and_redeem(
     let old_token = parse_token(&previous.token).unwrap();
     let owner = begin_exact_preparation(label, &operation, 2, source, false, None)
         .expect("new QA request must invalidate prior token");
-    assert!(redeem_current(&old.0, &operation, old_token, runtime_identity).is_err());
+    assert!(redeem_current(&old.0, &operation, old_token, runtime_identity, None).is_err());
     let option = issue_exact_preparation_options(&owner, &operation, preview)
         .into_iter()
         .find(|option| {
@@ -348,8 +357,8 @@ pub(super) fn qa_fixture_issue_and_redeem(
         .expect("fresh QA option");
     let token = parse_token(&option.token).unwrap();
     assert_ne!(token, old_token);
-    let record = redeem_current(&owner.0, &operation, token, runtime_identity).unwrap();
-    assert!(redeem_current(&owner.0, &operation, token, runtime_identity).is_err());
+    let record = redeem_current(&owner.0, &operation, token, runtime_identity, None).unwrap();
+    assert!(redeem_current(&owner.0, &operation, token, runtime_identity, None).is_err());
     record
 }
 

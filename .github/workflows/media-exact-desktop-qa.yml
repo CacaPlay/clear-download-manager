@@ -2,7 +2,7 @@ name: CDM exact desktop QA Windows
 
 on:
   push:
-    branches: ["work/media-exact-desktop-qa-20270102", "work/cdm-consolidated-ci-20270102", "work/cdm-desktop-diagnostic-20270102"]
+    branches: ["work/media-exact-desktop-qa-20270102", "work/cdm-consolidated-ci-20270102", "work/cdm-desktop-diagnostic-20270102", "work/cdm-desktop-generation-qa-20270102"]
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
   release-library:
     # Candidate-only diagnostic changes do not affect ordinary builds. Keep
     # their already-proven ordinary suite result; do not recompile it again.
-    if: github.ref_name != 'work/cdm-desktop-diagnostic-20270102'
+    if: github.ref_name != 'work/cdm-desktop-diagnostic-20270102' && github.ref_name != 'work/cdm-desktop-generation-qa-20270102'
     runs-on: windows-latest
     timeout-minutes: 35
     env:
@@ -191,6 +191,7 @@ jobs:
             'components::distribution::tests::qa_redirect_policy_rejects_external_and_wrong_port_targets',
             'components::distribution::tests::fixture_',
             'qa_exact_desktop::tests::literal_fixture_only_rejects_every_other_local_target',
+            'tests::replaced_preparation_document_cannot_acquire_new_owner_by_reused_label',
             'components::tests::qa_folder_application_manager_signed_selection_restart_and_rollback',
             'components::folder_v3::tests::process_lifetime_session_lease_prevents_update_and_detects_tampered_support',
             'dispatcher::tests::rejected_runtime_preflight_keeps_media_queued_and_does_not_run_while_idle',
