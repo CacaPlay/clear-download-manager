@@ -12,6 +12,64 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  release-library:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+      - name: Rust
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+          components: rustfmt
+          targets: x86_64-pc-windows-msvc
+      - name: Build frontend for the normal release library profile
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
+      - name: Full Windows release library suite with production catalog contract
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # This suite exercises the production URL rules and dynamic localhost
+          # fixtures, not the QA build's fixed-port-only component policy.
+          # Stage the same pinned legacy worker fixture as release-windows.yml.
+          $fixture = Join-Path $PWD 'src-tauri/resources/bin/aria2c.exe'
+          if (Test-Path -LiteralPath $fixture) { throw 'Unexpected pre-existing aria2 test fixture.' }
+          $fixtureDirectory = Join-Path $env:RUNNER_TEMP ('cdm-legacy-test-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $fixtureDirectory | Out-Null
+          try {
+            $archive = Join-Path $fixtureDirectory 'aria2.zip'
+            Invoke-WebRequest -Uri 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip' -OutFile $archive -TimeoutSec 60
+            $expected = '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288'
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+              throw 'The legacy Rust test fixture failed its pinned SHA-256 check.'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $fixtureDirectory 'unpacked')
+            $binary = Join-Path $fixtureDirectory 'unpacked/aria2-1.37.0-win-64bit-build1/aria2c.exe'
+            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'The pinned aria2 archive is missing its fixture.' }
+            Copy-Item -LiteralPath $binary -Destination $fixture
+            cargo test --release --manifest-path src-tauri/Cargo.toml --locked --lib --features maintainer-tooling -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw 'Full Windows release library suite failed' }
+          } finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Force }
+            Remove-Item -LiteralPath $fixtureDirectory -Recurse -Force
+          }
   desktop:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -92,14 +150,41 @@ jobs:
           if ($public.Length -ne 44) { throw 'invalid ephemeral public key' }
           "CDM_SPEED_DEMO_PUBLIC_KEY=$public" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Copy-Item -LiteralPath $tool -Destination (Join-Path $kit 'speed-demo-prepare.exe')
-      - name: Full Windows library suite and one release-optimized QA desktop build
+      - name: Fixed-policy QA checks and one release-optimized desktop build
         shell: pwsh
+        timeout-minutes: 30
         run: |
           $ErrorActionPreference = 'Stop'
           $qaConfig = Get-Content -LiteralPath 'src-tauri/tauri.qa-speed.conf.json' -Raw | ConvertFrom-Json
           $env:TAURI_CONFIG = $qaConfig | ConvertTo-Json -Depth 30 -Compress
-          cargo test --release --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features qa-media-exact-desktop-test --lib -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { throw 'Full Windows library suite failed' }
+          # The release-library job runs every ordinary test, including the
+          # dynamic-loopback and production catalog/download contracts. This
+          # isolated QA binary deliberately rejects those URLs; exercise its
+          # own fixed-port trust boundary and the real exact-selection modules.
+          foreach ($filter in @(
+            'components::distribution::tests::qa_build_trusts_only_its_fixed_loopback_component_route',
+            'components::distribution::tests::qa_redirect_policy_rejects_external_and_wrong_port_targets',
+            'components::distribution::tests::fixture_',
+            'qa_exact_desktop::tests::literal_fixture_only_rejects_every_other_local_target',
+            'components::tests::qa_folder_application_manager_signed_selection_restart_and_rollback',
+            'components::folder_v3::tests::process_lifetime_session_lease_prevents_update_and_detects_tampered_support',
+            'dispatcher::tests::rejected_runtime_preflight_keeps_media_queued_and_does_not_run_while_idle',
+            'media::resolver::analysis_trace::tests',
+            'media::resolver::first_usable_progress::tests',
+            'media::resolver::tests',
+            'media::analysis::tests',
+            'media::exact_choice',
+            'media::exact_download_command_tests',
+            'media::queue::tests::failed_media_metadata_insert_rolls_back_entire_job',
+            'db::tests::exact_media_choice_is_nullable_for_existing_jobs_and_persists_across_migration',
+            'components::tests::media_choice_snapshot_binds_runtime_inventory_and_checks_sibling_integrity'
+          )) {
+            $listed = cargo test --release --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features qa-media-exact-desktop-test --lib $filter -- --list
+            if ($LASTEXITCODE -ne 0) { throw "QA test enumeration failed: $filter" }
+            if (-not ($listed | Where-Object { $_ -match ': test$' })) { throw "QA filter matched no tests: $filter" }
+            cargo test --release --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features qa-media-exact-desktop-test --lib $filter -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw "QA test failed: $filter" }
+          }
           Remove-Item Env:TAURI_CONFIG
           npx.cmd --no-install tauri build --no-bundle --config src-tauri/tauri.qa-speed.conf.json --features qa-media-exact-desktop-test -- --no-default-features
           if ($LASTEXITCODE -ne 0) { throw 'isolated release-optimized QA app build failed' }

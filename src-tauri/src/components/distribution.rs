@@ -1020,7 +1020,7 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use std::{
         io::{self, Read, Write},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
         thread,
     };
 
@@ -1030,6 +1030,57 @@ mod tests {
         0x95, 0x67, 0x14, 0xe2, 0x4b, 0x8a, 0x55, 0x09, 0xbd, 0x73, 0x2c, 0xf1, 0x68, 0x0a, 0x44,
         0x97, 0x5e,
     ];
+
+    // Test servers must fail rather than block forever if URL validation
+    // rejects the request before connecting. Reset nonblocking on accepted
+    // sockets explicitly as Windows can inherit the listener's mode.
+    fn accept_fixture_client(listener: &TcpListener, timeout: Duration) -> io::Result<TcpStream> {
+        listener.set_nonblocking(true)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false)?;
+                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+                    return Ok(stream);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "component fixture did not receive a connection",
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    #[test]
+    fn fixture_listener_times_out_without_an_incoming_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let error = accept_fixture_client(&listener, Duration::from_millis(25)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn fixture_accepted_socket_waits_for_a_delayed_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            thread::sleep(Duration::from_millis(30));
+            stream.write_all(b"request").unwrap();
+        });
+        let mut stream = accept_fixture_client(&listener, Duration::from_secs(5)).unwrap();
+        let mut bytes = [0; 7];
+        stream.read_exact(&mut bytes).unwrap();
+        client.join().unwrap();
+        assert_eq!(&bytes, b"request");
+    }
 
     fn key() -> SigningKey {
         SigningKey::from_bytes(&TEST_SEED)
@@ -1323,7 +1374,8 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let location = destination.to_string();
             let server = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
+                let mut stream = accept_fixture_client(&listener, Duration::from_secs(5))
+                    .expect("component fixture connection");
                 let mut request = [0_u8; 1024];
                 let _ = stream.read(&mut request);
                 write!(
@@ -1755,7 +1807,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept_fixture_client(&listener, Duration::from_secs(5))
+                .expect("component fixture connection");
             let mut request = [0_u8; 2048];
             let _ = stream.read(&mut request);
             write!(
@@ -1836,7 +1889,8 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server_body = body.clone();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept_fixture_client(&listener, Duration::from_secs(5))
+                .expect("component fixture connection");
             let mut request = [0_u8; 2048];
             let _ = stream.read(&mut request);
             write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").unwrap();
@@ -1898,7 +1952,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept_fixture_client(&listener, Duration::from_secs(5))
+                .expect("component fixture connection");
             let mut request = [0_u8; 2048];
             let _ = stream.read(&mut request);
             write!(
@@ -1948,7 +2003,8 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let (release_server, wait_for_release) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept_fixture_client(&listener, Duration::from_secs(5))
+                .expect("component fixture connection");
             let mut request = [0_u8; 2048];
             let _ = stream.read(&mut request);
             stream
