@@ -274,6 +274,7 @@ fn finalize_rust_http_staging(
     if destination.exists() {
         return Err("Ya existe un archivo con el mismo nombre".into());
     }
+    let origin_marked = crate::downloads::origin::mark_staged_download(temp_path);
     super::move_file_no_replace(temp_path, destination)
         .map_err(|error| format!("No se pudo finalizar el archivo: {error}"))?;
     let final_size = destination
@@ -283,14 +284,11 @@ fn finalize_rust_http_staging(
     if final_size != downloaded {
         return Err("El archivo final no coincide con los bytes descargados".into());
     }
-    finalize_http_job_owned(
-        db_path,
-        id,
-        lease,
-        destination,
-        final_size,
-        "Completada y verificada",
-    )?;
+    let origin_available =
+        origin_marked && crate::downloads::origin::check_recovered_download(destination);
+    let detail =
+        crate::downloads::origin::completion_detail("Completada y verificada", origin_available);
+    finalize_http_job_owned(db_path, id, lease, destination, final_size, &detail)?;
     shadow_mark_http_completed(id, final_size);
     Ok(())
 }
@@ -1432,6 +1430,8 @@ mod destination_reservation_tests {
         )
         .expect("finalize complete staging file");
 
+        #[cfg(windows)]
+        assert!(crate::downloads::origin::check_recovered_download(&destination));
         assert!(destination.is_file());
         assert!(!temp_path.exists());
         let connection = Connection::open(&db_path).expect("reopen test database");

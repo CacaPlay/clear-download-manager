@@ -794,14 +794,11 @@ pub(crate) fn complete_verified_http_job(db_path: &Path, id: i64) -> bool {
         return true;
     }
     shadow_mark_http_finalizing(id);
-    let finalized = finalize_http_job(
-        db_path,
-        id,
-        &destination,
-        final_size,
+    let detail = crate::downloads::origin::completion_detail(
         "Completada y verificada · recuperación de finalización",
-    )
-    .is_ok();
+        crate::downloads::origin::check_recovered_download(&destination),
+    );
+    let finalized = finalize_http_job(db_path, id, &destination, final_size, &detail).is_ok();
     if finalized {
         shadow_mark_http_completed(id, final_size);
         // aria2 conserva su control mientras existe un parcial. Si la
