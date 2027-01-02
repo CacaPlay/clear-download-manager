@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { invokeWithOptionalComponent, renderInlineOptionalComponentPrompt, requestComponentManagerInstall } from '../../app-ui/modules/components/optional-install.js';
 import { configureExtension, queueExtensionSourceInBackground } from '../../app-ui/modules/extension/index.js';
 import { videoSearchDialog } from '../../app-ui/download-manager/view/dialogs.js';
+import { scheduleUnifiedSuggestions, submitUnifiedInput } from '../../app-ui/download-manager/search.js';
+import { runtimeState, searchState } from '../../app-ui/download-manager/state.js';
 import { unifiedSuggestionPanelMarkup } from '../../app-ui/download-manager/view/unified.js';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -92,12 +94,41 @@ test('unified search shows the first results while its request is still active',
   assert.doesNotMatch(markup, /dm-suggestion-skeletons/);
 });
 
-test('unified search displays its first page before awaiting the second remote page', async () => {
-  const source = await readFile(path.join(repositoryRoot, 'app-ui/download-manager/search.js'), 'utf8');
-  const firstPageDisplay = source.indexOf('runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(results, query)');
-  const secondPageRequest = source.indexOf('const second = await invokeSuggestionSearch(context, query.trim(), requestId, 10, 10)');
-  assert.ok(firstPageDisplay >= 0);
-  assert.ok(secondPageRequest > firstPageDisplay, 'the first results must be painted before the second page is requested');
+test('unified search installs MediaTools once and retries one complete 20-result request', async (t) => {
+  // The single-request search replaced the former two-page implementation.
+  // Check actual provider calls and visible state, not an obsolete source string.
+  const original = [globalThis.window, globalThis.document];
+  t.after(() => { [globalThis.window, globalThis.document] = original; searchState.cache.clear(); });
+  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.document = { querySelector: () => null };
+  const query = 'component single request fixture';
+  let installed = false;
+  let installs = 0;
+  const attempts = [];
+  const context = { async invoke(name, args) {
+    if (name === 'component_prompt_info') return { localTestPackage: true };
+    if (name === 'install_component_from_package') {
+      installs++;
+      installed = true;
+      return true;
+    }
+    if (name !== 'search_video_suggestions_page') return [];
+    attempts.push([args.query, args.limit, args.offset]);
+    if (!installed) throw mediaMissing;
+    return Array.from({length: 20}, (_, index) => ({
+      title: 'Fixture ' + index, source_url: 'https://example.test/fixture/' + index
+    }));
+  } };
+  scheduleUnifiedSuggestions(context, { value: query });
+  const search = submitUnifiedInput(context, query);
+  await new Promise(setImmediate);
+  assert.equal(typeof runtimeState.unifiedComponentPromptResolve, 'function');
+  runtimeState.unifiedComponentPromptResolve(true);
+  await search;
+  assert.equal(installs, 1);
+  assert.deepEqual(attempts, [[query, 20, 0], [query, 20, 0]]);
+  assert.equal(runtimeState.unifiedSuggestions.length, 20);
+  assert.equal(runtimeState.unifiedSuggestionBusy, false);
 });
 
 test('primary free-text suggestion requests use capability-aware install and retry', async () => {

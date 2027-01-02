@@ -6,7 +6,7 @@ import { reviewBatchLinks } from './batch-links.js';
 import { isPlayableJob, isVisuallySelected, jobsForSection, normalizeJobs, normalizePreferences, playlistJobId, resolveTheme, sectionForLayout } from './core/model.js';
 import { bindDownloadManagerActions, changeDownloadPriority, setDownloadJobStatus } from './actions.js';
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
-import { localUnifiedSuggestions, moveUnifiedSuggestion, paintUnifiedSearch, scheduleUnifiedSuggestions, submitUnifiedInput } from './search.js';
+import { moveUnifiedSuggestion, paintUnifiedSearch, scheduleUnifiedSuggestions, submitUnifiedInput } from './search.js';
 import { runtimeState, syncPreferences } from './state.js';
 import { bindVirtualListScroll } from './live.js';
 import { dmIcon } from './view/icons.js';
@@ -856,7 +856,6 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   unifiedInput?.addEventListener('focus', () => {
     runtimeState.unifiedFocused = true;
     runtimeState.unifiedQuery = unifiedInput.value;
-    if (!runtimeState.unifiedSuggestions.length) runtimeState.unifiedSuggestions = localUnifiedSuggestions(unifiedInput.value);
     paintUnifiedSearch(context, unifiedInput);
   });
   unifiedInput?.addEventListener('input', (event) => scheduleUnifiedSuggestions(context, event.currentTarget));
@@ -872,21 +871,8 @@ export function bindDownloadManagerEvents(context = {}, options = {}) {
   });
   root.querySelector('[data-dm-unified-submit]')?.addEventListener('click', () => { void submitUnifiedInput(context, undefined, rerender); });
   root.querySelector('[data-dm-unified-clear]')?.addEventListener('click', () => {
-    runtimeState.unifiedComponentPromptResolve?.(false);
-    runtimeState.unifiedComponentPromptResolve = null;
-    runtimeState.unifiedComponentPrompt = null;
-    runtimeState.unifiedComponentPromptAccepted = false;
-    runtimeState.unifiedComponentPromptDeclined = false;
-    runtimeState.unifiedComponentProgress = null;
-    runtimeState.unifiedComponentError = '';
-    runtimeState.unifiedQuery = '';
-    runtimeState.unifiedSuggestions = [];
-    runtimeState.unifiedActiveIndex = -1;
-    runtimeState.unifiedSuggestionBusy = false;
-    runtimeState.unifiedActiveIndex = -1;
-    runtimeState.unifiedFocused = true;
     unifiedInput.value = '';
-    paintUnifiedSearch(context, unifiedInput);
+    scheduleUnifiedSuggestions(context, unifiedInput);
     unifiedInput.focus({ preventScroll: true });
   });
   // Download live updates can mount a new empty-state action.

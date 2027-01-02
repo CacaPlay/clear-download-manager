@@ -260,7 +260,7 @@ async function processExtensionBridgeRequests() {
 
     if (!playerRequest) {
       appState.activeSection = 'Descargas';
-      forceDownloadManagerAllView();
+      forceDownloadManagerAllView({ invoke });
     }
     appState.backgroundLaunch = !foreground;
     if (foreground) await forceExtensionForeground();

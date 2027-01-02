@@ -1,5 +1,5 @@
 import { setTorrentSource, torrentSourceKind } from './view/torrent-files.js';
-import { runtimeState, searchState, syncPreferences, UNIFIED_SUGGESTION_CACHE_LIMIT, UNIFIED_SUGGESTION_CACHE_TTL_MS, UNIFIED_SUGGESTION_DEBOUNCE_MS, UNIFIED_SUGGESTION_TIMEOUT_MS } from './state.js';
+import { runtimeState, searchState, syncPreferences, resetUnifiedSuggestionState, cancelNativeUnifiedSuggestions, UNIFIED_SUGGESTION_CACHE_LIMIT, UNIFIED_SUGGESTION_CACHE_TTL_MS, UNIFIED_SUGGESTION_DEBOUNCE_MS, UNIFIED_SUGGESTION_TIMEOUT_MS } from './state.js';
 import { bindDownloadManagerThumbnailFallbacks } from './thumbnails.js';
 import { loadLocale, resolveLocale } from '../modules/i18n/index.js';
 import { localizeDom } from '../modules/i18n/runtime.js';
@@ -20,24 +20,15 @@ function resolveUnifiedInputTarget(rawValue = runtimeState.unifiedQuery) {
 }
 
 
-function suggestionIconForTitle(title = '', remote = false) {
+function suggestionIconForTitle(title = '') {
   const value = String(title || '').toLocaleLowerCase('es');
   if (/\b(?:playlist|lista de reproducci[oó]n|mix|[aá]lbum)\b/.test(value)) return 'playlist';
   if (/\b(?:audio|mp3|m[uú]sica|music|song|lyrics|letra)\b/.test(value)) return 'audio';
-  if (/\b(?:v[ií]deo|video|oficial|official|live|visualizer)\b/.test(value)) return 'video';
-  return remote ? 'video' : 'search';
-}
-
-export function localUnifiedSuggestions(query = '') {
-  // No se muestran tarjetas ficticias mientras llega la búsqueda real.
-  return [];
+  return 'video';
 }
 
 function normalizeUnifiedSuggestions(results = [], query = '') {
-  const remote = (Array.isArray(results) ? results : []).map((item) => {
-    if (typeof item === 'string') {
-      return { title: item, subtitle: 'Sugerencia de YouTube', sourceUrl: '', duration: '', similarity: 0, thumbnail: '', icon: suggestionIconForTitle(item, true), remote: true };
-    }
+  const remote = (Array.isArray(results) ? results : []).filter(item => typeof item !== 'string').map((item) => {
     return {
       title: String(item?.title || query || 'Resultado multimedia'),
       subtitle: String(item?.creator || item?.uploader || item?.extractor || 'Resultado de vídeo'),
@@ -45,7 +36,7 @@ function normalizeUnifiedSuggestions(results = [], query = '') {
       duration: String(item?.duration_label || item?.duration || ''),
       similarity: Number(item?.similarity || 0),
       thumbnail: String(item?.thumbnail || ''),
-      icon: String(item?.kind || '').toLowerCase() === 'playlist' ? 'playlist' : suggestionIconForTitle(item?.title || query, true),
+      icon: String(item?.kind || '').toLowerCase() === 'playlist' ? 'playlist' : suggestionIconForTitle(item?.title || query),
       remote: true
     };
   }).filter((item) => item.title);
@@ -264,32 +255,15 @@ async function drainUnifiedSuggestionRequest(request) {
 
 export function scheduleUnifiedSuggestions(context, input) {
   const query = String(input.value || '').slice(0, 240);
-  runtimeState.unifiedComponentPromptResolve?.(false);
-  runtimeState.unifiedComponentPromptResolve = null;
-  runtimeState.unifiedComponentPrompt = null;
-  runtimeState.unifiedComponentPromptAccepted = false;
-  runtimeState.unifiedComponentPromptDeclined = false;
-  runtimeState.unifiedComponentProgress = null;
-  runtimeState.unifiedComponentError = '';
-  runtimeState.unifiedQuery = query;
-  runtimeState.unifiedFocused = true;
-  runtimeState.unifiedActiveIndex = -1;
-  runtimeState.unifiedSuggestions = [];
+  const requestId = resetUnifiedSuggestionState({ query, focused: true });
   runtimeState.unifiedSuggestionBusy = query.trim().length >= 2 && !looksLikeUnifiedSource(query);
-  runtimeState.unifiedSuggestionQuery = query;
-  window.clearTimeout(searchState.timer);
-  searchState.timer = 0;
-  const requestId = ++runtimeState.unifiedRequestId;
   const cached = runtimeState.unifiedSuggestionBusy ? readCachedSuggestionPage(query, 20, 0) : undefined;
   if (cached !== undefined) {
     runtimeState.unifiedSuggestions = normalizeUnifiedSuggestions(cached, query);
     runtimeState.unifiedSuggestionBusy = false;
   }
   paintUnifiedSearch(context, input);
-  // Invalidate an obsolete backend flight as soon as the input changes. The
-  // empty, validated Search request is an existing IPC path and never spawns
-  // yt-dlp; it only advances cancellation for work no longer relevant.
-  void Promise.resolve(context.invoke?.('search_video_suggestions', { query: '', limit: 1 })).catch(() => {});
+  cancelNativeUnifiedSuggestions((...args) => context.invoke?.(...args));
   if (!runtimeState.unifiedSuggestionBusy) return;
   searchState.timer = window.setTimeout(() => {
     searchState.timer = 0;

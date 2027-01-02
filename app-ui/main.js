@@ -1405,7 +1405,7 @@ function downloadsPageMarkup() {
     invoke,
     onNewDownload: openDownloadDialog,
     onBeforeOpenPreparation: () => {
-      clearDownloadManagerSearchState();
+      clearDownloadManagerSearchState({ invoke });
       appState.unifiedSearchQuery = '';
       appState.unifiedSearchAlternatives = [];
       render();
@@ -2067,7 +2067,7 @@ function bindEvents() {
     invoke,
     onNewDownload: openDownloadDialog,
     onBeforeOpenPreparation: () => {
-      clearDownloadManagerSearchState();
+      clearDownloadManagerSearchState({ invoke });
       appState.unifiedSearchQuery = '';
       appState.unifiedSearchAlternatives = [];
       render();

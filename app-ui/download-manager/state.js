@@ -52,7 +52,6 @@ export const runtimeState = {
   unifiedSuggestionBusy: false,
   unifiedSuggestions: [],
   unifiedActiveIndex: -1,
-  unifiedSuggestionQuery: '',
   unifiedComponentPrompt: null,
   unifiedComponentPromptAccepted: false,
   unifiedComponentPromptDeclined: false,
@@ -80,8 +79,6 @@ export const runtimeState = {
 
 export const searchState = {
   timer: 0,
-  inFlight: false,
-  queued: null,
   cache: new Map()
 };
 
@@ -217,7 +214,41 @@ export function syncPreferences(patch = {}) {
   return runtimeState.preferences;
 }
 
-export function forceDownloadManagerAllView({ clearQuery = true } = {}) {
+// Abandon a suggestion generation before a late async result or component
+// installation callback can observe the cleared input as its own request.
+export function resetUnifiedSuggestionState({ query = '', focused = runtimeState.unifiedFocused } = {}) {
+  const requestId = ++runtimeState.unifiedRequestId;
+  if (searchState.timer) globalThis.window?.clearTimeout(searchState.timer);
+  searchState.timer = 0;
+  runtimeState.unifiedComponentPromptResolve?.(false);
+  runtimeState.unifiedComponentPromptResolve = null;
+  runtimeState.unifiedComponentPrompt = null;
+  runtimeState.unifiedComponentPromptAccepted = false;
+  runtimeState.unifiedComponentPromptDeclined = false;
+  runtimeState.unifiedComponentProgress = null;
+  runtimeState.unifiedComponentError = '';
+  runtimeState.unifiedQuery = query;
+  runtimeState.unifiedFocused = focused;
+  runtimeState.unifiedSuggestions = [];
+  runtimeState.unifiedActiveIndex = -1;
+  runtimeState.unifiedSuggestionBusy = false;
+  return requestId;
+}
+
+export function cancelNativeUnifiedSuggestions(invoke) {
+  // The native empty-query path only cancels obsolete work; it never starts
+  // the resolver. Best-effort cancellation must not block the input handler.
+  try {
+    void Promise.resolve(invoke?.('search_video_suggestions', { query: '', limit: 1 })).catch(() => {});
+  } catch {}
+}
+
+function hasPendingUnifiedSuggestions() {
+  return Boolean(searchState.timer || runtimeState.unifiedSuggestionBusy
+    || runtimeState.unifiedComponentPrompt || runtimeState.unifiedComponentProgress);
+}
+
+export function forceDownloadManagerAllView({ clearQuery = true, invoke } = {}) {
   runtimeState.preferences = saveDownloadManagerPreferences({
     ...runtimeState.preferences,
     section: 'downloads',
@@ -231,31 +262,19 @@ export function forceDownloadManagerAllView({ clearQuery = true } = {}) {
   runtimeState.mobileInspectorOpen = false;
   runtimeState.settingsOpen = false;
   if (clearQuery) {
-    runtimeState.unifiedComponentPromptResolve?.(false);
-    runtimeState.unifiedComponentPromptResolve = null;
-    runtimeState.unifiedComponentPrompt = null;
-    runtimeState.unifiedComponentPromptAccepted = false;
-    runtimeState.unifiedComponentPromptDeclined = false;
-    runtimeState.unifiedComponentProgress = null;
-    runtimeState.unifiedComponentError = '';
-    runtimeState.unifiedQuery = '';
-    runtimeState.unifiedSuggestions = [];
-    runtimeState.unifiedActiveIndex = -1;
-    runtimeState.unifiedSuggestionBusy = false;
+    const hadPendingSearch = hasPendingUnifiedSuggestions();
+    resetUnifiedSuggestionState();
+    // The native cancel also covers title searches, which this view reset
+    // intentionally leaves alone. The generation still rejects late suggestions.
+    if (hadPendingSearch && !runtimeState.videoSearchBusy) cancelNativeUnifiedSuggestions(invoke);
   }
   return runtimeState.preferences;
 }
 
-export function clearDownloadManagerSearchState() {
+export function clearDownloadManagerSearchState({ invoke } = {}) {
+  const hadPendingSearch = hasPendingUnifiedSuggestions() || runtimeState.videoSearchBusy;
   runtimeState.videoSearchPromptResolve?.(false);
   runtimeState.videoSearchPromptResolve = null;
-  runtimeState.unifiedComponentPromptResolve?.(false);
-  runtimeState.unifiedComponentPromptResolve = null;
-  runtimeState.unifiedComponentPrompt = null;
-  runtimeState.unifiedComponentPromptAccepted = false;
-  runtimeState.unifiedComponentPromptDeclined = false;
-  runtimeState.unifiedComponentProgress = null;
-  runtimeState.unifiedComponentError = '';
   runtimeState.modal = '';
   runtimeState.videoSearchQuery = '';
   runtimeState.videoSearchBusy = false;
@@ -266,14 +285,9 @@ export function clearDownloadManagerSearchState() {
   runtimeState.videoSearchProgress = null;
   runtimeState.videoSearchComponentError = '';
   runtimeState.videoSearchRequestId += 1;
-  runtimeState.unifiedQuery = '';
-  runtimeState.unifiedFocused = false;
+  resetUnifiedSuggestionState({ focused: false });
   runtimeState.unifiedBusy = false;
-  runtimeState.unifiedSuggestionBusy = false;
-  runtimeState.unifiedSuggestions = [];
-  runtimeState.unifiedActiveIndex = -1;
-  runtimeState.unifiedSuggestionQuery = '';
-  runtimeState.unifiedRequestId += 1;
+  if (hadPendingSearch) cancelNativeUnifiedSuggestions(invoke);
 }
 
 export function getDownloadManagerPreferences() {
