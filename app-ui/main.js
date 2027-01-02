@@ -2,6 +2,7 @@ import { LINUX_BETA_ISSUES_URL } from './modules/composition/linux-beta-notice.j
 import { LOCAL_VIDEO_PLAYER_KEY, loadLocalVideoPlayerPreference, openDownloadedMedia, saveLocalVideoPlayerPreference } from './modules/media/local-video-player.js';
 import { bandwidthProfileTarget, bandwidthStorage, isValidBandwidthLimit, rememberBandwidthLimit } from './modules/settings/bandwidth-profile.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
+import { buildSupportDiagnostics } from './modules/runtime/support-diagnostics.js';
 import { renderDownloadManager, bindDownloadManager, patchDownloadManagerAppearance, patchDownloadManagerLive, forceDownloadManagerAllView, clearDownloadManagerSearchState, setOptimisticJobStatus, isTransientUiOpen, openLocalTorrentIntake } from './download-manager/index.js?v=0.95.5-ui-redesign-20260930-r2';
 import { runtimeState } from './download-manager/state.js';
 import { clearFloatingLayer } from './download-manager/floating.js';
@@ -1405,7 +1406,7 @@ function downloadsPageMarkup() {
     invoke,
     onNewDownload: openDownloadDialog,
     onBeforeOpenPreparation: () => {
-      clearDownloadManagerSearchState();
+      clearDownloadManagerSearchState({ invoke });
       appState.unifiedSearchQuery = '';
       appState.unifiedSearchAlternatives = [];
       render();
@@ -2067,7 +2068,7 @@ function bindEvents() {
     invoke,
     onNewDownload: openDownloadDialog,
     onBeforeOpenPreparation: () => {
-      clearDownloadManagerSearchState();
+      clearDownloadManagerSearchState({ invoke });
       appState.unifiedSearchQuery = '';
       appState.unifiedSearchAlternatives = [];
       render();
@@ -2215,18 +2216,7 @@ function bindEvents() {
       requestDownloadManagerRender({ force: true });
     },
     onCopyDiagnostics: async () => {
-      const diagnostics = {
-        generatedAt: new Date().toISOString(),
-        application: appState.runtimeStatus,
-        multimedia: appState.mediaRuntimeStatus,
-        updater: appState.updaterStatus,
-        extension: appState.extensionBridgeStatus,
-        startup: appState.startupStatus,
-        windowBehavior: appState.windowBehavior,
-        appearance: appState.appearance,
-        mediaPreferences: { outputMode: appState.selectedOutputMode, formatSelector: appState.selectedMediaFormat, videoQuality: appState.selectedVideoQuality, playlistFormat: appState.selectedPlaylistFormat },
-        visual: visualDiagnosticsSnapshot()
-      };
+      const diagnostics = buildSupportDiagnostics(appState, visualDiagnosticsSnapshot());
       try {
         await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2));
         showToast('Diagnóstico copiado', 'success');

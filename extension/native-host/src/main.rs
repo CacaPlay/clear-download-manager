@@ -367,6 +367,21 @@ mod tests {
 }
 
 fn enqueue(action: &str, payload: &Value, origin: &str) -> Result<Value, String> {
+    if matches!(
+        action,
+        "browser_download_capture" | "browser_torrent_review"
+    ) && (payload.get("danger").and_then(Value::as_str) != Some("safe")
+        || payload
+            .get("incognito")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    {
+        return Ok(json!({
+            "ok": false,
+            "status": "unsupported",
+            "error": "El navegador debe gestionar esta descarga y sus comprobaciones de seguridad"
+        }));
+    }
     let source = payload
         .get("finalUrl")
         .or_else(|| payload.get("url"))

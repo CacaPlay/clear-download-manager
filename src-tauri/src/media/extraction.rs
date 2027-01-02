@@ -79,6 +79,11 @@ where
     command_output_with_timeout_cancelable_owned(
         &mut command,
         analysis_timeout,
+        if likely_playlist {
+            CaptureLimits::PLAYLIST
+        } else {
+            CaptureLimits::MEDIA
+        },
         "el análisis multimedia",
         should_cancel,
         None,
@@ -125,6 +130,7 @@ where
     command_output_with_timeout_cancelable_owned(
         &mut command,
         timeout,
+        CaptureLimits::MEDIA,
         "el análisis multimedia alternativo",
         should_cancel,
         None,
@@ -163,6 +169,7 @@ pub(super) fn run_preview_attempt(
     command_output_with_timeout_cancelable_owned(
         &mut command,
         Duration::from_secs(timeout_seconds),
+        CaptureLimits::MEDIA,
         "la vista previa multimedia",
         || false,
         operation,
@@ -191,7 +198,7 @@ use super::{
 };
 use crate::{
     background_command, command_output_with_timeout_cancelable_owned, enable_available_js_runtime,
-    WindowOperation,
+    CaptureLimits, WindowOperation,
 };
 
 #[cfg(test)]

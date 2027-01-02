@@ -9,7 +9,7 @@ use crate::{
 use reqwest::blocking::Client;
 use reqwest::header::{
     CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_RANGE,
-    LAST_MODIFIED, RANGE,
+    LAST_MODIFIED, LOCATION, RANGE,
 };
 use reqwest::StatusCode;
 use rusqlite::{params, Connection};
@@ -272,6 +272,9 @@ pub(crate) fn remote_download_probe(parsed: &Url) -> Result<RemoteDownloadProbe,
         )
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(8))
+        // A preceding signed download URL can contain credentials in its
+        // path or query. Never create an automatic Referer on redirects.
+        .referer(false)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 8 {
                 return attempt.error("La descarga superó el límite de redirecciones");
@@ -832,6 +835,78 @@ pub(super) fn request_download_response_with_range(
     request_download_response_with_range_and_validator(client, url, range, referrer, None)
 }
 
+/// Captured browser requests do not need the referring page path or its
+/// query parameters. Keep at most its public HTTP(S) origin, with strict
+/// downgrade protection. Invalid, local, credentialed and empty values are
+/// discarded rather than replaced with a fabricated referrer.
+pub(super) fn sanitized_capture_referrer(referrer: Option<&str>, target: &Url) -> Option<String> {
+    let source = Url::parse(referrer?.trim()).ok()?;
+    if !url_has_public_http_target(&source)
+        || (source.scheme() == "https" && target.scheme() == "http")
+    {
+        return None;
+    }
+    Some(format!("{}/", source.origin().ascii_serialization()))
+}
+
+fn referrer_for_hop<'a>(referrer: Option<&'a Url>, target: &Url) -> Option<&'a Url> {
+    referrer.filter(|source| !(source.scheme() == "https" && target.scheme() == "http"))
+}
+
+/// HTTP transfer clients must disable reqwest's automatic redirects and
+/// automatic Referer generation. This loop keeps the original GET/Range
+/// semantics, validates every destination, and builds a safe header per hop.
+/// Once a downgrade suppresses an HTTPS referrer it stays suppressed.
+fn send_download_get_chain(
+    client: &Client,
+    original: &Url,
+    range: Option<&str>,
+    referrer: Option<&Url>,
+    if_range: Option<&str>,
+    validate_target: impl Fn(&Url) -> Result<(), String>,
+) -> Result<reqwest::blocking::Response, String> {
+    let mut target = original.clone();
+    let mut referrer = referrer;
+    for hop in 0..12 {
+        validate_target(&target)?;
+        referrer = referrer_for_hop(referrer, &target);
+        let mut request = client
+            .get(target.clone())
+            .header("Accept", "*/*")
+            .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.7")
+            .header("Accept-Encoding", "identity")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache");
+        if let Some(source) = referrer {
+            request = request.header("Referer", source.as_str());
+        }
+        if let Some(range) = range {
+            request = request.header(RANGE, range);
+        }
+        if let Some(if_range) = if_range.filter(|value| !value.trim().is_empty()) {
+            request = request.header(IF_RANGE, if_range);
+        }
+        let response = request.send().map_err(|error| error.to_string())?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(response);
+        }
+        let Some(location) = response.headers().get(LOCATION) else {
+            return Ok(response);
+        };
+        if hop == 11 {
+            return Err("La descarga superó el límite de redirecciones".into());
+        }
+        let location = location
+            .to_str()
+            .map_err(|_| "La redirección contiene una ubicación no válida".to_string())?;
+        target = target
+            .join(location)
+            .map_err(|_| "La redirección contiene una ubicación no válida".to_string())?;
+        target.set_fragment(None);
+    }
+    Err("La descarga superó el límite de redirecciones".into())
+}
+
 pub(super) fn request_download_response_with_range_and_validator(
     client: &Client,
     url: &str,
@@ -841,32 +916,25 @@ pub(super) fn request_download_response_with_range_and_validator(
 ) -> Result<reqwest::blocking::Response, String> {
     let parsed = parse_public_http_url(url, "El enlace de descarga no es válido")?;
     ensure_public_network_resolution(&parsed)?;
-    let referer = referrer
-        .and_then(|value| Url::parse(value.trim()).ok())
-        .filter(|value| matches!(value.scheme(), "http" | "https"))
-        .filter(url_has_public_network_target)
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| parsed.origin().ascii_serialization());
+    // Re-sanitize older persisted jobs as well as current captures.
+    let referrer = sanitized_capture_referrer(referrer, &parsed)
+        .and_then(|value| Url::parse(&value).ok())
+        .filter(url_has_public_network_target);
     let mut errors = Vec::new();
     for attempt in 0..4_u64 {
-        let mut request = client
-            .get(url)
-            .header("Accept", "*/*")
-            .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.7")
-            .header("Accept-Encoding", "identity")
-            .header("Cache-Control", "no-cache")
-            .header("Pragma", "no-cache")
-            .header("Referer", referer.as_str())
-            .header("Sec-Fetch-Dest", "empty")
-            .header("Sec-Fetch-Mode", "navigate")
-            .header("Sec-Fetch-Site", "same-origin");
-        if let Some(range) = range.as_deref() {
-            request = request.header(RANGE, range);
-        }
-        if let Some(if_range) = if_range.filter(|value| !value.trim().is_empty()) {
-            request = request.header(IF_RANGE, if_range);
-        }
-        match request.send() {
+        match send_download_get_chain(
+            client,
+            &parsed,
+            range.as_deref(),
+            referrer.as_ref(),
+            if_range,
+            |target| {
+                if !url_has_public_http_target(target) {
+                    return Err("La redirección apunta a una dirección local o privada".into());
+                }
+                ensure_public_network_resolution(target)
+            },
+        ) {
             Ok(response)
                 if (response.status().is_server_error()
                     || response.status() == StatusCode::REQUEST_TIMEOUT
@@ -878,7 +946,7 @@ pub(super) fn request_download_response_with_range_and_validator(
             }
             Ok(response) => return Ok(response),
             Err(error) => {
-                errors.push(error.to_string());
+                errors.push(error);
                 if attempt < 3 {
                     thread::sleep(Duration::from_millis(650 * (attempt + 1)));
                 }
@@ -981,6 +1049,204 @@ pub(super) fn bytes_look_like_html(bytes: &[u8]) -> bool {
         || text.starts_with("<html")
         || text.starts_with("<head")
         || (text.starts_with('<') && text.contains("<body"))
+}
+
+#[cfg(test)]
+mod browser_referrer_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    #[test]
+    fn captured_referrer_is_public_origin_only_and_never_downgraded() {
+        let https = Url::parse("https://files.example.test/asset").unwrap();
+        let http = Url::parse("http://files.example.test/asset").unwrap();
+        for (input, expected) in [
+            (
+                "https://files.example.test/page?secret=1#fragment",
+                Some("https://files.example.test/"),
+            ),
+            (
+                "https://source.example.test:8443/page?secret=1#fragment",
+                Some("https://source.example.test:8443/"),
+            ),
+            (
+                "http://source.example.test/page",
+                Some("http://source.example.test/"),
+            ),
+            ("https://user:pass@source.example.test/page", None),
+            ("https://127.0.0.1/page", None),
+            ("http://localhost/page", None),
+            ("file:///private/page", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                sanitized_capture_referrer(Some(input), &https).as_deref(),
+                expected
+            );
+        }
+        assert_eq!(
+            sanitized_capture_referrer(Some("https://source.example.test/secret"), &http),
+            None
+        );
+        assert_eq!(sanitized_capture_referrer(None, &https), None);
+
+        let origin = Url::parse("https://source.example.test/").unwrap();
+        let mut current = referrer_for_hop(Some(&origin), &https);
+        assert!(current.is_some());
+        current = referrer_for_hop(current, &http);
+        assert!(current.is_none());
+        assert!(referrer_for_hop(current, &https).is_none());
+    }
+
+    fn read_request(listener: &TcpListener) -> (std::net::TcpStream, String) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("missing fixture request: {error}"),
+            }
+        };
+        // On Windows accepted sockets may inherit nonblocking mode.
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        (stream, String::from_utf8(request).unwrap())
+    }
+
+    #[test]
+    fn transfer_redirects_keep_range_without_sending_previous_url() {
+        for code in [301, 302, 307] {
+            for send_referrer in [false, true] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = listener.local_addr().unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let fixture = thread::spawn(move || {
+                    let (mut first, first_request) = read_request(&listener);
+                    assert!(first_request.starts_with("GET /file?temporary-secret=1 HTTP/1.1"));
+                    write!(
+                        first,
+                        "HTTP/1.1 {code} Redirect\r\nLocation: http://second.example.test:{}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        address.port()
+                    )
+                    .unwrap();
+                    drop(first);
+                    let (mut second, second_request) = read_request(&listener);
+                    assert!(second_request.starts_with("GET /final HTTP/1.1"));
+                    assert!(!second_request.contains("temporary-secret"));
+                    for request in [first_request, second_request] {
+                        let lower = request.to_ascii_lowercase();
+                        assert!(lower.contains("\r\nrange: bytes=1-"));
+                        assert!(lower.contains("\r\nif-range: \"stable\""));
+                        assert!(!lower.contains("\r\nsec-fetch-site:"));
+                        assert_eq!(
+                            lower.contains("\r\nreferer: http://source.example.test/\r\n"),
+                            send_referrer
+                        );
+                        assert_eq!(lower.contains("\r\nreferer:"), send_referrer);
+                        assert!(!lower.contains("referrer-secret"));
+                    }
+                    write!(
+                        second,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 1-1/2\r\nConnection: close\r\n\r\nx"
+                    )
+                    .unwrap();
+                });
+                let client = Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .referer(false)
+                    .resolve("first.example.test", address)
+                    .resolve("second.example.test", address)
+                    .timeout(Duration::from_secs(2))
+                    .build()
+                    .unwrap();
+                let original = Url::parse(&format!(
+                    "http://first.example.test:{}/file?temporary-secret=1",
+                    address.port()
+                ))
+                .unwrap();
+                let origin = sanitized_capture_referrer(
+                    Some("http://source.example.test/referrer-secret?query=secret#fragment"),
+                    &original,
+                )
+                .and_then(|value| Url::parse(&value).ok())
+                .unwrap();
+                // Lexical checks in the loopback fixture; production also
+                // resolves each destination through the public-only resolver.
+                let response = send_download_get_chain(
+                    &client,
+                    &original,
+                    Some("bytes=1-"),
+                    send_referrer.then_some(&origin),
+                    Some("\"stable\""),
+                    |target| {
+                        parse_public_http_url(target.as_str(), "invalid fixture target")?;
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+                assert_eq!(response.text().unwrap(), "x");
+                fixture.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn transfer_redirect_revalidates_private_destination_before_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let fixture = thread::spawn(move || {
+            let (mut stream, _) = read_request(&listener);
+            write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{}/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                address.port()
+            )
+            .unwrap();
+            drop(stream);
+            thread::sleep(Duration::from_millis(100));
+            assert!(matches!(
+                listener.accept(),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+            ));
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .resolve("first.example.test", address)
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let original = Url::parse(&format!(
+            "http://first.example.test:{}/asset",
+            address.port()
+        ))
+        .unwrap();
+        let result = send_download_get_chain(&client, &original, None, None, None, |target| {
+            parse_public_http_url(target.as_str(), "invalid fixture target")?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        fixture.join().unwrap();
+    }
 }
 
 #[cfg(test)]

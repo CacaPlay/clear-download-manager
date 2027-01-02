@@ -1,7 +1,8 @@
 use crate::{
     background_command, command_output_with_timeout_cancelable, duration_label,
     enable_js_runtime_path, first_string, match_reasons, media_search_tools, thumbnail_from,
-    title_similarity, token_similarity, youtube_thumbnail_from_id, MediaSearchResult,
+    title_similarity, token_similarity, youtube_thumbnail_from_id, CaptureLimits,
+    MediaSearchResult,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -593,6 +594,7 @@ where
     let output = command_output_with_timeout_cancelable(
         &mut command,
         timeout,
+        CaptureLimits::TOOL,
         "la búsqueda multimedia",
         is_cancelled,
     );

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 use url::Url;
 
+use super::private_info::{PrivateInfoArtifact, PrivateInfoWriter};
 use super::{
     extraction, first_string, is_browser_cookie_copy_error, media_download_profiles, media_formats,
     media_host_is, media_metadata_needs_quality_fallback, media_metadata_quality,
@@ -62,7 +63,7 @@ pub(super) struct DownloadReuseAttempt {
     pub(super) source_url: String,
     pub(super) parsed_source: Url,
     pub(super) selector: String,
-    pub(super) info_json: std::path::PathBuf,
+    pub(super) info_json: PrivateInfoArtifact,
 }
 
 pub(super) type AnalysisResolution = ResolvedMedia;
@@ -160,20 +161,26 @@ fn resolve_with_policy(
     let parsed = parse_public_http_url(&url, "El enlace no es válido")?;
     ensure_public_network_resolution(&parsed)?;
     let parsed = normalize_tiktok_source_url(parsed);
+    let reusable = anonymous_session(&session);
     let key = resolution_cache_key(&parsed, &session, policy);
-    if let Some(resolution) = resolution_cache_get(&key) {
-        return Ok(resolution);
-    }
-    if policy == ResolutionPolicy::PreviewFast {
-        let analysis_key = resolution_cache_key(&parsed, &session, ResolutionPolicy::Analysis);
-        if let Some(resolution) = resolution_cache_get(&analysis_key) {
-            if preview_complete(&resolution.json) {
-                return Ok(resolution);
+    if reusable {
+        if let Some(resolution) = resolution_cache_get(&key) {
+            return Ok(resolution);
+        }
+        if policy == ResolutionPolicy::PreviewFast {
+            let analysis_key = resolution_cache_key(&parsed, &session, ResolutionPolicy::Analysis);
+            if let Some(resolution) = resolution_cache_get(&analysis_key) {
+                if preview_complete(&resolution.json) {
+                    return Ok(resolution);
+                }
             }
         }
     }
 
-    let (flight, leader) = {
+    // A browser profile or cookie-file path is not a snapshot of the actual
+    // credentials. Never share a flight or cached result across authenticated
+    // requests; the account behind that path may have changed.
+    let (flight, leader) = if reusable {
         let state = ANALYSIS_STATE.get_or_init(|| Mutex::new(AnalysisState::default()));
         let mut state = state
             .lock()
@@ -182,16 +189,12 @@ fn resolve_with_policy(
             existing.consumers.fetch_add(1, Ordering::SeqCst);
             (existing.clone(), false)
         } else {
-            let created = std::sync::Arc::new(InFlight {
-                first_usable: FirstUsable::default(),
-                result: Mutex::new(None),
-                ready: Condvar::new(),
-                consumers: AtomicUsize::new(1),
-                cancelled: Arc::new(AtomicBool::new(false)),
-            });
+            let created = new_analysis_flight();
             state.in_flight.insert(key.clone(), created.clone());
             (created, true)
         }
+    } else {
+        (new_analysis_flight(), true)
     };
     let _consumer = FlightConsumer {
         flight: flight.clone(),
@@ -216,20 +219,36 @@ fn resolve_with_policy(
     } else {
         result
     };
-    if let Ok(resolution) = &result {
-        resolution_cache_put(&key, resolution);
-    }
-    if let Ok(mut shared) = flight.result.lock() {
-        *shared = Some(clone_resolution_result(&result));
-        flight.ready.notify_all();
-    }
-    if let Ok(mut state) = ANALYSIS_STATE
-        .get_or_init(|| Mutex::new(AnalysisState::default()))
-        .lock()
-    {
-        state.in_flight.remove(&key);
+    if reusable {
+        if let Ok(resolution) = &result {
+            resolution_cache_put(&key, resolution);
+        }
+        if let Ok(mut shared) = flight.result.lock() {
+            *shared = Some(clone_resolution_result(&result));
+            flight.ready.notify_all();
+        }
+        if let Ok(mut state) = ANALYSIS_STATE
+            .get_or_init(|| Mutex::new(AnalysisState::default()))
+            .lock()
+        {
+            state.in_flight.remove(&key);
+        }
     }
     result
+}
+
+fn new_analysis_flight() -> Arc<InFlight> {
+    Arc::new(InFlight {
+        first_usable: FirstUsable::default(),
+        result: Mutex::new(None),
+        ready: Condvar::new(),
+        consumers: AtomicUsize::new(1),
+        cancelled: Arc::new(AtomicBool::new(false)),
+    })
+}
+
+fn anonymous_session(session: &MediaSessionOptions) -> bool {
+    !session.use_brave_cookies && session.cookies_path.is_none()
 }
 
 fn resolve_uncached(
@@ -1240,16 +1259,14 @@ pub(super) fn prepare_download_reuse(
     session: &MediaSessionOptions,
     selector: &str,
     output_mode: &str,
-    work_dir: &std::path::Path,
-    job_id: i64,
+    app_data: &std::path::Path,
 ) -> Option<DownloadReuseAttempt> {
+    if !anonymous_session(session) {
+        return None;
+    }
     let candidates = [
         resolution_cache_get(&analysis_cache_key(parsed, session)),
-        if session.use_brave_cookies || session.cookies_path.is_some() {
-            None
-        } else {
-            resolution_cache_get(&preview_cache_key(parsed))
-        },
+        resolution_cache_get(&preview_cache_key(parsed)),
     ];
     let session_key = session_fingerprint(session);
     for resolution in candidates.into_iter().flatten() {
@@ -1262,8 +1279,7 @@ pub(super) fn prepare_download_reuse(
             let Some(parsed_source) = Url::parse(&source_url).ok() else {
                 continue;
             };
-            let Some(info_json) =
-                materialize_download_artifact(&artifact.raw_json, work_dir, job_id)
+            let Some(info_json) = materialize_download_artifact(&artifact.raw_json, app_data)
             else {
                 continue;
             };
@@ -1387,27 +1403,13 @@ fn selector_explicit_format_id(selector: &str) -> Option<String> {
 
 fn materialize_download_artifact(
     raw_json: &Value,
-    work_dir: &std::path::Path,
-    job_id: i64,
-) -> Option<std::path::PathBuf> {
-    std::fs::create_dir_all(work_dir).ok()?;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    let path = work_dir.join(format!("reuse-{job_id}-{nonce}.info.json"));
-    let temporary = work_dir.join(format!(".reuse-{job_id}-{nonce}.tmp"));
+    app_data: &std::path::Path,
+) -> Option<PrivateInfoArtifact> {
     let bytes = serde_json::to_vec(raw_json).ok()?;
-    if std::fs::write(&temporary, bytes).is_err() {
-        let _ = std::fs::remove_file(&temporary);
-        return None;
-    }
-    if std::fs::rename(&temporary, &path).is_err() {
-        let _ = std::fs::remove_file(&temporary);
-        let _ = std::fs::remove_file(&path);
-        return None;
-    }
-    Some(path)
+    PrivateInfoWriter::create(app_data)
+        .ok()?
+        .finish(&bytes)
+        .ok()
 }
 
 fn analysis_cache_get(key: &str) -> Option<AnalysisResolution> {
@@ -1709,22 +1711,15 @@ mod tests {
 
     #[test]
     fn materialized_raw_artifact_is_exact_and_has_a_cleanup_path() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let work_dir = std::env::temp_dir().join(format!("cdm-reuse-test-{unique}"));
-        let raw_json = serde_json::json!({"title":"exact","formats":[]});
-        let path = materialize_download_artifact(&raw_json, &work_dir, 77).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let raw_json = serde_json::json!({"title":"exact","formats":[],"http_headers":{"Authorization":"dummy"}});
+        let artifact = materialize_download_artifact(&raw_json, data.path()).unwrap();
+        let path = artifact.path().to_owned();
         let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written, raw_json);
-        assert!(path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("reuse-77-"));
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(work_dir).unwrap();
+        assert!(path.starts_with(data.path()));
+        drop(artifact);
+        assert!(!path.exists());
     }
 
     #[test]
@@ -1738,27 +1733,59 @@ mod tests {
             artifacts: vec![artifact],
         };
         analysis_cache_put(&key, &resolution);
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let work_dir = std::env::temp_dir().join(format!("cdm-reuse-select-{unique}"));
+        let data = tempfile::tempdir().unwrap();
         let selected = prepare_download_reuse(
             &parsed,
             &MediaSessionOptions::default(),
             "bestvideo[height<=1080]+bestaudio/best",
             "video_mp4",
-            &work_dir,
-            78,
+            data.path(),
         )
         .unwrap();
-        assert!(selected.info_json.is_file());
+        let path = selected.info_json.path().to_owned();
+        assert!(path.is_file());
         assert_eq!(selected.extractor_args, "");
-        let written: Value =
-            serde_json::from_slice(&std::fs::read(&selected.info_json).unwrap()).unwrap();
+        let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written, resolution.json);
-        std::fs::remove_file(selected.info_json).unwrap();
-        std::fs::remove_dir(work_dir).unwrap();
+        drop(selected);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn authenticated_metadata_cannot_seed_downloads_even_if_previously_cached() {
+        let parsed = Url::parse("https://www.youtube.com/watch?v=reusable").unwrap();
+        let data = tempfile::tempdir().unwrap();
+        for session in [
+            MediaSessionOptions {
+                use_brave_cookies: true,
+                cookies_path: None,
+            },
+            MediaSessionOptions {
+                use_brave_cookies: false,
+                cookies_path: Some("dummy-cookie-path".into()),
+            },
+        ] {
+            let mut artifact = reusable_artifact();
+            artifact.session_fingerprint = session_fingerprint(&session);
+            let key = analysis_cache_key(&parsed, &session);
+            let resolution = AnalysisResolution {
+                json: artifact.raw_json.clone(),
+                profile: artifact.profile.clone(),
+                artifacts: vec![artifact],
+            };
+            analysis_cache_put(&key, &resolution);
+            assert!(!anonymous_session(&session));
+            assert!(prepare_download_reuse(
+                &parsed,
+                &session,
+                "bestvideo[height<=1080]+bestaudio/best",
+                "video_mp4",
+                data.path()
+            )
+            .is_none());
+        }
+        assert!(anonymous_session(&MediaSessionOptions::default()));
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
     }
 
     #[test]

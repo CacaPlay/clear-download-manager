@@ -68,6 +68,8 @@ const appWindowIds = new Set();
 const captureTasksByDownload = new Map();
 const captureOutcomesByDownload = new Map();
 const activeCaptures = new Map();
+// Remember unsafe classifications observed during an in-flight browser handoff.
+const unsafeCaptures = new Set();
 let activeTabId = null;
 let appStatePollTimer = null;
 const operationJournal = createOperationJournal(chrome.storage.local);
@@ -335,8 +337,15 @@ function captureDownloadKey(item) {
     .join('|');
 }
 
+function browserAllowsCapture(item) {
+  // Chromium explicitly reports `safe` as no known danger, not a guarantee
+  // that all subsequent browser checks are complete. Unknown, scanning and
+  // enterprise/accepted-warning states stay with the browser.
+  return item?.danger === 'safe' && !unsafeCaptures.has(item.id);
+}
+
 function shouldIgnoreDownload(item) {
-  if (!item || item.state !== 'in_progress') return true;
+  if (!item || item.state !== 'in_progress' || !browserAllowsCapture(item)) return true;
   if (item.incognito || item.paused) return true;
   if (Number.isInteger(item.id) && activeCaptures.has(item.id)) return true;
   if (item.byExtensionId && item.byExtensionId === chrome.runtime.id) return true;
@@ -363,6 +372,7 @@ function downloadFilenameLooksFinal(value) {
 async function refreshDownloadMetadata(item) {
   if (!Number.isInteger(item?.id)) return item;
   let best = item;
+  let found = false;
   const waits = [0, 70, 130, 210];
   for (const wait of waits) {
     if (wait) await delay(wait);
@@ -370,6 +380,8 @@ async function refreshDownloadMetadata(item) {
       const matches = await downloadApiCall('search', { id: item.id });
       const fresh = Array.isArray(matches) ? matches[0] : null;
       if (!fresh) continue;
+      if (!browserAllowsCapture(fresh) || fresh.state !== 'in_progress') return null;
+      found = true;
       // chrome.downloads can populate filename/finalUrl/mime after onCreated,
       // and on some servers it takes more than one event loop after pausing.
       // Poll briefly (<=410 ms) and keep the best non-empty metadata gathered.
@@ -390,7 +402,22 @@ async function refreshDownloadMetadata(item) {
       // download capture must always fall back to the native/browser download.
     }
   }
-  return best;
+  // If no fresh browser snapshot was available, do not assume the old
+  // classification is still safe after pausing.
+  return found ? best : null;
+}
+
+function captureReferrerOrigin(item) {
+  try {
+    const source = new URL(String(item?.referrer || '').trim());
+    const target = new URL(downloadUrls(item)[0] || '');
+    if (!['http:', 'https:'].includes(source.protocol)) return '';
+    if (source.protocol === 'https:' && target.protocol === 'http:') return '';
+    // Never transmit the referring page's path, query, userinfo or fragment.
+    return `${source.origin}/`;
+  } catch {
+    return '';
+  }
 }
 
 function capturePayload(item, requestedWindowMode) {
@@ -400,7 +427,7 @@ function capturePayload(item, requestedWindowMode) {
     downloadId: item.id,
     url: urls[1] || urls[0] || '',
     finalUrl: urls[0] || '',
-    referrer: safePageUrl(item.referrer),
+    referrer: captureReferrerOrigin(item),
     filename: String(item.filename || '').slice(0, 1024),
     mime: String(item.mime || '').slice(0, 160),
     totalBytes: Number.isFinite(item.totalBytes) ? item.totalBytes : null,
@@ -426,11 +453,11 @@ function isTorrentCapture(capture) {
 
 async function reviewBrowserTorrent(item, capture, bridge, paused) {
   let response;
-  if ((!capture.danger || capture.danger === 'safe') && bridge.actions.includes('browser_torrent_review')) {
+  if (capture.danger === 'safe' && !unsafeCaptures.has(item.id) && bridge.actions.includes('browser_torrent_review')) {
     try { response = await cdmNative.reviewTorrent(capture); }
     catch { /* The new route only opens a review, so fallback cannot create a second job. */ }
   }
-  if (response?.ok === true && response.status === 'torrent_review_opened') {
+  if (response?.ok === true && response.status === 'torrent_review_opened' && !unsafeCaptures.has(item.id)) {
     try {
       await downloadApiCall('cancel', item.id);
       publish({ type: 'CAPTURE_ACCEPTED', item: capture, response });
@@ -452,6 +479,7 @@ async function performCaptureDownload(item, options = {}) {
   const mode = await captureMode();
   if (mode === 'disabled') return 'passthrough';
   const requestedWindowMode = await windowMode();
+  if (!browserAllowsCapture(item)) return 'passthrough';
   let capture = capturePayload(item, requestedWindowMode);
   if (mode === 'ask') {
     publish({ type: 'CAPTURE_AVAILABLE', item: capture });
@@ -467,6 +495,7 @@ async function performCaptureDownload(item, options = {}) {
     return 'passthrough';
   }
 
+  if (!browserAllowsCapture(item)) return 'passthrough';
   activeCaptures.set(item.id, key);
   let paused = false;
   try {
@@ -476,20 +505,39 @@ async function performCaptureDownload(item, options = {}) {
       await downloadApiCall('pause', item.id);
       paused = true;
       const refreshedItem = await refreshDownloadMetadata(item);
+      if (!refreshedItem || !browserAllowsCapture(refreshedItem)) {
+        try { await downloadApiCall('resume', item.id); } catch { /* Browser remains responsible. */ }
+        return 'passthrough';
+      }
       capture = capturePayload(refreshedItem, requestedWindowMode);
+    }
+    if (unsafeCaptures.has(item.id)) {
+      if (paused) {
+        try { await downloadApiCall('resume', item.id); } catch { /* Browser remains responsible. */ }
+      }
+      return 'passthrough';
     }
     if (isTorrentCapture(capture)) return await reviewBrowserTorrent(item, capture, bridge, paused);
     publish({ type: 'CAPTURE_PENDING', item: capture });
     // A lost response is not a rejection. Resuming here could create two transfers.
     await chrome.storage.local.set({pendingCaptureReview: {downloadId:item.id, at:Date.now()}});
     const fingerprint = await selectionFingerprint({downloadId:item.id,startTime:item.startTime,url:capture.finalUrl});
-    const response = await operationJournal.run(`capture-${fingerprint}`,fingerprint,()=>cdmNative.captureDownload(capture));
+    const response = await operationJournal.run(`capture-${fingerprint}`,fingerprint,()=>{
+      if (unsafeCaptures.has(item.id)) return { ok: false, status: 'unsupported' };
+      return cdmNative.captureDownload(capture);
+    });
     const status = String(response?.status || '').toLowerCase();
     if (response?.uncertain || status === 'temporary_failure') {
       publish({type:'CAPTURE_FALLBACK',response:{ok:false,error:'Transferencia sin confirmar. La descarga del navegador queda pausada. Revisa Clear Download Manager antes de reanudarla manualmente en el navegador.'}});
       return 'uncertain';
     }
     if (response?.ok === true && ['accepted', 'review_opened'].includes(status)) {
+      if (unsafeCaptures.has(item.id)) {
+        // A browser warning arrived after the desktop accepted. Do not cancel
+        // the browser or blindly resume a possible duplicate transfer.
+        publish({type:'CAPTURE_FALLBACK',item:capture,response:{ok:false,error:'El navegador notificó un riesgo. Revisa la descarga original y cancela la posible copia de Clear Download Manager.'}});
+        return 'uncertain';
+      }
       try { await downloadApiCall('cancel', item.id); }
       catch {
         publish({type:'CAPTURE_FALLBACK',item:capture,response:{ok:false,error:'Clear Download Manager aceptó la descarga, pero no se pudo cancelar la copia del navegador. Revisa ambas descargas.'}});
@@ -522,7 +570,12 @@ async function captureDownload(item, options = {}) {
   const downloadId = item.id;
   const key = captureDownloadKey(item);
   const inFlight = captureTasksByDownload.get(downloadId);
-  if (inFlight) return inFlight;
+  if (inFlight) {
+    // onCreated and onDeterminingFilename can overlap. Preserve an unsafe
+    // classification from either snapshot rather than reusing the safe one.
+    if (item.danger !== 'safe') unsafeCaptures.add(downloadId);
+    return inFlight;
+  }
   const previous = captureOutcomesByDownload.get(downloadId);
   if (previous) return previous.outcome;
 
@@ -539,7 +592,10 @@ async function captureDownload(item, options = {}) {
       return outcome;
     })
     .finally(() => {
-      if (captureTasksByDownload.get(downloadId) === task) captureTasksByDownload.delete(downloadId);
+      if (captureTasksByDownload.get(downloadId) === task) {
+        captureTasksByDownload.delete(downloadId);
+        unsafeCaptures.delete(downloadId);
+      }
     });
   captureTasksByDownload.set(downloadId, task);
   return task;
@@ -676,6 +732,9 @@ chrome.downloads.onDeterminingFilename?.addListener((item, suggest) => {
   return true;
 });
 chrome.downloads.onChanged.addListener((delta) => {
+  if (captureTasksByDownload.has(delta.id) && delta.danger && delta.danger.current !== 'safe') {
+    unsafeCaptures.add(delta.id);
+  }
   if (delta.state?.current && ['complete', 'interrupted'].includes(delta.state.current)) {
     activeCaptures.delete(delta.id);
   }

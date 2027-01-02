@@ -46,6 +46,25 @@ use url::Url;
 pub(crate) struct BrowserDownloadCaptureService;
 
 impl BrowserDownloadCaptureService {
+    pub(crate) fn capture_refusal(capture: &Value) -> Option<&'static str> {
+        if capture
+            .get("incognito")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Some("Las descargas privadas no se transfieren automáticamente");
+        }
+        // No known danger is not proof of a completed antivirus check. Keep
+        // browser warning, scanning, accepted-warning and unknown states with
+        // Chromium. Older/malformed payloads fall back to the browser too.
+        if capture.get("danger").and_then(Value::as_str) != Some("safe") {
+            return Some(
+                "El navegador debe gestionar esta descarga y sus comprobaciones de seguridad",
+            );
+        }
+        None
+    }
+
     pub(crate) fn source(capture: &Value) -> String {
         capture
             .get("finalUrl")
@@ -81,18 +100,14 @@ impl BrowserDownloadCaptureService {
         app: &AppHandle,
         state: &LocalState,
     ) -> Result<Value, String> {
-        if capture
-            .get("incognito")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
+        if let Some(error) = Self::capture_refusal(&capture) {
             return Self::respond(
                 request_id,
                 json!({
                     "ok": false,
                     "status": "unsupported",
                     "requestId": request_id,
-                    "error": "Las descargas privadas no se transfieren automáticamente"
+                    "error": error
                 }),
             );
         }
@@ -209,18 +224,14 @@ impl BrowserDownloadCaptureService {
         app: AppHandle,
         state: &LocalState,
     ) -> Result<Value, String> {
-        if capture
-            .get("incognito")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
+        if let Some(error) = Self::capture_refusal(&capture) {
             return Self::respond(
                 request_id,
                 json!({
                     "ok": false,
                     "status": "unsupported",
                     "requestId": request_id,
-                    "error": "Las descargas privadas no se transfieren automáticamente"
+                    "error": error
                 }),
             );
         }
@@ -295,6 +306,34 @@ impl BrowserDownloadCaptureService {
                 "filename": filename
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod browser_capture_security_tests {
+    use super::*;
+
+    #[test]
+    fn browser_capture_requires_explicit_safe_classification() {
+        assert!(BrowserDownloadCaptureService::capture_refusal(&json!({
+            "danger": "safe", "incognito": false
+        }))
+        .is_none());
+        for payload in [
+            json!({}),
+            json!({"danger": null}),
+            json!({"danger": false}),
+            json!({"danger": "url"}),
+            json!({"danger": "uncommon"}),
+            json!({"danger": "content"}),
+            json!({"danger": "accepted"}),
+            json!({"danger": "asyncScanning"}),
+            json!({"danger": "future-value"}),
+            json!({"danger": "SAFE"}),
+            json!({"danger": "safe", "incognito": true}),
+        ] {
+            assert!(BrowserDownloadCaptureService::capture_refusal(&payload).is_some());
+        }
     }
 }
 
@@ -1546,6 +1585,7 @@ pub(crate) fn discover_page_downloads(
         )
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(35))
+        .referer(false)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 8 {
                 return attempt.error("La página superó el límite de redirecciones");

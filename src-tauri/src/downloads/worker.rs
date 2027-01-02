@@ -19,9 +19,9 @@ use crate::progress::adapter::{
     shadow_mark_http_preparing,
 };
 use crate::{
-    configure_connection, parse_public_http_url, url_has_public_network_target,
-    DownloadQueueReceipt, LocalState, ProgressPersistenceGate, TransferRateSampler,
-    WorkerCompletion, WorkerCompletionGuard, DOWNLOAD_PROGRESS_UPDATE_INTERVAL_MS, EXIT_REQUESTED,
+    configure_connection, parse_public_http_url, DownloadQueueReceipt, LocalState,
+    ProgressPersistenceGate, TransferRateSampler, WorkerCompletion, WorkerCompletionGuard,
+    DOWNLOAD_PROGRESS_UPDATE_INTERVAL_MS, EXIT_REQUESTED,
 };
 use fs2::FileExt;
 use reqwest::blocking::Client;
@@ -319,16 +319,10 @@ fn http_transfer_client() -> Result<Client, String> {
         // reqwest applies this timeout to each blocking read operation, so a
         // large download may run longer while a stalled stream remains bounded.
         .timeout(Duration::from_secs(HTTP_IDLE_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 12 {
-                return attempt.error("La descarga superó el límite de redirecciones");
-            }
-            if url_has_public_network_target(attempt.url()) {
-                attempt.follow()
-            } else {
-                attempt.error("La redirección apunta a una dirección local o privada")
-            }
-        }))
+        // The download request helper validates redirects and rebuilds
+        // privacy-sensitive headers per hop, instead of forwarding them.
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| error.to_string())
 }
@@ -1058,6 +1052,7 @@ pub(crate) fn create_http_download_job(
     referrer: Option<&str>,
 ) -> Result<DownloadQueueReceipt, String> {
     fs::create_dir_all(downloads_dir).map_err(|error| error.to_string())?;
+    let referrer = super::http::sanitized_capture_referrer(referrer, source_url);
     let filename = sanitize_filename(filename);
     // Reserve the partial path before touching SQLite. This closes the race
     // where two rapid queue requests both observed the same empty destination
@@ -1083,7 +1078,7 @@ pub(crate) fn create_http_download_job(
                     source_url.to_string(),
                     destination.to_string_lossy().to_string(),
                     temp_path.to_string_lossy().to_string(),
-                    referrer.unwrap_or_default()
+                    referrer.as_deref().unwrap_or_default()
                 ],
             )
             .map_err(|error| error.to_string())?;
