@@ -651,6 +651,17 @@ impl Store {
         now: i64,
         health: impl FnOnce(&Paths, &str) -> io::Result<()>,
     ) -> io::Result<()> {
+        self.install_with_commit_guard(proof, package, now, health, || Ok(()))
+    }
+
+    fn install_with_commit_guard(
+        &self,
+        proof: &[u8],
+        package: &Path,
+        now: i64,
+        health: impl FnOnce(&Paths, &str) -> io::Result<()>,
+        before_commit: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         let _lock = self.lock()?;
         let v = Verified::parse(proof, &self.trust, Some(now))?;
         self.require_expected_inventory(&v)?;
@@ -697,6 +708,10 @@ impl Store {
             active: r,
             previous: old.map(|s| s.active),
         };
+        // The guard runs after validation, at the activation boundary, while
+        // the exclusive lock is still held. Cancellation before this point
+        // leaves the prior pointer unchanged; after it commit is in progress.
+        before_commit()?;
         // Keep before switch: if switch fails only a verified orphan remains.
         // Never remove a generation after a pointer might reference it.
         let _kept = staging.keep();
@@ -805,3 +820,7 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod acquisition_recipe_qa;
+
+mod reconstruct;
+
+pub(crate) mod acquisition;

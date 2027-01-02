@@ -275,6 +275,42 @@ where
     ) {
         return Err(AssetDownloadError::InvalidUrl);
     }
+    run_asset_download(request, progress, cancelled, false)
+}
+
+// This separate entrypoint intentionally does NOT relax package_url_allowed:
+// the legacy catalog must never authorize third-party URLs.
+#[allow(dead_code)] // activated only after the direct-distribution review
+pub(crate) fn download_december_publisher_folder<F>(
+    destination: &Path,
+    progress: F,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), AssetDownloadError>
+where
+    F: FnMut(AssetDownloadUpdate),
+{
+    let request = AssetDownloadRequest {
+        url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_win.zip",
+        release_tag: "2026.12.12",
+        asset_name: "yt-dlp_win.zip",
+        destination,
+        expected_size: 23_971_608,
+        expected_sha256: "838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7",
+        maximum_size: 23_971_608,
+        allow_loopback_http: false,
+    };
+    run_asset_download(&request, progress, cancelled, true)
+}
+
+fn run_asset_download<F>(
+    request: &AssetDownloadRequest<'_>,
+    progress: F,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    direct_publisher: bool,
+) -> Result<(), AssetDownloadError>
+where
+    F: FnMut(AssetDownloadUpdate),
+{
     if request.expected_size == 0 || request.expected_size > request.maximum_size {
         return Err(AssetDownloadError::TooLarge);
     }
@@ -282,7 +318,12 @@ where
         .enable_all()
         .build()
         .map_err(|_| AssetDownloadError::Network)?;
-    runtime.block_on(download_asset_async(request, progress, cancelled))
+    runtime.block_on(download_asset_async(
+        request,
+        progress,
+        cancelled,
+        direct_publisher,
+    ))
 }
 
 fn redirect_policy(allow_loopback_http: bool) -> Policy {
@@ -330,10 +371,40 @@ fn build_catalog_client(_allow_loopback_http: bool) -> Result<Client, reqwest::E
         .build()
 }
 
+fn direct_publisher_redirect_allowed(target: &Url) -> bool {
+    target.scheme() == "https"
+        && target.port().is_none()
+        && target.username().is_empty()
+        && target.password().is_none()
+        && target.fragment().is_none()
+        && matches!(
+            target.host_str(),
+            Some(
+                "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+                    | "github-releases.githubusercontent.com"
+            )
+        )
+}
+
+fn direct_publisher_redirect_policy() -> Policy {
+    Policy::custom(|attempt: Attempt<'_>| {
+        if attempt.previous().len() < 3 && direct_publisher_redirect_allowed(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("publisher redirect rejected")
+        }
+    })
+}
+
 fn build_package_client(allow_loopback_http: bool) -> Result<AsyncClient, reqwest::Error> {
+    package_client_with_redirect(redirect_policy(allow_loopback_http))
+}
+
+fn package_client_with_redirect(policy: Policy) -> Result<AsyncClient, reqwest::Error> {
     AsyncClient::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .redirect(redirect_policy(allow_loopback_http))
+        .redirect(policy)
         .build()
 }
 
@@ -341,12 +412,17 @@ async fn download_asset_async<F>(
     request: &AssetDownloadRequest<'_>,
     mut progress: F,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    direct_publisher: bool,
 ) -> Result<(), AssetDownloadError>
 where
     F: FnMut(AssetDownloadUpdate),
 {
-    let client = build_package_client(request.allow_loopback_http)
-        .map_err(|_| AssetDownloadError::Network)?;
+    let client = if direct_publisher {
+        package_client_with_redirect(direct_publisher_redirect_policy())
+    } else {
+        build_package_client(request.allow_loopback_http)
+    }
+    .map_err(|_| AssetDownloadError::Network)?;
     let mut total = 0_u64;
     let mut rate = DownloadRate::new(Instant::now());
     let tick = tokio::time::sleep(DOWNLOAD_REPORT_PERIOD);
@@ -2068,5 +2144,55 @@ mod tests {
         let package = build_package_client(true);
         assert!(catalog.is_ok());
         assert!(package.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod direct_publisher_transport_tests {
+    use super::*;
+    #[test]
+    fn publisher_redirects_are_restricted_to_https_asset_hosts() {
+        for good in [
+            "https://release-assets.githubusercontent.com/a?token=x",
+            "https://objects.githubusercontent.com/a",
+            "https://github-releases.githubusercontent.com/a",
+        ] {
+            assert!(direct_publisher_redirect_allowed(
+                &Url::parse(good).unwrap()
+            ));
+        }
+        for bad in [
+            "https://github.com/other/repo/releases/download/x/a",
+            "https://release-assets.githubusercontent.com.evil.example/a",
+            "http://release-assets.githubusercontent.com/a",
+            "https://user@release-assets.githubusercontent.com/a",
+            "https://release-assets.githubusercontent.com:8443/a",
+            "https://127.0.0.1/a",
+            "https://release-assets.githubusercontent.com/a#fragment",
+        ] {
+            assert!(!direct_publisher_redirect_allowed(
+                &Url::parse(bad).unwrap()
+            ));
+        }
+    }
+    #[test]
+    #[ignore = "network QA: exact official software ZIP, no protected media"]
+    fn downloads_exact_december_publisher_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("yt-dlp_win.zip");
+        let mut last = 0u64;
+        download_december_publisher_folder(
+            &path,
+            |update| {
+                if let AssetDownloadUpdate::Bytes(n) = update {
+                    last = n;
+                }
+            },
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert_eq!(last, 23_971_608);
+        assert_eq!(fs::metadata(&path).unwrap().len(), last);
+        assert!(!root.path().join("yt-dlp_win.zip.part").exists());
     }
 }

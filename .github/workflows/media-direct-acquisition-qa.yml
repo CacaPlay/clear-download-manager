@@ -1,0 +1,128 @@
+name: Direct media acquisition QA
+on:
+  push:
+    branches: ["work/cdm-direct-acquisition-20270102"]
+permissions:
+  contents: read
+concurrency:
+  group: direct-media-acquisition-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Native synthetic contracts
+        shell: pwsh
+        run: |
+          cargo test --release --manifest-path scripts/validation/folder-v3-harness/Cargo.toml --locked --lib
+          if ($LASTEXITCODE -ne 0) { throw 'native contracts failed' }
+      - name: Verify and install real December software in disposable store
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputs = Join-Path $env:RUNNER_TEMP 'direct-acquisition-inputs'
+          New-Item -ItemType Directory $inputs | Out-Null
+          $base = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12'
+          $files = @{
+            'yt-dlp_win.zip' = @{url="$base/yt-dlp_win.zip"; sha='838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7'; bytes=23971608}
+            'SHA2-256SUMS' = @{url="$base/SHA2-256SUMS"; sha='5c7f6f4e4a3be743b9e3bbf13f46a281e8441b8d921a4c4a55d639c0849b4949'; bytes=1595}
+            'SHA2-256SUMS.sig' = @{url="$base/SHA2-256SUMS.sig"; sha='eb756259fbea358bf5f61b47b812dc03c6f00e9ebc1127f46df57fbe4ba04548'; bytes=566}
+            'public.key' = @{url='https://raw.githubusercontent.com/yt-dlp/yt-dlp/86991dfea6bcfd83eb25c29579026f60460aed13/public.key'; sha='45d6b415928b5f3e228b461fa9e6d7eb56a824931c785ece00279a06c7a6d6e5'; bytes=1676}
+            'media-tools-1.0.1.cdmcomponent' = @{url='https://github.com/CacaPlay/clear-download-manager/releases/download/components-47742868613-1/media-tools-1.0.1.cdmcomponent'; sha='179cb2578997240a8d4977a9880ec8d02a5ee5543fcd0381ad7fb9b42d78bf88'; bytes=88957291}
+          }
+          foreach ($name in $files.Keys | Sort-Object) {
+            $pin = $files[$name]
+            $path = Join-Path $inputs $name
+            curl.exe --fail --location --retry 2 --max-time 180 --output $path $pin.url
+            if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $path).Length -ne $pin.bytes -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.sha) { throw "pinned input unavailable: $name" }
+          }
+          $gpg = (Get-Command gpg.exe -ErrorAction SilentlyContinue).Source
+          if (!$gpg) { $gpg = Join-Path $env:ProgramFiles 'Git/usr/bin/gpg.exe' }
+          $env:CDM_DIRECT_INPUTS = $inputs
+          $env:CDM_DIRECT_GPG = $gpg
+          @'
+          import importlib.util, os, tempfile
+          from pathlib import Path
+          from types import SimpleNamespace
+          p=Path("scripts/validation/runtime-refresh-windows-qa.py")
+          spec=importlib.util.spec_from_file_location("refresh",p)
+          q=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(q)
+          d=Path(os.environ["CDM_DIRECT_INPUTS"])
+          args=SimpleNamespace(publisher_key=d/"public.key",checksum_manifest=d/"SHA2-256SUMS",checksum_signature=d/"SHA2-256SUMS.sig",gpg=Path(os.environ["CDM_DIRECT_GPG"]))
+          with tempfile.TemporaryDirectory() as temp:
+              q.verify_publisher_signature(args,q.evidence(),Path(temp)/"verification")
+          print("DIRECT_UPSTREAM_SIGNATURE_VERIFIED")
+          '@ | python -B -
+          if ($LASTEXITCODE -ne 0) { throw 'publisher signature failed' }
+          $env:CDM_DIRECT_FOLDER = Join-Path $inputs 'yt-dlp_win.zip'
+          $env:CDM_DIRECT_SUPPORT = Join-Path $inputs 'media-tools-1.0.1.cdmcomponent'
+          $env:CDM_DIRECT_QA_RECIPE_SEED = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $env:CDM_DIRECT_QA_NATIVE_SEED = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          try {
+            cargo test --release --manifest-path scripts/validation/folder-v3-harness/Cargo.toml --locked --lib folder_v3::acquisition::real_december_direct_install -- --ignored --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { throw 'real native reconstruction/install failed' }
+          } finally {
+            Remove-Item Env:CDM_DIRECT_QA_RECIPE_SEED,Env:CDM_DIRECT_QA_NATIVE_SEED
+            Remove-Item -LiteralPath $inputs -Recurse -Force
+          }
+  windows-product-transport:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+          components: rustfmt
+          targets: x86_64-pc-windows-msvc
+      - name: Source and frontend build
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          npm run check:manifest
+          if ($LASTEXITCODE -ne 0) { throw 'source manifest failed' }
+          npm run build:web
+          if ($LASTEXITCODE -ne 0) { throw 'frontend failed' }
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'rust format failed' }
+      - name: Full release library contracts and real official transport
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $PWD 'src-tauri/resources/bin/aria2c.exe'
+          if (Test-Path -LiteralPath $fixture) { throw 'Unexpected existing fixture' }
+          $directory = Join-Path $env:RUNNER_TEMP 'direct-legacy-test'
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          try {
+            $archive = Join-Path $directory 'aria2.zip'
+            Invoke-WebRequest -Uri 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip' -OutFile $archive -TimeoutSec 60
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288') { throw 'aria2 fixture digest mismatch' }
+            Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $directory 'unpacked')
+            Copy-Item -LiteralPath (Join-Path $directory 'unpacked/aria2-1.37.0-win-64bit-build1/aria2c.exe') -Destination $fixture
+            cargo test --release --manifest-path src-tauri/Cargo.toml --locked --lib --features maintainer-tooling -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw 'Full release library suite failed' }
+            cargo test --release --manifest-path src-tauri/Cargo.toml --locked --lib --features maintainer-tooling components::distribution::direct_publisher_transport_tests::downloads_exact_december_publisher_folder -- --ignored --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { throw 'actual publisher transport failed' }
+          } finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Force }
+            Remove-Item -LiteralPath $directory -Recurse -Force
+          }
