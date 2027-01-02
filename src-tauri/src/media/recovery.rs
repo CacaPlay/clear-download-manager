@@ -470,6 +470,7 @@ fn verify_direct_availability(
         ))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(18))
+        .referer(false)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 8 {
                 return attempt.error("La verificación superó el límite de redirecciones");

@@ -1063,6 +1063,16 @@ fn handle_native_message(message: Value, origin: &str) -> Value {
             }
         }
         "enqueue" | "analyze" | "browser_download_capture" | "browser_torrent_review" => {
+            if matches!(
+                action.as_str(),
+                "browser_download_capture" | "browser_torrent_review"
+            ) {
+                if let Some(error) =
+                    crate::downloads::BrowserDownloadCaptureService::capture_refusal(&payload)
+                {
+                    return json!({ "ok": false, "status": "unsupported", "error": error });
+                }
+            }
             let source = payload
                 .get("finalUrl")
                 .or_else(|| payload.get("url"))

@@ -177,7 +177,7 @@ async function reviewBrowserTorrent(request) {
   const { payload = {}, id: requestId, createdAt } = request;
   const respond = (opened) => invoke('respond_browser_torrent_review', { requestId, createdAt, opened });
   const busy = () => Boolean(runtimeState.modal || appState.analysisBusy || appState.clipboardPrompt);
-  if (payload.incognito || busy()) {
+  if (payload.incognito || payload.danger !== 'safe' || busy()) {
     await respond(false);
     return;
   }

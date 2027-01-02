@@ -6,7 +6,7 @@ import { torrentDialog } from '../../app-ui/download-manager/view/dialogs.js';
 import { fileSelectionPayload } from '../../app-ui/download-manager/view/torrent-files.js';
 
 test('browser torrent opens the real file selector, with no queue call', async () => {
-  globalThis.window = { setTimeout, localStorage: { getItem: () => null, setItem: () => {} } };
+  globalThis.window = { setTimeout, clearTimeout, localStorage: { getItem: () => null, setItem: () => {} } };
   const data = {};
   let mounted = false;
   let renderMounts = true;
@@ -15,6 +15,7 @@ test('browser torrent opens the real file selector, with no queue call', async (
   const order = [];
   let block = false;
   let fail = false;
+  let danger = 'safe';
   configureExtension({
     getAppState: () => data,
     render() {
@@ -28,14 +29,14 @@ test('browser torrent opens the real file selector, with no queue call', async (
       if (command === 'drain_extension_bridge_requests') {
         return [{
           id: 'request-42', action: 'browser_torrent_review', createdAt: Math.floor(Date.now() / 1000),
-          payload: { url: 'https://example.com/torrent', filename: 'C:\\Downloads\\example.torrent' }
+          payload: { danger, url: 'https://example.com/torrent', filename: 'C:\\Downloads\\example.torrent' }
         }];
       }
       if (command === 'prepare_browser_torrent_review') {
         if (fail) throw Error('invalid file');
         return { source: path, preview: { fingerprint: 'verified', files: [{ index: 0, path: 'one.iso', bytes: 10 }, { index: 1, path: 'notes.txt', bytes: 5 }] } };
       }
-      if (command === 'respond_browser_torrent_review') assert.equal(args.opened, !block && !fail && renderMounts);
+      if (command === 'respond_browser_torrent_review') assert.equal(args.opened, !block && !fail && renderMounts && danger === 'safe');
     }
   });
   await processExtensionBridgeRequests();
@@ -57,6 +58,13 @@ test('browser torrent opens the real file selector, with no queue call', async (
   assert.deepEqual(order, ['drain_extension_bridge_requests', 'respond_browser_torrent_review']);
 
   block = false;
+  danger = 'uncommon';
+  runtimeState.modal = '';
+  order.length = 0;
+  await processExtensionBridgeRequests();
+  assert.equal(runtimeState.modal, '');
+  assert.deepEqual(order, ['drain_extension_bridge_requests', 'respond_browser_torrent_review']);
+  danger = 'safe';
   fail = true;
   runtimeState.modal = '';
   order.length = 0;
