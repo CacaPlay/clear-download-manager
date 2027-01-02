@@ -43,7 +43,11 @@
           useBraveCookies:false,cookiesPath:null,earlyChoiceToken:stale,analysisRequestId:1
         });
         await emit('stale-accepted'); return;
-      } catch {
+      } catch (error) {
+        // Verify the exact native invalid-token verdict, not any arbitrary IPC error.
+        if (String(error?.message || error) !== 'La opción anticipada ya no es válida; vuelve a analizar el enlace') {
+          await emit('stale-rejection-unexpected'); return;
+        }
         await emit('stale-rejected');
       }
     }
@@ -67,8 +71,49 @@
     } else if (document.querySelector('[data-action="show-all-qualities"]')) {
       await emit('not-provisional');return;
     }
+    // Confirm the visible source and current enabled button at actual click.
+    // Observe, never alter, the product's real event/IPC handling.
+    if (document.querySelector('[data-role="url"]')?.value !== source) {
+      await emit('dom-source-mismatch'); return;
+    }
+    const button = confirm();
+    if (!button || button.disabled || selected()?.value !== token) {
+      await emit('click-target-changed'); return;
+    }
+    const emitted = new Set();
+    const observeStage = stage => {
+      if (emitted.has(stage)) return;
+      emitted.add(stage);
+      void emit(stage);
+    };
+    const inspect = () => {
+      const message = document.querySelector('.state-message strong')?.textContent?.trim();
+      if (message) {
+        // Only allowlisted categories; never send displayed text or arguments.
+        const category = /opción anticipada|early (?:choice|option)/i.test(message) ? 'stale'
+          : /media.?tools|component|runtime|motor multimedia/i.test(message) ? 'runtime'
+          : /carpeta|destination|directory|folder/i.test(message) ? 'destination'
+          : /invalid args|missing required|invalid type|invalid argument|not allowed/i.test(message) ? 'argument'
+          : 'other';
+        observeStage('dom-error-' + category);
+      } else if (confirm()?.disabled) {
+        observeStage('dom-submit-disabled');
+      }
+    };
+    const observe = new MutationObserver(inspect);
+    observe.observe(document.body, {subtree:true,childList:true,attributes:true});
+    window.addEventListener('pagehide',()=>observe.disconnect(),{once:true});
+    document.addEventListener('click',event=>{
+      if (event.target.closest('button[data-action="download"]') === button) void emit('dom-click-propagated');
+    },{capture:true,once:true});
     await emit('clicked-download');
-    confirm().click();
+    // Awaiting a native event can cause a rerender. Re-resolve the actual
+    // target, reject a changed/disabled selection instead of clicking it.
+    if (confirm() !== button || button.disabled || selected()?.value !== token) {
+      observe.disconnect(); await emit('click-target-changed'); return;
+    }
+    button.click();
+    inspect();
   };
   run().catch(()=>emit('driver-error'));
 }

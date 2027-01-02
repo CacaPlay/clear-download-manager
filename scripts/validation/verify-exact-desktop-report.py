@@ -14,8 +14,16 @@ def verify(report:dict,server:dict)->None:
     stale=cases["stale"]; early=cases["early"]; late=cases["late"]; wrong=cases["wrong"]
     assert "stashed-stale" in events(stale) and stale["jobId"] is None
     assert "stale-rejected" in events(early)
+    assert "native-registry-rejected" in events(stale)
+    assert "native-registry-redeemed" not in events(stale)
+    assert "native-rows-inserted" not in events(stale)
     for case in [early,late,wrong]:
-        assert "selected-provisional" in events(case) and "clicked-download" in events(case)
+        observed = events(case)
+        assert "selected-provisional" in observed and "clicked-download" in observed
+        for stage in ("dom-click-propagated", "native-entered", "native-destination-ready",
+                      "native-current-operation", "native-runtime-verified", "native-registry-redeemed",
+                      "native-proof-encoded", "native-rows-inserted"):
+            assert stage in observed, f"missing actual submit boundary: {stage}"
         assert case["firstMs"]<=events(case)["selected-provisional"]<=events(case)["clicked-download"]<=case["queueMs"]<=case["terminalMs"]
         assert isinstance(case["jobId"],int)
     assert len({c["jobId"] for c in [early,late,wrong]})==3

@@ -344,10 +344,25 @@ pub(crate) fn queue_media_download_secure(
     app: AppHandle,
     state: State<'_, LocalState>,
 ) -> Result<MediaQueueReceipt, String> {
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    crate::qa_exact_desktop::record_submit_stage(
+        &url,
+        crate::qa_exact_desktop::SubmitStage::Entered,
+    );
     if state.media_runtime().is_none() {
         return Err(crate::components::media_tools_required_error());
     }
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    crate::qa_exact_desktop::record_submit_stage(
+        &url,
+        crate::qa_exact_desktop::SubmitStage::RuntimeAvailable,
+    );
     let destination_root = crate::downloads::choose_job_download_root(&app, &state)?;
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    crate::qa_exact_desktop::record_submit_stage(
+        &url,
+        crate::qa_exact_desktop::SubmitStage::DestinationReady,
+    );
     if let Some(token) = early_choice_token {
         #[cfg(feature = "qa-media-performance")]
         {
@@ -357,6 +372,11 @@ pub(crate) fn queue_media_download_secure(
             let label = window.label().to_owned();
             let operation = current_window_operation(&state.preparation_operations, &label)
                 .ok_or_else(|| "La preparación multimedia ya no está activa".to_string())?;
+            #[cfg(feature = "qa-media-exact-desktop-test")]
+            crate::qa_exact_desktop::record_submit_stage(
+                &url,
+                crate::qa_exact_desktop::SubmitStage::CurrentOperation,
+            );
             #[cfg(feature = "qa-media-exact-desktop-test")]
             let qa_source = url.clone();
             let receipt = crate::media::redeem_exact_preparation(

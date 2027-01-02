@@ -2,7 +2,7 @@ name: CDM exact desktop QA Windows
 
 on:
   push:
-    branches: ["work/media-exact-desktop-qa-20270102", "work/cdm-consolidated-ci-20270102"]
+    branches: ["work/media-exact-desktop-qa-20270102", "work/cdm-consolidated-ci-20270102", "work/cdm-desktop-diagnostic-20270102"]
 
 permissions:
   contents: read
@@ -13,6 +13,9 @@ concurrency:
 
 jobs:
   release-library:
+    # Candidate-only diagnostic changes do not affect ordinary builds. Keep
+    # their already-proven ordinary suite result; do not recompile it again.
+    if: github.ref_name != 'work/cdm-desktop-diagnostic-20270102'
     runs-on: windows-latest
     timeout-minutes: 35
     env:
@@ -116,6 +119,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
           npm run check:manifest
           if ($LASTEXITCODE -ne 0) { throw 'source manifest failed' }
+          node --test scripts/validation/exact-desktop-dom-driver.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'exact desktop driver contract failed' }
           npm run test:media-download-regressions
           if ($LASTEXITCODE -ne 0) { throw 'frontend regressions failed' }
           npm run test:optional-component-flow

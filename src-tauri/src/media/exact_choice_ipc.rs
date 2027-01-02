@@ -224,6 +224,11 @@ pub(crate) fn redeem_exact_preparation(
     destination_root: Option<PathBuf>,
     state: State<'_, LocalState>,
 ) -> Result<MediaQueueReceipt, String> {
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    crate::qa_exact_desktop::record_submit_stage(
+        &source,
+        crate::qa_exact_desktop::SubmitStage::RedeemStarted,
+    );
     let invalid =
         || "La opción anticipada ya no es válida; vuelve a analizar el enlace".to_string();
     if !enabled()
@@ -238,6 +243,11 @@ pub(crate) fn redeem_exact_preparation(
     }
     let owner = owner_for(label, operation, request, &source, true).ok_or_else(invalid)?;
     let token = parse_token(token).ok_or_else(invalid)?;
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    crate::qa_exact_desktop::record_submit_stage(
+        &source,
+        crate::qa_exact_desktop::SubmitStage::OwnerAndTokenParsed,
+    );
     // Complete verification after destination dialog and before redemption.
     let runtime = state
         .component_manager
@@ -246,10 +256,35 @@ pub(crate) fn redeem_exact_preparation(
     if runtime.deno.is_none() {
         return Err(invalid());
     }
-    let record = redeem_current(&owner, operation, token, runtime.identity)?;
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    crate::qa_exact_desktop::record_submit_stage(
+        &source,
+        crate::qa_exact_desktop::SubmitStage::RuntimeVerified,
+    );
+    let record = match redeem_current(&owner, operation, token, runtime.identity) {
+        Ok(record) => record,
+        Err(error) => {
+            #[cfg(feature = "qa-media-exact-desktop-test")]
+            crate::qa_exact_desktop::record_submit_stage(
+                &source,
+                crate::qa_exact_desktop::SubmitStage::RegistryRejected,
+            );
+            return Err(error);
+        }
+    };
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    crate::qa_exact_desktop::record_submit_stage(
+        &source,
+        crate::qa_exact_desktop::SubmitStage::RegistryRedeemed,
+    );
     if record.choice.mode != output_mode {
         return Err(invalid());
     }
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    crate::qa_exact_desktop::record_submit_stage(
+        &source,
+        crate::qa_exact_desktop::SubmitStage::ModeVerified,
+    );
     super::queue::queue_verified_exact_download(
         source,
         title,

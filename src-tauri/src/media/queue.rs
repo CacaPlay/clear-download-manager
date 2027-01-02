@@ -177,6 +177,13 @@ fn queue_media_download_with_filename(
         .ok_or_else(crate::components::media_tools_required_error)?;
     let source_url = normalize_tiktok_source_value(&validate_media_url(&url)?);
     let selector = safe_format_selector(&format_selector)?;
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    if exact_choice.is_some() {
+        crate::qa_exact_desktop::record_submit_stage(
+            &url,
+            crate::qa_exact_desktop::SubmitStage::QueueValidated,
+        );
+    }
     let allowed_modes = [
         "video_mp4",
         "video_webm",
@@ -250,6 +257,13 @@ fn queue_media_download_with_filename(
         .as_ref()
         .map(super::exact_choice_durable::encode_exact_job)
         .transpose()?;
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    if exact_choice.is_some() {
+        crate::qa_exact_desktop::record_submit_stage(
+            &url,
+            crate::qa_exact_desktop::SubmitStage::DurableProofEncoded,
+        );
+    }
     let job_id = insert_media_job_rows(
         &connection,
         &display_title,
@@ -264,6 +278,13 @@ fn queue_media_download_with_filename(
         exact_record.as_deref(),
     )?;
     drop(connection);
+    #[cfg(feature = "qa-media-exact-desktop-test")]
+    if exact_choice.is_some() {
+        crate::qa_exact_desktop::record_submit_stage(
+            &url,
+            crate::qa_exact_desktop::SubmitStage::RowsInserted,
+        );
+    }
     run_media_worker_with_options(
         state.db_path.clone(),
         runtime,

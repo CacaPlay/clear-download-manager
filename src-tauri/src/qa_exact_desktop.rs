@@ -58,6 +58,44 @@ mod tests {
     }
 }
 
+// Only static categories reach the QA receipt; never arguments, paths,
+// provider metadata, session material or native error text.
+#[derive(Clone, Copy)]
+pub(crate) enum SubmitStage {
+    Entered,
+    RuntimeAvailable,
+    DestinationReady,
+    CurrentOperation,
+    RedeemStarted,
+    OwnerAndTokenParsed,
+    RuntimeVerified,
+    RegistryRedeemed,
+    RegistryRejected,
+    ModeVerified,
+    QueueValidated,
+    DurableProofEncoded,
+    RowsInserted,
+}
+impl SubmitStage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Entered => "native-entered",
+            Self::RuntimeAvailable => "native-runtime-available",
+            Self::DestinationReady => "native-destination-ready",
+            Self::CurrentOperation => "native-current-operation",
+            Self::RedeemStarted => "native-redeem-started",
+            Self::OwnerAndTokenParsed => "native-owner-token-parsed",
+            Self::RuntimeVerified => "native-runtime-verified",
+            Self::RegistryRedeemed => "native-registry-redeemed",
+            Self::RegistryRejected => "native-registry-rejected",
+            Self::ModeVerified => "native-mode-verified",
+            Self::QueueValidated => "native-queue-validated",
+            Self::DurableProofEncoded => "native-proof-encoded",
+            Self::RowsInserted => "native-rows-inserted",
+        }
+    }
+}
+
 #[cfg(not(test))]
 mod desktop {
     use super::*;
@@ -186,6 +224,18 @@ mod desktop {
             case.evidence.job_id = Some(job_id);
         });
     }
+    pub(super) fn record_submit_stage(source: &str, stage: SubmitStage) {
+        let Some(name) = Url::parse(source).ok().as_ref().and_then(fixture_scenario) else {
+            return;
+        };
+        update(name, |case| {
+            let label = stage.label();
+            if !case.evidence.events.iter().any(|(event, _)| event == label) {
+                let timestamp = elapsed(case);
+                case.evidence.events.push((label.to_owned(), timestamp));
+            }
+        });
+    }
     fn start_case(name: &'static str) {
         cases().lock().unwrap().insert(
             name,
@@ -233,6 +283,16 @@ mod desktop {
                 | "late-preserved"
                 | "clicked-download"
                 | "driver-error"
+                | "stale-rejection-unexpected"
+                | "click-target-changed"
+                | "dom-click-propagated"
+                | "dom-submit-disabled"
+                | "dom-error-stale"
+                | "dom-error-runtime"
+                | "dom-error-destination"
+                | "dom-error-argument"
+                | "dom-error-other"
+                | "dom-source-mismatch"
         ) {
             return;
         }
@@ -257,6 +317,14 @@ mod desktop {
             "selection-not-ready",
             "no-final-enrichment",
             "driver-error",
+            "stale-rejection-unexpected",
+            "click-target-changed",
+            "dom-error-stale",
+            "dom-error-runtime",
+            "dom-error-destination",
+            "dom-error-argument",
+            "dom-error-other",
+            "dom-source-mismatch",
         ]
         .into_iter()
         .find(|event| observed(evidence, event))
@@ -500,6 +568,12 @@ pub(crate) fn record_final(url: &Url, value: &serde_json::Value) {
 }
 #[cfg(test)]
 pub(crate) fn record_final(_url: &Url, _value: &serde_json::Value) {}
+#[cfg(not(test))]
+pub(crate) fn record_submit_stage(source: &str, stage: SubmitStage) {
+    desktop::record_submit_stage(source, stage)
+}
+#[cfg(test)]
+pub(crate) fn record_submit_stage(_source: &str, _stage: SubmitStage) {}
 #[cfg(not(test))]
 pub(crate) fn record_queue(source: &str, job_id: i64) {
     desktop::record_queue(source, job_id)
