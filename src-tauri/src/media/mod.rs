@@ -49,6 +49,8 @@ mod models;
 mod player;
 mod playlist;
 mod preview;
+mod private_info;
+pub(crate) use private_info::sweep_private_info_artifacts;
 mod providers;
 mod queue;
 mod recovery;
@@ -798,13 +800,6 @@ fn media_preview_budget(parsed: &Url) -> MediaPreviewBudget {
     }
 }
 
-fn refreshed_media_info_paths(work_dir: &Path, id: i64, nonce: u128) -> (PathBuf, PathBuf) {
-    (
-        work_dir.join(format!("refresh-{id}-{nonce}.info.json")),
-        work_dir.join(format!(".refresh-{id}-{nonce}.tmp")),
-    )
-}
-
 fn is_browser_cookie_copy_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     (lower.contains("could not copy") || lower.contains("failed to copy"))
@@ -896,11 +891,15 @@ fn refresh_media_info(
     parsed_source: &Url,
     source_url: &str,
     selector: &str,
-    work_dir: &Path,
+    app_data: &Path,
     id: i64,
     connection: &Connection,
     session: &MediaSessionOptions,
-) -> Result<PathBuf, String> {
+) -> Result<private_info::PrivateInfoArtifact, String> {
+    // Refuse any raw metadata write unless the local private scope is
+    // established. The worker can still retry using a fresh extraction.
+    let writer = private_info::PrivateInfoWriter::create(app_data)
+        .map_err(|_| "No se pudo proteger la metadata temporal multimedia".to_string())?;
     let mut command = background_command(&runtime.yt_dlp);
     enable_available_js_runtime(&mut command);
     configure_tiktok_command(&mut command, parsed_source);
@@ -945,7 +944,14 @@ fn refresh_media_info(
             detail
         });
     }
-    let value: Value = serde_json::from_slice(&output.stdout)
+    persist_refreshed_media_info(writer, &output.stdout)
+}
+
+fn persist_refreshed_media_info(
+    writer: private_info::PrivateInfoWriter,
+    bytes: &[u8],
+) -> Result<private_info::PrivateInfoArtifact, String> {
+    let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| format!("La metadata renovada no es JSON válido: {error}"))?;
     let has_stream_url = value
         .get("url")
@@ -967,19 +973,9 @@ fn refresh_media_info(
     if !has_stream_url {
         return Err("yt-dlp no entregó una URL de flujo renovada".into());
     }
-    fs::create_dir_all(work_dir).map_err(|error| error.to_string())?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let (path, temporary_path) = refreshed_media_info_paths(work_dir, id, nonce);
-    fs::write(&temporary_path, &output.stdout)
-        .map_err(|error| format!("No se pudo guardar la metadata temporal renovada: {error}"))?;
-    fs::rename(&temporary_path, &path).map_err(|error| {
-        let _ = fs::remove_file(&temporary_path);
-        format!("No se pudo confirmar la metadata temporal renovada: {error}")
-    })?;
-    Ok(path)
+    writer.finish(bytes).map_err(|_| {
+        "No se pudo guardar la metadata temporal renovada de forma privada".to_string()
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1547,7 +1543,7 @@ mod online_embed_tests {
     }
 
     #[test]
-    fn missing_info_json_error_is_retriable_and_refresh_paths_are_unique() {
+    fn missing_info_json_error_is_retriable() {
         assert!(media_info_json_missing_error(
             "ERROR: --load-info-json info_json not found"
         ));
@@ -1564,11 +1560,34 @@ mod online_embed_tests {
             None,
             "ERROR: --load-info-json info_json not found"
         ));
-        let first = refreshed_media_info_paths(Path::new("C:/work/1"), 1, 10);
-        let second = refreshed_media_info_paths(Path::new("C:/work/1"), 1, 11);
-        assert_ne!(first, second);
-        assert!(first.0.ends_with("refresh-1-10.info.json"));
-        assert!(first.1.ends_with(".refresh-1-10.tmp"));
+    }
+
+    #[test]
+    fn refreshed_metadata_is_private_and_invalid_output_leaves_no_artifact() {
+        let app = tempfile::tempdir().unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        fs::write(destination.path().join("resume.part"), b"keep").unwrap();
+        let raw = br#"{"requested_formats":[{"url":"https://example.test/signed?token=dummy","http_headers":{"Authorization":"dummy"}}]}"#;
+        let writer = private_info::PrivateInfoWriter::create(app.path()).unwrap();
+        let artifact = persist_refreshed_media_info(writer, raw).unwrap();
+        let path = artifact.path().to_owned();
+        assert!(path.starts_with(app.path()));
+        assert_eq!(fs::read(&path).unwrap(), raw);
+        assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 1);
+        drop(artifact);
+        assert!(!path.exists());
+        for invalid in [
+            b"not json".as_slice(),
+            br#"{"title":"no stream"}"#.as_slice(),
+        ] {
+            let writer = private_info::PrivateInfoWriter::create(app.path()).unwrap();
+            assert!(persist_refreshed_media_info(writer, invalid).is_err());
+            assert_eq!(fs::read_dir(app.path()).unwrap().count(), 0);
+        }
+        assert_eq!(
+            fs::read(destination.path().join("resume.part")).unwrap(),
+            b"keep"
+        );
     }
 
     #[test]

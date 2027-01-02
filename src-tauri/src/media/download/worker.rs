@@ -605,6 +605,9 @@ pub(crate) fn run_media_worker_inner(
 
     let destination_root = PathBuf::from(&destination_dir);
     let work_dir = crate::media_staging_directory(&destination_root, id);
+    // Only partial/output files may go in the chosen download directory.
+    // This root belongs to the resolved application profile, not the job.
+    let private_info_root = db_path.parent().unwrap_or_else(|| Path::new(""));
     if let Some(final_size) =
         super::super::finalization::finish_pending_media_output(&connection, id)?
     {
@@ -719,8 +722,7 @@ pub(crate) fn run_media_worker_inner(
             &active_session,
             &selector,
             &output_mode,
-            &work_dir,
-            id,
+            private_info_root,
         ) {
             download_attempts.insert(
                 0,
@@ -768,17 +770,22 @@ pub(crate) fn run_media_worker_inner(
     let mut hot_chaos = crate::chaos::HotChaosController::new();
     let mut attempt_index = 0usize;
     while attempt_index < download_attempts.len() {
-        let (extractor_args, attempt_source_url, attempt_parsed, attempt_selector, info_json) =
-            download_attempts[attempt_index].clone();
+        let (extractor, source, parsed, selected, pending_info) =
+            &mut download_attempts[attempt_index];
+        let (extractor_args, attempt_source_url, attempt_parsed, attempt_selector) = (
+            extractor.clone(),
+            source.clone(),
+            parsed.clone(),
+            selected.clone(),
+        );
+        // Transfer the private artifact's sole ownership to this attempt.
+        // All exits (including early errors/cancel) remove it through Drop.
+        let info_artifact = pending_info.take();
         attempt_index += 1;
-        // A refreshed metadata file is short-lived. If a previous worker,
-        // cleanup pass, or failed spawn removed it, never pass a dangling
-        // --load-info-json path to yt-dlp: that produces the misleading
-        // Python traceback seen by users instead of a recoverable retry.
-        // The active-worker registry rejects a second worker for this job_id,
-        // and refresh_media_info adds a nonce, so concurrent attempts do not
-        // normally share this path. The guard remains a final TOCTOU shield.
-        let info_json = info_json.filter(|path: &PathBuf| path.is_file());
+        let info_json = info_artifact
+            .as_ref()
+            .map(|artifact| artifact.path())
+            .filter(|path| path.is_file());
         // Each process invocation takes an immutable snapshot. A retry or a
         // pause/resume starts a new process and therefore reads the latest
         // persisted policy without restarting an already active transfer.
@@ -815,7 +822,7 @@ pub(crate) fn run_media_worker_inner(
             &extractor_args,
             attempt_source_url.contains("/embed/v2/"),
             &active_session,
-            info_json.as_deref(),
+            info_json,
             &bandwidth_policy,
             strict_attempt_snapshot
                 .as_ref()
@@ -831,9 +838,6 @@ pub(crate) fn run_media_worker_inner(
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                if let Some(info_json) = info_json.as_deref() {
-                    let _ = fs::remove_file(info_json);
-                }
                 last_download_error = format!("No se pudo iniciar yt-dlp: {error}");
                 continue;
             }
@@ -849,9 +853,6 @@ pub(crate) fn run_media_worker_inner(
             Err(error) => {
                 kill_process_tree(pid);
                 let _ = child.wait();
-                if let Some(info_json) = info_json.as_deref() {
-                    let _ = fs::remove_file(info_json);
-                }
                 return Err(error);
             }
         };
@@ -863,9 +864,6 @@ pub(crate) fn run_media_worker_inner(
             None => {
                 kill_process_tree(pid);
                 let _ = child.wait();
-                if let Some(info_json) = info_json.as_deref() {
-                    let _ = fs::remove_file(info_json);
-                }
                 return Err("No se pudo leer el progreso multimedia".to_string());
             }
         };
@@ -914,9 +912,6 @@ pub(crate) fn run_media_worker_inner(
                 let _ = child.wait();
                 let _ = stdout_reader.join();
                 let _ = stderr_reader.join();
-                if let Some(info_json) = info_json.as_deref() {
-                    let _ = fs::remove_file(info_json);
-                }
                 if current_status == "cancelled" {
                     let delete_partial = connection
                         .query_row(
@@ -1058,12 +1053,6 @@ pub(crate) fn run_media_worker_inner(
         };
         let stderr_output = stderr_reader.join().unwrap_or_default();
         drop(_yt_dlp_guard);
-        if let Some(info_json) = info_json.as_deref() {
-            // The refreshed JSON contains short-lived signed stream URLs. It
-            // is only needed for this one attempt and must not remain in the
-            // work directory after the child exits.
-            let _ = fs::remove_file(info_json);
-        }
         if let Ok(mut current) = active.lock() {
             if current.get(&id).copied() == Some(pid) {
                 current.insert(id, 0);
@@ -1113,7 +1102,7 @@ pub(crate) fn run_media_worker_inner(
                 );
                 continue;
             }
-            if should_retry_without_info_json(info_json.as_deref(), &last_download_error) {
+            if should_retry_without_info_json(info_json, &last_download_error) {
                 download_attempts.insert(
                     attempt_index,
                     (
@@ -1209,7 +1198,7 @@ pub(crate) fn run_media_worker_inner(
                         &attempt_parsed,
                         &attempt_source_url,
                         &attempt_selector,
-                        &work_dir,
+                        private_info_root,
                         id,
                         &connection,
                         &active_session,
