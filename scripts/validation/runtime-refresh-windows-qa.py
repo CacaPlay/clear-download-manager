@@ -13,6 +13,7 @@ import http.server
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import statistics
 import subprocess
@@ -29,6 +30,9 @@ EVIDENCE = ROOT / "docs/audits/media-folder-candidate/runtime-refresh-evidence-2
 EVIDENCE_SHA256 = "3caf5ff5f1826d8282162c1b2661c519c73111c5819083134e8bacb41d78011c"
 VERSION = "2026.12.12"
 COMMIT = "86991dfea6bcfd83eb25c29579026f60460aed13"
+PUBLISHER_FINGERPRINT = "AC0CBBE6848D6A873464AF4E57CF65933B5A7581"
+PUBLISHER_KEY_SHA256 = "45d6b415928b5f3e228b461fa9e6d7eb56a824931c785ece00279a06c7a6d6e5"
+FIXTURE_SHA256 = "0c27ef53761251d72128253288cb6ab3e47519edb9b07897d7e474d849f478fd"
 
 
 def evidence():
@@ -42,7 +46,64 @@ def evidence():
     pins = {record["path"]: record for record in stable["onedir"]["files"]}
     if len(pins) != 143 or sum(pin["bytes"] for pin in pins.values()) != 41_490_940:
         raise ValueError("unexpected pinned folder inventory")
+    if data["publisherKey"]["fingerprint"] != PUBLISHER_FINGERPRINT or data["publisherKey"]["sha256"] != PUBLISHER_KEY_SHA256:
+        raise ValueError("unexpected publisher key pin")
     return stable
+
+
+def check_signed_sums(raw, stable):
+    records = {}
+    for line in raw.decode("ascii").splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line)
+        if not match or match[2] in records:
+            raise ValueError("ambiguous publisher checksum manifest")
+        records[match[2]] = match[1]
+    for layout in ("standalone", "onedir"):
+        pin = stable[layout]
+        if records.get(pin["name"]) != pin["sha256"]:
+            raise ValueError("signed checksum differs from pinned artifact")
+
+
+def verify_publisher_signature(args, stable, directory):
+    """Verify exact signed checksums before executing either runtime; no keyserver."""
+    directory.mkdir()
+    gpg_home = directory / "gpg-home"
+    gpg_home.mkdir()
+    key = directory / "public.key"
+    sums = directory / "SHA2-256SUMS"
+    signature = directory / "SHA2-256SUMS.sig"
+    for source, target, pin in (
+        (args.publisher_key, key, {"bytes": C.assert_regular(args.publisher_key).st_size,
+                                   "sha256": PUBLISHER_KEY_SHA256}),
+        (args.checksum_manifest, sums, stable["checksumManifest"]),
+        (args.checksum_signature, signature, stable["checksumSignature"]),
+    ):
+        with C.regular_input(source) as stream:
+            copy_file(stream, target, pin)
+    gpg = args.gpg.resolve(strict=True)
+    C.assert_regular(gpg)
+    env = process_environment(directory)
+    command = [gpg, "--no-options", "--batch", "--no-tty", "--homedir", gpg_home,
+               "--no-auto-key-retrieve", "--status-fd", "1"]
+    run(directory, command + ["--import", key], 30, env)
+    listing, _ = run(directory, command + ["--with-colons", "--list-keys"], 30, env)
+    primary = []
+    next_primary = False
+    for line in listing.decode("ascii").splitlines():
+        fields = line.split(":")
+        if fields[0] == "pub":
+            next_primary = True
+        elif fields[0] == "fpr" and next_primary:
+            primary.append(fields[9])
+            next_primary = False
+    if primary != [PUBLISHER_FINGERPRINT]:
+        raise ValueError("unexpected imported publisher fingerprint")
+    status, _ = run(directory, command + ["--verify", signature, sums], 30, env)
+    valid = [line.split() for line in status.decode("ascii").splitlines()
+             if line.startswith("[GNUPG:] VALIDSIG ")]
+    if len(valid) != 1 or PUBLISHER_FINGERPRINT not in (valid[0][2], valid[0][-1]):
+        raise ValueError("missing expected valid publisher signature")
+    check_signed_sums(sums.read_bytes(), stable)
 
 
 def copy_file(stream, target, pin):
@@ -91,7 +152,7 @@ def local_fixture():
     # Existing repository-created, small synthetic video. Never access external media.
     raw = (ROOT / "scripts/validation/fixtures/exact-media-v.mp4.b64").read_bytes()
     media = base64.b64decode(b"".join(raw.split()), validate=True)
-    if not media or len(media) > 2_000_000:
+    if not media or len(media) > 2_000_000 or hashlib.sha256(media).hexdigest() != FIXTURE_SHA256:
         raise ValueError("unexpected local fixture size")
     return media
 
@@ -207,12 +268,17 @@ def main():
     parser.add_argument("--standalone", required=True, type=Path)
     parser.add_argument("--official-zip", required=True, type=Path)
     parser.add_argument("--legacy-package", required=True, type=Path)
+    parser.add_argument("--publisher-key", required=True, type=Path)
+    parser.add_argument("--checksum-manifest", required=True, type=Path)
+    parser.add_argument("--checksum-signature", required=True, type=Path)
+    parser.add_argument("--gpg", required=True, type=Path)
     parser.add_argument("--repetitions", type=int, choices=range(1, 11), default=5)
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("Windows executable smoke only; use isolated Windows runner")
     stable = evidence()
     with tempfile.TemporaryDirectory(prefix="cdm-runtime-refresh-qa-") as tmp:
+        verify_publisher_signature(args, stable, Path(tmp) / "publisher-verification")
         result = prepare_inputs(args.standalone, args.official_zip, args.legacy_package, Path(tmp), stable)
         media = local_fixture()
         server, url = fixture_server(media)
@@ -228,7 +294,8 @@ def main():
     print(json.dumps({"qaOnly": True, "distributionApproved": False, "runtimeVersion": VERSION,
                       "standaloneSha256": stable["standalone"]["sha256"],
                       "onedirSha256": stable["onedir"]["sha256"],
-                      "realNetworkOrCdmUiTest": False, "independentPublisherTrustVerified": False,
+                      "realNetworkOrCdmUiTest": False, "verifiedPinnedPublisherSignature": True,
+                      "independentPublisherTrustVerified": False,
                       "repetitions": args.repetitions, "measurements": measurements}, indent=2))
 
 

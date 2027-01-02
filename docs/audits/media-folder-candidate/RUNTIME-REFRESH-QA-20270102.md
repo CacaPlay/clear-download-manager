@@ -4,7 +4,7 @@ This is a source-only companion to [the distribution review](RUNTIME-REFRESH-202
 
 ## Fast exact-runtime smoke (before app compilation)
 
-Download the two assets from the exact immutable upstream stable release into runner temp; use the exact legacy MediaTools package from the existing integrated workflow solely for FFmpeg/FFprobe/Deno. Verify publisher key and signed SHA2-256SUMS separately per review. No binaries or test profiles should be uploaded as artifacts.
+Download the two assets from the exact immutable upstream stable release into runner temp; use the exact legacy MediaTools package from the existing integrated workflow solely for FFmpeg/FFprobe/Deno. Use an installed trusted GPG executable; the helper checks the exact key, signed checksum manifest and signature against pinned hashes, imports that key into a disposable GPG home, validates the signature and compares both asset hashes. Independent publisher-key trust remains a separate maintainer gate. No binaries or test profiles should be uploaded as artifacts.
 
 ```powershell
 $inputs = Join-Path $env:RUNNER_TEMP 'media-refresh-inputs'
@@ -15,14 +15,24 @@ curl.exe --fail --location --retry 2 --max-time 180 --output $exe 'https://githu
 if ($LASTEXITCODE -ne 0) { throw 'standalone fetch failed' }
 curl.exe --fail --location --retry 2 --max-time 180 --output $zip 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_win.zip'
 if ($LASTEXITCODE -ne 0) { throw 'folder fetch failed' }
+$key = Join-Path $inputs 'public.key'
+$sums = Join-Path $inputs 'SHA2-256SUMS'
+$sig = Join-Path $inputs 'SHA2-256SUMS.sig'
+curl.exe --fail --location --retry 2 --max-time 180 --output $key 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/86991dfea6bcfd83eb25c29579026f60460aed13/public.key'
+if ($LASTEXITCODE -ne 0) { throw 'key fetch failed' }
+curl.exe --fail --location --retry 2 --max-time 180 --output $sums 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/SHA2-256SUMS'
+if ($LASTEXITCODE -ne 0) { throw 'checksums fetch failed' }
+curl.exe --fail --location --retry 2 --max-time 180 --output $sig 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/SHA2-256SUMS.sig'
+if ($LASTEXITCODE -ne 0) { throw 'signature fetch failed' }
+$gpg = (Get-Command gpg.exe -ErrorAction Stop).Source
 # Set $legacy using the existing integrated workflow's exact legacy download step.
 python -B -W error::ResourceWarning scripts/validation/runtime-refresh-windows-qa.test.py -v
 if ($LASTEXITCODE -ne 0) { throw 'runtime refresh source QA failed' }
-python -B -W error::ResourceWarning scripts/validation/runtime-refresh-windows-qa.py --standalone $exe --official-zip $zip --legacy-package $legacy --repetitions 5
+python -B -W error::ResourceWarning scripts/validation/runtime-refresh-windows-qa.py --standalone $exe --official-zip $zip --legacy-package $legacy --publisher-key $key --checksum-manifest $sums --checksum-signature $sig --gpg $gpg --repetitions 5
 if ($LASTEXITCODE -ne 0) { throw 'runtime refresh QA failed' }
 ```
 
-The helper pins the entire research evidence file and both official software assets, reuses existing archive path/type/size/hash validation, and validates the prior legacy catalog/package before copying only three supporting tools. It extracts into a new temporary private profile, executes both layouts with sanitized environment and no plugins/config/cache/remote components, serves the existing small repository-owned synthetic MP4 over loopback, checks metadata, downloads the fixture and compares its bytes, runs FFprobe and verifies Deno/FFmpeg version strings. Alternating order, five paired launches provide descriptive medians for startup and metadata only. This is not a real YouTube/search benchmark, an OS cold boot measurement, an actual CDM runtime integration test or proof of new backend security. The helper does not trust a self-declared runtime by itself, install, repack, sign or publish. The Windows execution is not yet done; treat failures as failures. Four mock-only tests (invocation flags, correct and wrong file digests, loopback bind) passed in an in-memory source harness; syntax compiled and the exact repository fixture decoded as a 62,101-byte MP4. The full six-test file must run from a real checkout before the Windows smoke.
+The helper pins the entire research evidence file and both official software assets, reuses existing archive path/type/size/hash validation, and validates the prior legacy catalog/package before copying only three supporting tools. It extracts into a new temporary private profile, executes both layouts with sanitized environment and no plugins/config/cache/remote components, serves the existing small repository-authored silent test-pattern MP4 over loopback, pinned to its exact SHA-256 as in prepare-exact-media-fixture.py, checks metadata, downloads the fixture and compares its bytes, runs FFprobe and verifies Deno/FFmpeg version strings. Alternating order, five paired launches provide descriptive medians for startup and metadata only. This is not a real YouTube/search benchmark, an OS cold boot measurement, an actual CDM runtime integration test or proof of new backend security. The helper does not trust a self-declared runtime by itself, install, repack, sign or publish. The Windows execution is not yet done; treat failures as failures. Five mock-only tests (invocation flags, correct and wrong file digests, signed-checksum manifest matching, loopback bind) passed in an in-memory source harness; syntax compiled and the exact repository fixture decoded as a 62,101-byte MP4. The full seven-test file must run from a real checkout before the Windows smoke.
 
 ## Native v3 follow-up: exact mapping
 

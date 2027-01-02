@@ -21,6 +21,18 @@ class RuntimeRefreshWindowsQaTest(unittest.TestCase):
         self.assertEqual(stable["standalone"]["sha256"],
                          "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6")
 
+    def test_signed_sums_require_both_exact_artifacts_and_unique_names(self):
+        stable = {
+            "standalone": {"name": "yt-dlp.exe", "sha256": "a" * 64},
+            "onedir": {"name": "yt-dlp_win.zip", "sha256": "b" * 64},
+        }
+        sums = (f'{"a" * 64}  yt-dlp.exe\n' + f'{"b" * 64} *yt-dlp_win.zip\n').encode()
+        Q.check_signed_sums(sums, stable)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            Q.check_signed_sums(sums + sums, stable)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            Q.check_signed_sums(sums.replace(b"b" * 64, b"c" * 64), stable)
+
     def test_fixture_is_local_nonempty_mp4(self):
         fixture = Q.local_fixture()
         self.assertLess(len(fixture), 2_000_000)
