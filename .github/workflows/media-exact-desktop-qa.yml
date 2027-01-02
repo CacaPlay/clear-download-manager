@@ -2,7 +2,7 @@ name: CDM exact desktop QA Windows
 
 on:
   push:
-    branches: ["work/media-exact-desktop-qa-20270102", "work/cdm-consolidated-ci-20270102", "work/cdm-desktop-diagnostic-20270102", "work/cdm-desktop-generation-qa-20270102"]
+    branches: ["work/media-exact-desktop-qa-20270102", "work/cdm-consolidated-ci-20270102", "work/cdm-desktop-diagnostic-20270102", "work/cdm-desktop-generation-qa-20270102", "work/cdm-final-ci-20270102"]
 
 permissions:
   contents: read
@@ -129,6 +129,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'identity migrations failed' }
           npm run test:app-update-progress
           if ($LASTEXITCODE -ne 0) { throw 'app-update progress regressions failed' }
+          node scripts/validation/phase34_subwindow_responsiveness.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'subwindow responsiveness contract failed' }
+          python -B -W error::ResourceWarning scripts/validation/runtime-refresh-windows-qa.test.py
+          if ($LASTEXITCODE -ne 0) { throw 'runtime offline fixture tests failed' }
+          python -B -W error::ResourceWarning scripts/validation/prepare-runtime-refresh-v3-qa.test.py
+          if ($LASTEXITCODE -ne 0) { throw 'runtime recipe offline fixture tests failed' }
           npm run build:web
           if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
           cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
@@ -198,6 +204,11 @@ jobs:
             'app::process::capture::tests',
             'downloads::commands::browser_capture_security_tests',
             'downloads::http::browser_referrer_tests',
+            'downloads::origin::windows::tests',
+            'downloads::worker::destination_reservation_tests::finalization_syncs_and_renames_a_complete_staging_file',
+            'downloads::http::tests::verified_final_artifact_recovers_terminal_sqlite_state',
+            'media::finalization::tests',
+            'components::folder_v3::acquisition_recipe_qa',
             'media::private_info::tests',
             'media::private_info::windows::tests',
             'media::online_embed_tests::missing_info_json_error_is_retriable',
@@ -265,6 +276,21 @@ jobs:
             if (!$startup.ready -or !$startup.folder -or $startup.debugAssertions -ne $false -or $startup.buildProfile -ne 'release') { throw 'not actual release-optimized signed folder QA' }
             python -B scripts/validation/verify-exact-desktop-report.py --report $report --server-report $serverReport
             if ($LASTEXITCODE -ne 0) { throw 'exact desktop end-to-end gate failed' }
+            # Real, isolated downloaded output only: check ADS without writing,
+            # opening the files in another app, or exporting path/stream text.
+            $completedOutputs = @(Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -File -Recurse -Filter '*.mp4')
+            if ($completedOutputs.Count -ne 2) { throw 'expected exactly two completed synthetic MP4 outputs' }
+            $expectedMarker = [System.Convert]::ToHexString([System.Text.Encoding]::ASCII.GetBytes("[ZoneTransfer]`r`nZoneId=3`r`n"))
+            $originMarkerCount = 0
+            foreach ($output in $completedOutputs) {
+              try { $markerBytes = [System.IO.File]::ReadAllBytes($output.FullName + ':Zone.Identifier') }
+              catch { throw 'isolated completed media missing origin marker' }
+              if ([System.Convert]::ToHexString($markerBytes) -cne $expectedMarker) { throw 'completed media has unexpected origin marker bytes' }
+              $originMarkerCount++
+            }
+            @{candidateOnly=$true; actualCompletedMp4Count=$completedOutputs.Count; exactMinimalInternetMarkerCount=$originMarkerCount} |
+              ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'exact-desktop-origin.json') -Encoding utf8
+            Write-Host 'EXACT_DESKTOP_ORIGIN_MARKER_VERIFIED: 2 completed synthetic MP4 outputs, 2 minimal Internet markers'
           } finally {
             if ($null -ne $process -and !$process.HasExited) { Stop-Process -Id $process.Id -Force }
             if (!$server.HasExited) { Stop-Process -Id $server.Id -Force }
@@ -277,5 +303,6 @@ jobs:
           path: |
             ${{ runner.temp }}/exact-desktop-report.json
             ${{ runner.temp }}/exact-desktop-server.json
+            ${{ runner.temp }}/exact-desktop-origin.json
           if-no-files-found: ignore
           retention-days: 7

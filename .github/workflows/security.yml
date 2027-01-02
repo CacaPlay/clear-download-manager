@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, "work/audit-hardening-*", "work/cdm-consolidated-ci-20270102"]
+    branches: [main, "work/audit-hardening-*", "work/cdm-consolidated-ci-20270102", "work/cdm-final-ci-20270102"]
   schedule:
     - cron: "17 3 * * 1"
 

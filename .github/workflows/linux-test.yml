@@ -2,7 +2,7 @@ name: Debian Test
 
 on:
   push:
-    branches: [test/cdm-linux, test/cdm-1.1.5, test/cdm-1.1.5-debian, release-candidate/cdm-1.1.5, release-candidate/cdm-1.1.6, test/next-preview, "work/audit-hardening-*", "work/media-integrated-qa-20270101", "work/media-analysis-first-usable-20270101", "work/media-analysis-exact-sender-20270101", "work/cdm-consolidated-ci-20270102"]
+    branches: [test/cdm-linux, test/cdm-1.1.5, test/cdm-1.1.5-debian, release-candidate/cdm-1.1.5, release-candidate/cdm-1.1.6, test/next-preview, "work/audit-hardening-*", "work/media-integrated-qa-20270101", "work/media-analysis-first-usable-20270101", "work/media-analysis-exact-sender-20270101", "work/cdm-consolidated-ci-20270102", "work/cdm-final-ci-20270102"]
 
 permissions:
   contents: read
@@ -56,6 +56,9 @@ jobs:
           npm run test:media-download-regressions
           node --test scripts/validation/linux-test-packaging.test.mjs
           python3 -B scripts/validation/linux-test-components.test.py
+          node scripts/validation/phase34_subwindow_responsiveness.mjs
+          python3 -B -W error::ResourceWarning scripts/validation/prepare-runtime-refresh-v3-qa.test.py
+          python3 -B -W error::ResourceWarning scripts/validation/runtime-refresh-windows-qa.test.py
           cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib
