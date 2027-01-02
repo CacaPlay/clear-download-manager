@@ -802,3 +802,6 @@ pub(crate) fn qa_probe(proof_path: &Path, package: &Path) -> io::Result<()> {
 }
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod acquisition_recipe_qa;
