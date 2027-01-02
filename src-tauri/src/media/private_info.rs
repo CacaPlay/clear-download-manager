@@ -4,7 +4,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 #[cfg(unix)]
 use std::fs::OpenOptions;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -13,6 +13,7 @@ mod windows;
 
 const DIRECTORY_PREFIX: &str = ".cdm-private-info-";
 const INFO_NAME: &str = "media.info.json";
+const OWNER_MARKER: &str = ".cdm-owner-v1";
 const STALE_AGE: Duration = Duration::from_secs(48 * 60 * 60);
 
 fn unavailable() -> io::Error {
@@ -57,12 +58,16 @@ fn is_owned_name(name: &str) -> bool {
 // handles to the entire pathname while the external child may consume it.
 struct PrivateDirectory {
     path: PathBuf,
+    owns_marker: bool,
     #[cfg(windows)]
     locks: Vec<File>,
 }
 
 impl Drop for PrivateDirectory {
     fn drop(&mut self) {
+        if self.owns_marker {
+            let _ = fs::remove_file(self.path.join(OWNER_MARKER));
+        }
         #[cfg(windows)]
         self.locks.clear();
         // Never recurse into an unfamiliar directory or delete other files.
@@ -97,7 +102,10 @@ pub(super) struct PrivateInfoWriter {
 impl PrivateInfoWriter {
     pub(super) fn create(app_data: &Path) -> io::Result<Self> {
         absolute_parent(app_data)?;
-        let directory = create_directory(app_data)?;
+        let mut directory = create_directory(app_data)?;
+        // A versioned exclusive ownership marker is required BEFORE any
+        // metadata file; recovery never infers ownership from a prefix alone.
+        create_owner_marker(&mut directory)?;
         let path = directory.path.join(INFO_NAME);
         let file = create_file(&path)?;
         // Only own paths successfully and exclusively created by this process.
@@ -172,7 +180,10 @@ fn create_directory(parent: &Path) -> io::Result<PrivateDirectory> {
     let path = parent.join(directory_name()?);
     fs::DirBuilder::new().mode(0o700).create(&path)?;
     // Never chmod an existing object.
-    let directory = PrivateDirectory { path };
+    let directory = PrivateDirectory {
+        path,
+        owns_marker: false,
+    };
     verify_directory(&directory.path)?;
     Ok(directory)
 }
@@ -228,6 +239,87 @@ fn verify_file(_: &File) -> io::Result<()> {
     Err(unavailable())
 }
 
+fn marker_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| is_owned_name(name))
+        .ok_or_else(unavailable)?;
+    Ok(format!("CDM private media artifact v1\n{name}\n").into_bytes())
+}
+
+fn create_owner_marker(directory: &mut PrivateDirectory) -> io::Result<()> {
+    let mut marker = create_file(&directory.path.join(OWNER_MARKER))?;
+    directory.owns_marker = true;
+    verify_file(&marker)?;
+    marker.write_all(&marker_bytes(&directory.path)?)?;
+    marker.flush()?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_existing_private_file(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(unavailable());
+    }
+    let file = File::open(path)?;
+    let opened = file.metadata()?;
+    // Confirm the opened object is the owner-only, non-link file inspected
+    // under this previously validated private directory.
+    if metadata.dev() != opened.dev() || metadata.ino() != opened.ino() {
+        return Err(unavailable());
+    }
+    verify_file(&file)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_existing_private_file(path: &Path) -> io::Result<File> {
+    windows::open_existing_private_file(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_existing_private_file(_: &Path) -> io::Result<File> {
+    Err(unavailable())
+}
+
+fn remove_owned_children(path: &Path) -> io::Result<()> {
+    let mut has_marker = false;
+    let mut has_info = false;
+    for entry in fs::read_dir(path)? {
+        match entry?.file_name().to_str() {
+            Some(OWNER_MARKER) if !has_marker => has_marker = true,
+            Some(INFO_NAME) if !has_info => has_info = true,
+            _ => return Err(unavailable()),
+        }
+    }
+    if !has_marker {
+        return Err(unavailable());
+    }
+    let marker_path = path.join(OWNER_MARKER);
+    let info_path = path.join(INFO_NAME);
+    let expected = marker_bytes(path)?;
+    let marker = open_existing_private_file(&marker_path)?;
+    let mut contents = Vec::new();
+    marker
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut contents)?;
+    if contents != expected {
+        return Err(unavailable());
+    }
+    // Do not touch ANY files until all names, ownership, marker contents
+    // and the optional metadata file's ACL/mode have been validated.
+    if has_info {
+        let info = open_existing_private_file(&info_path)?;
+        drop(info);
+        fs::remove_file(&info_path)?;
+    }
+    fs::remove_file(&marker_path)?;
+    Ok(())
+}
+
 // Called only with the app instance lock held, before workers launch.
 // Deliberately ignores foreign names, unfamiliar files, symlinks/reparse
 // points, nonprivate directories, and recent/crash-active artifacts.
@@ -277,39 +369,8 @@ fn sweep_at(app_data: &Path, now: SystemTime) {
         let Ok(dir_lock) = windows::lock_private_directory(&path) else {
             continue;
         };
-        let Ok(mut children) = fs::read_dir(&path) else {
+        if remove_owned_children(&path).is_err() {
             continue;
-        };
-        match children.next() {
-            None => {}
-            Some(Ok(child)) => {
-                if child.file_name() != INFO_NAME || children.next().is_some() {
-                    continue;
-                }
-                let info_path = child.path();
-                let Ok(metadata) = fs::symlink_metadata(&info_path) else {
-                    continue;
-                };
-                if !metadata.is_file() {
-                    continue;
-                }
-                // Reject regular-file aliases; only this exact owned filename.
-                #[cfg(unix)]
-                let safe = {
-                    use std::os::unix::fs::MetadataExt;
-                    metadata.uid() == effective_uid()
-                        && metadata.mode() & 0o777 == 0o600
-                        && metadata.nlink() == 1
-                };
-                #[cfg(windows)]
-                let safe = windows::verify_existing_private_file(&info_path).is_ok();
-                #[cfg(not(any(unix, windows)))]
-                let safe = false;
-                if !safe || fs::remove_file(info_path).is_err() {
-                    continue;
-                }
-            }
-            Some(Err(_)) => continue,
         }
         #[cfg(windows)]
         drop(dir_lock);
@@ -396,7 +457,8 @@ mod tests {
         fs::write(&foreign, b"keep").unwrap();
         let malformed = app_data.join(".cdm-private-info-foo");
         fs::create_dir(&malformed).unwrap();
-        let suspicious = create_directory(app_data).unwrap();
+        let mut suspicious = create_directory(app_data).unwrap();
+        create_owner_marker(&mut suspicious).unwrap();
         let unrelated = suspicious.path.join("unrelated.txt");
         let mut file = create_file(&unrelated).unwrap();
         file.write_all(b"keep").unwrap();
@@ -407,6 +469,29 @@ mod tests {
         suspicious.locks.clear();
         let suspicious_path = suspicious.path.clone();
         std::mem::forget(suspicious);
+
+        // An exact random-looking prefix and owner-only mode are NOT proof
+        // that a user-created directory belongs to CDM. Missing or malformed
+        // markers must preserve its otherwise identical file.
+        let mut impostor_paths = Vec::new();
+        for malformed in [false, true] {
+            let impostor = create_directory(app_data).unwrap();
+            let info_path = impostor.path.join(INFO_NAME);
+            let mut info = create_file(&info_path).unwrap();
+            info.write_all(b"foreign-data").unwrap();
+            drop(info);
+            if malformed {
+                let mut marker = create_file(&impostor.path.join(OWNER_MARKER)).unwrap();
+                marker.write_all(b"foreign-marker").unwrap();
+                drop(marker);
+            }
+            impostor_paths.push(info_path);
+            #[cfg(windows)]
+            let mut impostor = impostor;
+            #[cfg(windows)]
+            impostor.locks.clear();
+            std::mem::forget(impostor);
+        }
         sweep_at(app_data, SystemTime::now());
         assert!(old_path.exists());
         sweep_at(
@@ -417,5 +502,8 @@ mod tests {
         assert_eq!(fs::read(foreign).unwrap(), b"keep");
         assert!(malformed.exists());
         assert!(suspicious_path.join("unrelated.txt").exists());
+        for path in impostor_paths {
+            assert_eq!(fs::read(path).unwrap(), b"foreign-data");
+        }
     }
 }

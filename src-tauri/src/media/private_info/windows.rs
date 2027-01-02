@@ -11,7 +11,7 @@ use std::os::windows::{
     io::{AsRawHandle, FromRawHandle},
 };
 use std::path::{Component, Path, Prefix};
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 type Handle = *mut c_void;
 type Sid = *mut c_void;
@@ -389,7 +389,11 @@ pub(super) fn create_private_directory(parent: &Path) -> io::Result<PrivateDirec
     // or remove an unverified path. The empty directory contains no metadata.
     has_private_dacl(&handle, &principals)?;
     locks.push(handle);
-    Ok(PrivateDirectory { path, locks })
+    Ok(PrivateDirectory {
+        path,
+        locks,
+        owns_marker: false,
+    })
 }
 
 pub(super) fn create_private_file(path: &Path) -> io::Result<File> {
@@ -422,14 +426,15 @@ pub(super) fn verify_private_file(file: &File) -> io::Result<()> {
     has_private_dacl(file, &principals()?)
 }
 
-pub(super) fn verify_existing_private_file(path: &Path) -> io::Result<()> {
+pub(super) fn open_existing_private_file(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
-        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .access_mode(GENERIC_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(path)?;
-    verify_private_file(&file)
+    verify_private_file(&file)?;
+    Ok(file)
 }
 
 #[cfg(test)]
