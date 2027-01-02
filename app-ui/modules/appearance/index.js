@@ -11,6 +11,7 @@ import {
   normalizeIconColorMode,
   isHexColor
 } from './tokens.js';
+import { sanitizeVisualDiagnostics, VISUAL_THUMBNAIL_LIMIT } from '../runtime/support-diagnostics.js';
 
 const THUMBNAIL_CACHE_VERSION = 3;
 const APP_BASE_RATIO = 1.10;
@@ -40,12 +41,20 @@ export function configureAppearance({ previewAccent = '', previewPreset = '', ge
 export const visualDiagnostics = { thumbnails: new Map(), lastUpdatedAt: 0 };
 
 export function thumbnailProvider(value = '') {
+  const source = String(value || '').trim();
+  if (!source) return 'unknown';
+  if (/^[a-z]:[\\/]/i.test(source)) return 'local';
   try {
-    const host = new URL(String(value || ''), window.location.href).hostname.toLowerCase();
-    if (host.includes('deezer')) return 'Deezer';
-    if (host.includes('ytimg') || host.includes('youtube')) return 'YouTube';
-    if (host.includes('musicbrainz') || host.includes('coverartarchive')) return 'Cover Art Archive';
-    return host || 'local';
+    const parsed = new URL(source, window.location.href);
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return ['file:', 'asset:', 'tauri:', 'data:', 'blob:'].includes(parsed.protocol) ? 'local' : 'other';
+    }
+    const host = parsed.hostname.toLowerCase();
+    const matches = domain => host === domain || host.endsWith('.' + domain);
+    if (matches('deezer.com') || matches('dzcdn.net')) return 'Deezer';
+    if (matches('ytimg.com') || matches('youtube.com')) return 'YouTube';
+    if (matches('musicbrainz.org') || matches('coverartarchive.org')) return 'Cover Art Archive';
+    return ['tauri.localhost', 'asset.localhost', 'localhost', '127.0.0.1', '[::1]'].includes(host) ? 'local' : 'other';
   } catch { return 'unknown'; }
 }
 
@@ -62,8 +71,7 @@ export function thumbnailSrc(value = '') {
 
 export function visualDiagnosticsSnapshot() {
   const root = document.documentElement;
-  const images = [...visualDiagnostics.thumbnails.values()].slice(-20);
-  const snapshot = {
+  const snapshot = sanitizeVisualDiagnostics({
     capturedAt: new Date().toISOString(),
     viewport: { width: window.innerWidth, height: window.innerHeight },
     cssViewport: { width: root.clientWidth, height: root.clientHeight },
@@ -75,8 +83,8 @@ export function visualDiagnosticsSnapshot() {
     effectiveFontSize: getComputedStyle(root).fontSize,
     fontFamily: getComputedStyle(document.body).fontFamily,
     thumbnailCacheVersion: THUMBNAIL_CACHE_VERSION,
-    thumbnails: images
-  };
+    thumbnails: [...visualDiagnostics.thumbnails.values()]
+  });
   window.__cdmVisualDiagnostics = snapshot;
   visualDiagnostics.lastUpdatedAt = Date.now();
   return snapshot;
@@ -89,7 +97,6 @@ export function bindVisualDiagnostics() {
     const collect = () => {
       const sourceUrl = String(image.dataset.originalThumbnail || image.currentSrc || image.src || '');
       const record = {
-        sourceUrl,
         provider: thumbnailProvider(sourceUrl),
         declaredWidth: Number(image.dataset.thumbnailWidth || 0) || null,
         declaredHeight: Number(image.dataset.thumbnailHeight || 0) || null,
@@ -100,6 +107,9 @@ export function bindVisualDiagnostics() {
         cacheState: image.complete ? (image.naturalWidth > 0 ? 'loaded' : 'failed') : 'pending'
       };
       visualDiagnostics.thumbnails.set(`${sourceUrl}|${record.renderedWidth}x${record.renderedHeight}`, record);
+      while (visualDiagnostics.thumbnails.size > VISUAL_THUMBNAIL_LIMIT) {
+        visualDiagnostics.thumbnails.delete(visualDiagnostics.thumbnails.keys().next().value);
+      }
       visualDiagnosticsSnapshot();
     };
     image.addEventListener('load', collect, { passive: true });
