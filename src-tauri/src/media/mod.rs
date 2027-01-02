@@ -12,6 +12,9 @@ const MAX_PLAYLIST_ITEMS: usize = 1000;
 
 mod analysis;
 mod download;
+// Native exact-choice contract remains test-only until durable worker wiring.
+#[cfg(test)]
+mod exact_choice;
 mod extraction;
 mod finalization;
 mod formats;
