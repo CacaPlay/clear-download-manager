@@ -1,0 +1,29 @@
+name: December acquisition recipe native harness QA
+on:
+  push:
+    branches: ["qa/media-runtime-acquisition-recipe-linux-20270102"]
+permissions:
+  contents: read
+concurrency:
+  group: december-recipe-harness-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  acquisition-recipe-harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Format the new test module and record exact tested bytes
+        run: |
+          rustfmt --edition 2021 src-tauri/src/components/folder_v3/acquisition_recipe_qa.rs
+          sha256sum src-tauri/src/components/folder_v3/acquisition_recipe_qa.rs
+          echo 'QA_FORMATTED_SOURCE_BEGIN'
+          cat src-tauri/src/components/folder_v3/acquisition_recipe_qa.rs
+          echo 'QA_FORMATTED_SOURCE_END'
+      - name: Compile only the isolated native Store harness and run recipe tests
+        run: |
+          cargo test --manifest-path scripts/validation/folder-v3-harness/Cargo.toml --locked --lib acquisition_recipe_qa:: -- --nocapture

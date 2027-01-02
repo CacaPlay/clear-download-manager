@@ -10,6 +10,7 @@ bff67597fd34b128437f953572e93483434989c36325948eae60d78a5303cd92  .github/workfl
 3436341fdd46b25168596b8c40c101ab76dc7a46279464765fb39c599f6d6acc  .github/workflows/media-folder-windows-proof.yml
 20b833232744811a48cfaa5804d6d3421cf61b6550a6c94fc8edc10f7b724ba4  .github/workflows/media-integrated-qa.yml
 6f514868c8345b287105a3e70a808f05e95454fcface3569d09985e02f775a00  .github/workflows/media-performance-benchmark.yml
+ca0cb33a3e3a7a4d7c9ea62791c61430790c544688fd8e9f1fce6f9899523a98  .github/workflows/media-runtime-acquisition-recipe-linux.yml
 a766c88ad701afe4ba337196a4a702c95b7d788946dbe2e151b8f8599ef9d18e  .github/workflows/media-runtime-refresh-compat.yml
 e3f67a4dc3c89b0facdc2c26b2c63fb9194fe5d6aa653427142a16e679593a59  .github/workflows/media-search-benchmark.yml
 19cbf5b50cc7feafd0be410185196dd570106d83e41800a12632cc876695e500  .github/workflows/media-speed-ab.yml
