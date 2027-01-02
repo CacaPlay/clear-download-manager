@@ -1,0 +1,70 @@
+name: Timed external capture focused OS validation
+
+on:
+  push:
+    branches: ["work/finite-capture-harness-20270102"]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Checkout isolated source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Compile actual timed-capture source and execute native fixtures
+        run: |
+          set -euo pipefail
+          harness="$RUNNER_TEMP/cdm-finite-capture-harness"
+          mkdir -p "$harness/src/app/process"
+          cp src-tauri/src/app/process.rs "$harness/src/app/process.rs"
+          cp src-tauri/src/app/process/capture.rs "$harness/src/app/process/capture.rs"
+          cat >"$harness/Cargo.toml" <<'TOML'
+          [package]
+          name = "cdm-finite-capture-harness"
+          version = "0.0.0"
+          edition = "2021"
+
+          [dependencies]
+          serde_json = "=1.0.157"
+          tempfile = "=3.27.0"
+
+          [target.'cfg(unix)'.dependencies]
+          libc = "=0.2.189"
+
+          [target.'cfg(windows)'.dependencies]
+          windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+          TOML
+          cat >"$harness/src/lib.rs" <<'RUST'
+          #![allow(dead_code)]
+          use std::sync::{atomic::AtomicBool, Arc};
+          struct WindowOperation {
+              cancelled: AtomicBool,
+          }
+          fn register_window_process(_: &Arc<WindowOperation>, _: u32) -> Result<(), String> {
+              Ok(())
+          }
+          fn kill_process_tree(_: u32) {
+              panic!("fixture must not use the application's separate external process registry");
+          }
+          mod app {
+              pub(crate) mod process;
+          }
+          RUST
+          cargo generate-lockfile --manifest-path "$harness/Cargo.toml"
+          cargo test --manifest-path "$harness/Cargo.toml" --locked --release --lib app::process::capture::tests -- --test-threads=1
+          cargo clippy --manifest-path "$harness/Cargo.toml" --locked --tests --release -- -D warnings
