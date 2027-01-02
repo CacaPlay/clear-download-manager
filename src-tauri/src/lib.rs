@@ -1468,6 +1468,7 @@ fn run_app() {
             let data_dir = speed_demo::profile_dir(&data_dir, speed_profile)?;
             fs::create_dir_all(&data_dir)?;
             acquire_instance_lock(&data_dir).map_err(std::io::Error::other)?;
+            media::sweep_private_info_artifacts(&data_dir);
             // Fresh installations start quietly with Windows.  The marker is
             // written only after the registry operation succeeds, so this is
             // a one-time default and never overrides a user's later choice in
