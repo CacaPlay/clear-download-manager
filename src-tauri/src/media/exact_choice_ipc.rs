@@ -1,0 +1,236 @@
+//! QA-only early-confirm boundary. Not present in stable builds.
+use super::exact_choice::{PreparationRegistry, RequestOwner, Scope};
+use super::{MediaAnalysisPreview, MediaQueueReceipt};
+use crate::{window_operation_is_cancelled, LocalState, WindowOperation};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+use tauri::State;
+
+static REGISTRY: OnceLock<Mutex<PreparationRegistry>> = OnceLock::new();
+static CLOCK: OnceLock<Instant> = OnceLock::new();
+
+fn enabled() -> bool {
+    crate::is_test_edition() && std::env::var("CDM_QA_EARLY_CHOICE").as_deref() == Ok("1")
+}
+fn now() -> u64 {
+    CLOCK.get_or_init(Instant::now).elapsed().as_secs()
+}
+fn registry() -> &'static Mutex<PreparationRegistry> {
+    REGISTRY.get_or_init(|| Mutex::new(PreparationRegistry::default()))
+}
+fn owner_for(
+    label: &str,
+    operation: &WindowOperation,
+    request: u64,
+    source: &str,
+    anonymous: bool,
+) -> Option<RequestOwner> {
+    let parsed = crate::parse_public_http_url(source, "Enlace no válido").ok()?;
+    let normalized = super::normalize_tiktok_source_url(parsed);
+    Some(RequestOwner {
+        window: label.to_owned(),
+        generation: operation.generation,
+        request,
+        source_digest: super::exact_choice_durable::source_digest(normalized.as_str()),
+        anonymous,
+    })
+}
+
+pub(crate) struct NativePreparationOwner(RequestOwner);
+
+pub(crate) fn begin_exact_preparation(
+    label: &str,
+    operation: &Arc<WindowOperation>,
+    request: u64,
+    source: &str,
+    use_brave_cookies: bool,
+    cookies_path: Option<&str>,
+) -> Option<NativePreparationOwner> {
+    if !enabled() || window_operation_is_cancelled(operation) {
+        return None;
+    }
+    let anonymous = !use_brave_cookies && cookies_path.is_none_or(|path| path.trim().is_empty());
+    let owner = owner_for(label, operation, request, source, anonymous)?;
+    let mut registry = registry().lock().ok()?;
+    if window_operation_is_cancelled(operation) || !registry.begin(owner.clone()) {
+        return None;
+    }
+    anonymous.then_some(NativePreparationOwner(owner))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExactChoiceTokenDto {
+    token: String,
+    output_mode: String,
+    height: u32,
+    frame_rate: Option<u32>,
+}
+
+fn token_hex(token: &[u8; 32]) -> String {
+    token.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+fn parse_token(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+pub(crate) fn issue_exact_preparation_options(
+    owner: &NativePreparationOwner,
+    operation: &Arc<WindowOperation>,
+    preview: &MediaAnalysisPreview,
+) -> Vec<ExactChoiceTokenDto> {
+    if !enabled() || window_operation_is_cancelled(operation) {
+        return vec![];
+    }
+    let Some(evidence) = preview.exact_evidence.as_ref() else {
+        return vec![];
+    };
+    if evidence.source_digest != owner.0.source_digest {
+        return vec![];
+    }
+    let wall_now = SystemTime::now();
+    let age = wall_now
+        .duration_since(evidence.captured_at)
+        .unwrap_or(Duration::MAX);
+    let ttl = Duration::from_secs(120).saturating_sub(age);
+    let ttl = evidence
+        .expires_at
+        .map(|expires| {
+            expires
+                .duration_since(wall_now)
+                .unwrap_or_default()
+                .saturating_sub(Duration::from_secs(30))
+                .min(ttl)
+        })
+        .unwrap_or(ttl);
+    let monotonic_now = now();
+    let expires = monotonic_now.saturating_add(ttl.as_secs());
+    if expires <= monotonic_now {
+        return vec![];
+    }
+    let Ok(mut registry) = registry().lock() else {
+        return vec![];
+    };
+    if window_operation_is_cancelled(operation) {
+        return vec![];
+    }
+    let scope = Scope {
+        window: owner.0.window.clone(),
+        generation: owner.0.generation,
+        request: owner.0.request,
+        source_digest: evidence.source_digest,
+        runtime_digest: evidence.runtime_digest,
+        anonymous: true,
+        media_id: evidence.media_id.clone(),
+    };
+    let entropy = SystemRandom::new();
+    let mut options = Vec::new();
+    for choice in &evidence.choices {
+        let mut token = [0u8; 32];
+        if entropy.fill(&mut token).is_err() {
+            break;
+        }
+        if let Some(token) = registry.issue(
+            &owner.0,
+            scope.clone(),
+            token,
+            choice.clone(),
+            monotonic_now,
+            expires,
+        ) {
+            options.push(ExactChoiceTokenDto {
+                token: token_hex(&token),
+                output_mode: choice.mode.clone(),
+                height: choice.height,
+                frame_rate: choice.fps,
+            });
+        }
+    }
+    options
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn redeem_exact_preparation(
+    label: &str,
+    operation: &Arc<WindowOperation>,
+    request: u64,
+    token: &str,
+    source: String,
+    title: String,
+    thumbnail: Option<String>,
+    output_mode: String,
+    expected_duration_seconds: Option<f64>,
+    filename: Option<String>,
+    use_brave_cookies: bool,
+    cookies_path: Option<String>,
+    destination_root: Option<PathBuf>,
+    state: State<'_, LocalState>,
+) -> Result<MediaQueueReceipt, String> {
+    let invalid =
+        || "La opción anticipada ya no es válida; vuelve a analizar el enlace".to_string();
+    if !enabled()
+        || !state.component_manager.has_folder_session()
+        || window_operation_is_cancelled(operation)
+        || use_brave_cookies
+        || cookies_path
+            .as_deref()
+            .is_some_and(|path| !path.trim().is_empty())
+    {
+        return Err(invalid());
+    }
+    let owner = owner_for(label, operation, request, &source, true).ok_or_else(invalid)?;
+    let token = parse_token(token).ok_or_else(invalid)?;
+    // Complete verification after destination dialog and before redemption.
+    let runtime = state
+        .component_manager
+        .resolve_media_choice_snapshot()
+        .map_err(|error| error.to_string())?;
+    if runtime.deno.is_none() {
+        return Err(invalid());
+    }
+    let record = {
+        let mut registry = registry().lock().map_err(|_| invalid())?;
+        if window_operation_is_cancelled(operation) {
+            return Err(invalid());
+        }
+        registry
+            .redeem(&owner, token, runtime.identity, now())
+            .ok_or_else(invalid)?
+    };
+    if record.choice.mode != output_mode {
+        return Err(invalid());
+    }
+    super::queue::queue_verified_exact_download(
+        source,
+        title,
+        thumbnail,
+        expected_duration_seconds,
+        filename,
+        destination_root,
+        record,
+        state,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn opaque_token_roundtrip_rejects_malformed_or_unicode() {
+        let token = [123u8; 32];
+        assert_eq!(parse_token(&token_hex(&token)), Some(token));
+        assert!(parse_token("not-a-token").is_none());
+        assert!(parse_token(&"é".repeat(32)).is_none());
+        assert!(parse_token(&"z".repeat(64)).is_none());
+    }
+}

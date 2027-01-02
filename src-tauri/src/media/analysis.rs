@@ -157,6 +157,8 @@ pub(super) fn first_usable_preview(json: &Value) -> Option<MediaAnalysisPreview>
         duration_label: duration_label(json.get("duration").and_then(Value::as_f64)),
         available_video_heights: heights,
         audio_available: audio.is_some(),
+        #[cfg(feature = "qa-media-performance")]
+        exact_evidence: None,
     })
 }
 

@@ -1,5 +1,5 @@
 //! Exact early-choice contract (no IPC/UI exposure until worker integration).
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ExactVideo {
@@ -39,18 +39,18 @@ impl ExactVideo {
             _ => return None,
         };
         let selector = format!(
-            "{base}[format_id={}]{video_ext}[height={}]{fps}",
+            "{base}[format_id='{}']{video_ext}[height={}]{fps}",
             self.video_id, self.height
         );
         Some(match &self.audio_id {
-            Some(audio) => format!("{selector}+ba[format_id={audio}]{audio_ext}"),
+            Some(audio) => format!("{selector}+ba[format_id='{audio}']{audio_ext}"),
             None => selector,
         })
     }
 }
 /// Validated track observation from exactly one extraction artifact. The
 /// caller must derive these fields from native extractor JSON, not IPC.
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 pub(super) struct Track {
     pub(super) id: String,
     pub(super) public_http: bool,
@@ -61,7 +61,7 @@ pub(super) struct Track {
     pub(super) height: Option<u32>,
     pub(super) fps: Option<u32>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 pub(super) fn choices_from_artifact(profile: &str, tracks: &[Track]) -> Vec<ExactVideo> {
     // Keep ambiguous IDs out even when the conflicting row is private/DRM.
     // Never combine tracks supplied by callers from different artifacts.
@@ -125,7 +125,7 @@ pub(super) fn choices_from_artifact(profile: &str, tracks: &[Track]) -> Vec<Exac
 // request context. Caller must supply cryptographic randomness and reverify the
 // signed runtime before redemption. This module deliberately has no IPC entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 pub(super) struct Scope {
     pub(super) window: String,
     pub(super) generation: u64,
@@ -134,30 +134,31 @@ pub(super) struct Scope {
     // Only Anonymous is eligible; authenticated workflows stay final-only.
     pub(super) anonymous: bool,
     pub(super) runtime_digest: [u8; 32],
+    pub(super) media_id: String,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 pub(super) type Token = [u8; 32];
 
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 struct Proof {
     scope: Scope,
     choice: ExactVideo,
     expires: u64,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 const MAX_PENDING_PROOFS: usize = 512;
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 const MAX_PROOF_TTL_SECONDS: u64 = 120;
 
 #[derive(Default)]
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 pub(super) struct ChoiceProofs {
     pending: HashMap<Token, Proof>,
     current: HashMap<String, (Scope, bool)>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 impl ChoiceProofs {
     // Activation and redemption share a lock, preserving ordering even when
     // late enrichment and confirmation arrive concurrently.
@@ -259,6 +260,96 @@ impl ChoiceProofs {
         }
     }
 }
+#[cfg(any(test, feature = "qa-media-performance"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RequestOwner {
+    pub(super) window: String,
+    pub(super) generation: u64,
+    pub(super) request: u64,
+    pub(super) source_digest: [u8; 32],
+    pub(super) anonymous: bool,
+}
+
+#[cfg(any(test, feature = "qa-media-performance"))]
+#[derive(Default)]
+pub(super) struct PreparationRegistry {
+    requests: HashMap<String, RequestOwner>,
+    proofs: ChoiceProofs,
+}
+#[cfg(any(test, feature = "qa-media-performance"))]
+impl PreparationRegistry {
+    pub(super) fn begin(&mut self, owner: RequestOwner) -> bool {
+        if owner.window.is_empty() || owner.generation == 0 || owner.request == 0 {
+            return false;
+        }
+        if let Some(previous) = self.requests.get(&owner.window) {
+            if owner.generation < previous.generation
+                || (owner.generation == previous.generation && owner.request <= previous.request)
+            {
+                return false;
+            }
+            self.proofs
+                .invalidate(&previous.window, previous.generation);
+        } else if self.requests.len() >= 64 {
+            return false;
+        }
+        self.requests.insert(owner.window.clone(), owner);
+        true
+    }
+    fn current(&self, owner: &RequestOwner) -> bool {
+        self.requests.get(&owner.window) == Some(owner) && owner.anonymous
+    }
+    pub(super) fn issue(
+        &mut self,
+        owner: &RequestOwner,
+        scope: Scope,
+        token: Token,
+        choice: ExactVideo,
+        now: u64,
+        expires: u64,
+    ) -> Option<Token> {
+        if !self.current(owner)
+            || scope.window != owner.window
+            || scope.generation != owner.generation
+            || scope.request != owner.request
+            || scope.source_digest != owner.source_digest
+            || !scope.anonymous
+            || !self.proofs.activate(scope.clone())
+        {
+            return None;
+        }
+        self.proofs.issue(token, scope, choice, now, expires)
+    }
+    pub(super) fn redeem(
+        &mut self,
+        owner: &RequestOwner,
+        token: Token,
+        runtime_digest: [u8; 32],
+        now: u64,
+    ) -> Option<DurableChoice> {
+        if !self.current(owner) {
+            return None;
+        }
+        let scope = self.proofs.pending.get(&token)?.scope.clone();
+        if scope.window != owner.window
+            || scope.generation != owner.generation
+            || scope.request != owner.request
+            || scope.source_digest != owner.source_digest
+            || scope.runtime_digest != runtime_digest
+            || !scope.anonymous
+        {
+            return None;
+        }
+        let choice = self.proofs.redeem(token, &scope, now)?;
+        Some(DurableChoice {
+            version: 1,
+            source_digest: scope.source_digest,
+            runtime_digest: scope.runtime_digest,
+            media_id: scope.media_id,
+            choice,
+        })
+    }
+}
 /// Durable job provenance contains no stream URL, headers, cookies, token,
 /// window identifier or expiry. The queue redeems a live proof before
 /// constructing this record. Resume must revalidate the signed runtime and
@@ -268,9 +359,22 @@ pub(super) struct DurableChoice {
     pub(super) version: u8,
     pub(super) source_digest: [u8; 32],
     pub(super) runtime_digest: [u8; 32],
+    pub(super) media_id: String,
     pub(super) choice: ExactVideo,
 }
 impl DurableChoice {
+    pub(super) fn match_filter(&self) -> Option<String> {
+        if self.media_id.is_empty()
+            || self.media_id.len() > 128
+            || !self
+                .media_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return None;
+        }
+        Some(format!("id='{}'", self.media_id))
+    }
     pub(super) fn validated_attempt(
         &self,
         source_digest: [u8; 32],
@@ -281,6 +385,7 @@ impl DurableChoice {
         selector: &str,
     ) -> Option<(String, String)> {
         if self.version != 1
+            || self.match_filter().is_none()
             || !anonymous
             || self.source_digest != source_digest
             || self.runtime_digest != runtime_digest
@@ -310,7 +415,7 @@ mod tests {
     fn pair_pins_ids_height_rate_and_never_has_alternatives() {
         assert_eq!(
             choice().selector().as_deref(),
-            Some("bv[format_id=136][ext=mp4][height=720][fps>=29][fps<=31]+ba[format_id=140][ext=m4a]")
+            Some("bv[format_id='136'][ext=mp4][height=720][fps>=29][fps<=31]+ba[format_id='140'][ext=m4a]")
         );
     }
     #[test]
@@ -320,7 +425,7 @@ mod tests {
         value.fps = None;
         assert_eq!(
             value.selector().as_deref(),
-            Some("b[format_id=136][ext=mp4][height=720]")
+            Some("b[format_id='136'][ext=mp4][height=720]")
         );
     }
     #[test]
@@ -351,6 +456,7 @@ mod tests {
             source_digest: [7; 32],
             anonymous: true,
             runtime_digest: [8; 32],
+            media_id: "fixture-123".into(),
         }
     }
     fn active_proofs() -> ChoiceProofs {
@@ -533,6 +639,7 @@ mod tests {
             version: 1,
             source_digest: context.source_digest,
             runtime_digest: context.runtime_digest,
+            media_id: context.media_id.clone(),
             choice: choice(),
         };
         let selector = record.choice.selector().unwrap();
@@ -674,5 +781,73 @@ mod tests {
         assert!(registry.activate(new_window.clone()));
         registry.invalidate(&new_window.window, new_window.generation);
         assert!(!registry.activate(new_window));
+    }
+    #[test]
+    fn durable_content_identity_filter_rejects_arbitrary_expressions() {
+        let ctx = scope();
+        let mut record = DurableChoice {
+            version: 1,
+            source_digest: ctx.source_digest,
+            runtime_digest: ctx.runtime_digest,
+            media_id: ctx.media_id,
+            choice: choice(),
+        };
+        assert_eq!(record.match_filter().as_deref(), Some("id='fixture-123'"));
+        for invalid in ["", "other | id=anything", "'foo'", "foo&bar", "foo bar"] {
+            record.media_id = invalid.into();
+            assert!(record.match_filter().is_none());
+        }
+    }
+    #[test]
+    fn newer_request_invalidates_previous_before_new_metadata_exists() {
+        let ctx = scope();
+        let owner = RequestOwner {
+            window: ctx.window.clone(),
+            generation: ctx.generation,
+            request: ctx.request,
+            source_digest: ctx.source_digest,
+            anonymous: true,
+        };
+        let mut preparations = PreparationRegistry::default();
+        assert!(preparations.begin(owner.clone()));
+        let token = preparations
+            .issue(&owner, ctx.clone(), [1; 32], choice(), 10, 100)
+            .unwrap();
+        let next = RequestOwner {
+            request: owner.request + 1,
+            ..owner.clone()
+        };
+        assert!(preparations.begin(next));
+        assert!(preparations
+            .redeem(&owner, token, ctx.runtime_digest, 11)
+            .is_none());
+        assert!(preparations
+            .issue(&owner, ctx, [2; 32], choice(), 11, 100)
+            .is_none());
+    }
+    #[test]
+    fn redemption_derives_durable_identity_from_native_scope_not_caller() {
+        let ctx = scope();
+        let owner = RequestOwner {
+            window: ctx.window.clone(),
+            generation: ctx.generation,
+            request: ctx.request,
+            source_digest: ctx.source_digest,
+            anonymous: true,
+        };
+        let mut preparations = PreparationRegistry::default();
+        assert!(preparations.begin(owner.clone()));
+        let token = preparations
+            .issue(&owner, ctx.clone(), [1; 32], choice(), 10, 100)
+            .unwrap();
+        assert!(preparations.redeem(&owner, token, [9; 32], 11).is_none());
+        let record = preparations
+            .redeem(&owner, token, ctx.runtime_digest, 11)
+            .unwrap();
+        assert_eq!(record.media_id, ctx.media_id);
+        assert_eq!(record.choice, choice());
+        assert!(preparations
+            .redeem(&owner, token, ctx.runtime_digest, 11)
+            .is_none());
     }
 }

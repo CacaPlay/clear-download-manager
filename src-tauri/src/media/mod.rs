@@ -12,11 +12,31 @@ const MAX_PLAYLIST_ITEMS: usize = 1000;
 
 mod analysis;
 mod download;
-// Strict persisted selection contract. Provisional proof issuance remains test-only.
+// Strict persisted selection contract. Provisional proof issuance is QA-only.
 mod exact_choice;
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-media-performance"))]
 mod exact_choice_artifact;
+#[cfg(feature = "qa-media-performance")]
+mod exact_choice_ipc;
+#[cfg(feature = "qa-media-performance")]
+pub(crate) use exact_choice_ipc::{
+    begin_exact_preparation, issue_exact_preparation_options, redeem_exact_preparation,
+};
 mod exact_choice_durable;
+#[cfg(all(
+    test,
+    windows,
+    feature = "qa-media-folder-v3",
+    feature = "qa-media-performance"
+))]
+mod exact_choice_fixture;
+#[cfg(all(
+    test,
+    windows,
+    feature = "qa-media-folder-v3",
+    feature = "qa-media-performance"
+))]
+pub(crate) use exact_choice_fixture::qa_exact_media_worker_fixture;
 mod extraction;
 mod finalization;
 mod formats;
@@ -1752,7 +1772,7 @@ mod exact_download_command_tests {
         };
         let policy = crate::downloads::BandwidthPolicy::default();
         let selector =
-            "bv[format_id=136][ext=mp4][height=720][fps>=29][fps<=31]+ba[format_id=140][ext=m4a]";
+            "bv[format_id='136'][ext=mp4][height=720][fps>=29][fps<=31]+ba[format_id='140'][ext=m4a]";
         let deno = Path::new("fixture/deno");
         let command = build_media_download_command(
             &runtime,

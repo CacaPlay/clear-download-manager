@@ -2,7 +2,7 @@ name: Combined media QA Windows
 
 on:
   push:
-    branches: ["work/media-integrated-qa-20270101", "work/media-analysis-first-usable-20270101"]
+    branches: ["work/media-integrated-qa-20270101", "work/media-analysis-first-usable-20270101", "work/media-analysis-exact-sender-20270101"]
 
 permissions:
   contents: read
@@ -73,12 +73,15 @@ jobs:
         shell: pwsh
         env:
           CDM_FOLDER_REAL_FIXTURE_DIR: ${{ runner.temp }}\integrated-folder-proof
+          CDM_EXACT_MEDIA_FIXTURE_DIR: ${{ runner.temp }}\exact-media-fixture
         run: |
           $ErrorActionPreference = 'Stop'
           $qaConfig = Get-Content -LiteralPath 'src-tauri/tauri.qa.conf.json' -Raw | ConvertFrom-Json
           $qaConfig.build.frontendDist = '../dist'
           $env:TAURI_CONFIG = $qaConfig | ConvertTo-Json -Depth 30 -Compress
           $features = 'qa-media-folder-v3,qa-media-performance'
+          python -B scripts/validation/prepare-exact-media-fixture.py --output $env:CDM_EXACT_MEDIA_FIXTURE_DIR
+          if ($LASTEXITCODE -ne 0) { throw 'Authored synthetic media fixture failed' }
           # Compile the actual Tauri library, including the real application
           # startup/dispatch paths. Subsequent test filters reuse the same build.
           foreach ($filter in @(
@@ -88,16 +91,23 @@ jobs:
             'media::resolver::analysis_trace::tests',
             'media::resolver::first_usable_progress::tests',
             'media::resolver::tests',
-            'media::analysis::tests'
+            'media::analysis::tests',
+            'media::exact_choice',
+            'media::exact_download_command_tests',
+            'media::queue::tests::failed_media_metadata_insert_rolls_back_entire_job',
+            'db::tests::exact_media_choice_is_nullable_for_existing_jobs_and_persists_across_migration',
+            'components::tests::media_choice_snapshot_binds_runtime_inventory_and_checks_sibling_integrity'
           )) {
             cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features $features --lib $filter
             if ($LASTEXITCODE -ne 0) { throw "QA test failed: $filter" }
           }
           cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features $features --lib components::tests::qa_folder_application_manager_real_runtime -- --ignored --exact --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Real ComponentManager signed folder and metadata trace failed' }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features $features --lib components::tests::qa_folder_exact_worker_real_runtime -- --ignored --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Real signed exact-choice worker failed' }
           cargo build --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features $features --bin clear-download-manager
           if ($LASTEXITCODE -ne 0) { throw 'Isolated unbundled QA application compilation failed' }
-          @{'candidateOnly'=$true; 'productionDistributionApproved'=$false; 'actualApplicationLibraryCompiled'=$true; 'unbundledQaBinaryCompiled'=$true; 'realSignedComponentManagerFixture'=$true; 'metadataOnlyTraceVerified'=$true; 'installedApplicationUiTest'=$false; 'fixtureSigningKeyCompiledIntoApp'=$false} | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $env:RUNNER_TEMP 'integrated-folder-receipt.json')
+          @{'candidateOnly'=$true; 'productionDistributionApproved'=$false; 'actualApplicationLibraryCompiled'=$true; 'unbundledQaBinaryCompiled'=$true; 'realSignedComponentManagerFixture'=$true; 'metadataOnlyTraceVerified'=$true; 'exactWorkerSyntheticE2eVerified'=$true; 'installedApplicationUiTest'=$false; 'fixtureSigningKeyCompiledIntoApp'=$false} | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $env:RUNNER_TEMP 'integrated-folder-receipt.json')
       - name: Upload only sanitized verification receipts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

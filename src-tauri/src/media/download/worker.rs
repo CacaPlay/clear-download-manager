@@ -822,6 +822,12 @@ pub(crate) fn run_media_worker_inner(
                 .map(|snapshot| snapshot.deno.as_deref()),
         );
 
+        if let Some(choice) = exact_choice.as_ref() {
+            let filter = choice.match_filter().ok_or_else(|| {
+                "Identidad multimedia inválida; vuelve a analizar el enlace".to_string()
+            })?;
+            command.arg("--match-filter").arg(filter);
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -1254,6 +1260,12 @@ pub(crate) fn run_media_worker_inner(
                 );
             }
             continue;
+        }
+        if exact_choice
+            .as_ref()
+            .is_some_and(|choice| media_id.as_deref() != Some(choice.media_id.as_str()))
+        {
+            return Err("La identidad del medio cambió; vuelve a analizar el enlace".into());
         }
         let has_output = output_path
             .as_deref()

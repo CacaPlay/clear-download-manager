@@ -1,4 +1,4 @@
-import { acceptFirstUsableAnalysis } from './modules/media/analysis-progress.js';
+import { acceptFirstUsableAnalysis, currentEarlyChoice, selectEarlyChoice, resetEarlyChoice } from './modules/media/analysis-progress.js';
 import { MEDIA_OUTPUT_OPTIONS, constrainedVideoSelector, videoChoices } from './modules/media/output-options.js';
 import { migrateLegacyStorageNamespace } from './modules/runtime/storage-migration.js';
 import { lucideIcon, playlistPrepLogo } from './assets/icons/lucide.js';
@@ -185,6 +185,11 @@ const state = {
   creator: '',
   analysis: null,
   analysisPreview: null,
+  earlyChoices: [],
+  earlyChoiceToken: '',
+  earlyChoiceContext: null,
+  earlyPreview: null,
+  analysisSource: '',
   direct: null,
   busy: false,
   phase: 'Preparando enlace…',
@@ -663,8 +668,14 @@ function audioOutputControl(source) {
 
 // First usable options are real observations, not a final choice list.
 // Keep existing preferences and controls untouched until the final snapshot.
-function analysisProgressMarkup() {
-  const preview = state.analysisPreview;
+function analysisProgressMarkup(finalAvailable = false) {
+  const preview = state.analysisPreview || state.earlyPreview;
+  const choices = state.earlyChoices || [];
+  const choice = currentEarlyChoice(state);
+  const earlyLabel = option => [option.outputMode.replace('video_', '').toUpperCase(),option.height+'p',option.frameRate ? option.frameRate+' FPS' : ''].filter(Boolean).join(' · ');
+  const earlyControls = choices.length ? `<fieldset class="choice-chips" data-role="early-choices"><legend>${tr('Calidades verificadas', 'Verified qualities')}</legend>
+    ${choices.map(option => `<label><input type="radio" name="early-choice" data-role="early-choice" value="${escapeHtml(option.token)}" ${choice?.token === option.token ? 'checked' : ''} ${state.submitted ? 'disabled' : ''}><span>${escapeHtml(earlyLabel(option))}</span></label>`).join('')}
+    </fieldset>` : '';
   const sourceThumbnail = safeThumbnail(preview.thumbnail);
   const thumbnail = sourceThumbnail || './assets/brand/clear-download-manager-celeste.webp';
   const heights = preview.availableVideoHeights.map(height => height + 'p').join(' · ');
@@ -677,10 +688,12 @@ function analysisProgressMarkup() {
         ${preview.durationLabel ? `<p class="media-meta">${escapeHtml(preview.durationLabel)}</p>` : ''}
         ${heights ? `<p class="media-meta">${tr('Resoluciones encontradas', 'Resolutions found')}: ${escapeHtml(heights)}</p>` : ''}
         ${preview.audioAvailable ? `<p class="media-meta">${tr('Audio disponible', 'Audio available')}</p>` : ''}
-        <p class="media-meta" data-role="analysis-progress-status">${tr('Comprobando más calidades…', 'Checking additional qualities…')}</p>
+        <p class="media-meta" data-role="analysis-progress-status">${finalAvailable ? tr('Comprobación terminada', 'Additional qualities checked') : tr('Comprobando más calidades…', 'Checking additional qualities…')}</p>
       </div>
     </article>
-    <p class="inline-note">${tr('Las opciones de descarga se activarán al terminar la comprobación.', 'Download options will become available when checking finishes.')}</p>
+    ${earlyControls}
+    <p class="inline-note">${choices.length ? tr('Puedes elegir una calidad verificada ahora. Las demás pueden aparecer después.', 'Select a verified quality now. Additional qualities may appear later.') : tr('Las opciones de descarga se activarán al terminar la comprobación.', 'Download options will become available when checking finishes.')}</p>
+    ${finalAvailable ? `<button type="button" class="btn" data-action="show-all-qualities" ${state.submitted ? 'disabled' : ''}>${tr('Ver todas las calidades', 'Show all qualities')}</button>` : ''}
   </div>`;
 }
 
@@ -917,8 +930,9 @@ function render() {
   const listScroll = root.querySelector('[data-role="track-scroll"]')?.scrollTop || 0;
   const isPlaylist = state.kind === 'playlist' || state.analysis?.kind === 'playlist';
   const isDirect = Boolean(state.direct) && !isPlaylist;
-  if (!isPlaylist && !isDirect && state.analysis) { normalizeMediaAvailability(); chooseFormat(); }
-  const confirmBlocked = state.busy || state.submitted || Boolean(state.error) || Boolean(state.formatError) || (!state.analysis && !state.direct) || (isPlaylist && !selectedItems().length);
+  const earlyChoice = !isPlaylist && !isDirect ? currentEarlyChoice(state) : null;
+  if (!isPlaylist && !isDirect && state.analysis && !earlyChoice) { normalizeMediaAvailability(); chooseFormat(); }
+  const confirmBlocked = state.submitted || Boolean(state.error) || (!earlyChoice && (state.busy || Boolean(state.formatError) || (!state.analysis && !state.direct) || (isPlaylist && !selectedItems().length)));
   const title = isHttpPreparation || isDirect ? tr('Preparar descarga HTTP', 'Prepare HTTP download')
     : isPlaylist ? tr('Preparar playlist', 'Prepare playlist') : tr('Preparar contenido multimedia', 'Prepare media download');
   document.documentElement.lang = activeLocale();
@@ -929,7 +943,9 @@ function render() {
     ? httpCompactStateMarkup()
     : state.error
     ? `<section class="state-message"><strong>${escapeHtml(state.error)}</strong><button type="button" class="btn" data-action="retry-analysis">Reintentar análisis</button></section>`
-    : state.busy && state.analysisPreview && !state.analysis && !state.direct
+    : earlyChoice && state.analysis
+      ? analysisProgressMarkup(true)
+      : state.busy && state.analysisPreview && !state.analysis && !state.direct
       ? analysisProgressMarkup()
       : !state.analysis && !state.direct
       ? `<section class="state-message">${icon('link')}<h2>Preparar una descarga</h2><p>Pega un enlace multimedia, playlist o archivo directo y pulsa Analizar.</p></section>`
@@ -1110,6 +1126,7 @@ function preparationErrorKind(error) {
 
 function recordPreparationError(error, source) {
   state.analysisPreview = null;
+  resetEarlyChoice(state);
   state.errorKind = preparationErrorKind(error);
   state.focusHttpError = true;
   state.error = friendlyAnalysisError(error, source);
@@ -1149,6 +1166,7 @@ function normalizeDirectInspection(result) {
   };
   state.analysis = null;
   state.analysisPreview = null;
+  resetEarlyChoice(state);
   state.kind = 'direct';
   if (!state.filenameTouched) state.filename = '';
 }
@@ -1168,6 +1186,9 @@ async function analyzeSource() {
   state.componentProgress = null;
   state.analysis = null;
   state.analysisPreview = null;
+  resetEarlyChoice(state);
+  state.analysisSource = '';
+  state.formatError = '';
   state.direct = null;
   state.playlistFilter = '';
   state.playlistFolder = '';
@@ -1195,11 +1216,13 @@ async function analyzeSource() {
       state.phase = sourceLooksPlaylist(source)
         ? tr('Analizando elementos de la playlist…', 'Analyzing playlist items…')
         : tr('Resolviendo metadatos multimedia…', 'Resolving media metadata…');
-      const media = await invokeMediaAnalysisWithRetry(inspected?.normalized_url || source, generation, requestId);
+      state.analysisSource = inspected?.normalized_url || source;
+      const media = await invokeMediaAnalysisWithRetry(state.analysisSource, generation, requestId);
       if (!analysisIsCurrent(requestId, generation)) return;
       state.analysisPreview = null;
       state.analysis = media;
       state.kind = media?.kind === 'playlist' ? 'playlist' : 'media';
+      if (state.kind === 'playlist') resetEarlyChoice(state);
       state.title = String(media?.title || 'Contenido multimedia');
       state.creator = String(media?.creator || tr('Origen multimedia', 'Media source'));
       state.playlistFolder = String(media?.title || '').slice(0, 120);
@@ -1325,10 +1348,11 @@ function showError(error) {
 
 async function confirmDownload() {
   const isPlaylist = state.kind === 'playlist' || state.analysis?.kind === 'playlist';
-  if (state.busy || state.submitted || state.error || (!state.analysis && !state.direct) || (isPlaylist && !selectedItems().length)) return;
+  const earlyChoice = !isPlaylist && !state.direct ? currentEarlyChoice(state) : null;
+  if (state.submitted || state.error || (!earlyChoice && (state.busy || (!state.analysis && !state.direct) || (isPlaylist && !selectedItems().length)))) return;
   state.formatError = '';
-  const format = !isPlaylist && !state.direct ? chooseFormat() : null;
-  if (!isPlaylist && !state.direct && (!format || outputModeIsAudio() !== Boolean(format.audio_only))) {
+  const format = !earlyChoice && !isPlaylist && !state.direct ? chooseFormat() : null;
+  if (!earlyChoice && !isPlaylist && !state.direct && (!format || outputModeIsAudio() !== Boolean(format.audio_only))) {
     state.formatError = state.formatError || tr('Selecciona una calidad disponible.', 'Select an available quality.');
     render();
     return;
@@ -1336,7 +1360,18 @@ async function confirmDownload() {
   state.submitted = true;
   state.busy = true; state.phase = tr('Añadiendo a la cola…', 'Adding to queue…'); render();
   try {
-    if (state.kind === 'playlist') {
+    if (earlyChoice) {
+      await invoke('queue_media_download_secure', {
+        url: state.analysisSource, title: state.earlyPreview?.title || 'Contenido multimedia',
+        thumbnail: state.earlyPreview?.thumbnail || null, formatSelector: '',
+        outputMode: earlyChoice.outputMode, expectedDurationSeconds: Number(state.analysis?.duration_seconds || 0) || null,
+        filename: state.filenameTouched && state.filename.trim() ? state.filename.trim() : null,
+        useBraveCookies: false, cookiesPath: null, earlyChoiceToken: earlyChoice.token,
+        analysisRequestId: state.activeAnalysisRequestId
+      });
+      await closePreparationAndReturnToMain();
+      return;
+    } else if (state.kind === 'playlist') {
       const items = selectedItems().map((item) => ({ sourceId: item.sourceId, sourceUrl: item.sourceUrl, metadataUrl: item.metadataUrl, selectedSourceUrl: item.selectedSourceUrl, resolutionState: item.resolutionState || 'ready', providerId: item.providerId, title: item.title, creator: item.creator, thumbnail: item.thumbnail, durationLabel: item.durationLabel, expectedDurationSeconds: item.expectedDurationSeconds }));
       await invokeWithOptionalComponent(invoke, 'queue_playlist_selection', { playlistTitle: state.analysis?.title || 'Playlist', folderName: state.playlistFolder.trim() || null, items, format: state.playlistFormat }, { onProgress: updateComponentInstallProgress });
     } else if (state.direct) {
@@ -1355,7 +1390,7 @@ async function confirmDownload() {
     await invoke('wake_main_window').catch(() => invoke('show_main_window').catch(() => {}));
   } catch (error) {
     if (/download_location_cancelled/.test(String(error?.message || error))) {
-      state.busy = false;
+      state.busy = Boolean(earlyChoice && !state.analysis && !state.error);
       state.submitted = false;
       state.phase = '';
       render();
@@ -1401,6 +1436,7 @@ document.addEventListener('click', (event) => {
     return;
   }
   if (action === 'download') { void confirmDownload(); return; }
+  if (action === 'show-all-qualities' && state.analysis && !state.submitted) { resetEarlyChoice(state); render(); return; }
   if (action === 'explain-fps') { showMediaHint(fpsUnavailableMessage(Number(actionNode.dataset.fps))); return; }
   if (action === 'retry-analysis') { void analyzeSource(); return; }
   if (action === 'refine-sizes') {
@@ -1455,6 +1491,10 @@ document.addEventListener('keydown', (event) => {
 }, { signal: abortController.signal });
 
 document.addEventListener('change', (event) => {
+  if (event.target.matches('[data-role="early-choice"]')) {
+    if (selectEarlyChoice(state,event.target.value)) render();
+    return;
+  }
   if (event.target.matches('[data-role="item-check"]')) {
     const item = state.items.find((entry) => String(entry.id) === String(event.target.closest('[data-track-id]')?.dataset.trackId));
     if (item) { item.selected = event.target.checked; paintRow(item.id); paintSummary(); if (item.selected) startSizeAnalysis(); }

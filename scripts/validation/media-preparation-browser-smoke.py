@@ -68,9 +68,31 @@ with sync_playwright() as p:
  page.evaluate(emit_progress, False)
  assert page.get_by_role('heading',name='Final fixture').count()==1
  assert page.get_by_role('heading',name='First usable fixture').count()==0
+ # QA exact token: explicit selection enables early confirmation; a later
+ # final snapshot cannot silently substitute resolution or format.
+ token='a'*64
+ for finalize_before_confirm in (False,True):
+  page.goto(base+'/app-ui/subwindow.html?preview=1&preferredFormat=mp4&source=https%3A%2F%2Fexample.org%2Fprogressive')
+  page.wait_for_function("Boolean(window.progressArgs && window.fixtureListeners.has('media-analysis-first-usable'))")
+  page.evaluate("""(token)=>{const a=window.progressArgs;window.fixtureListeners.get('media-analysis-first-usable')({payload:{requestId:a.analysisRequestId,generation:a.analysisGeneration,preview:{title:'First usable exact fixture',durationLabel:'0:05',availableVideoHeights:[720],audioAvailable:true},exactChoices:[{token,outputMode:'video_mp4',height:720,frameRate:30}]}})}""",token)
+  page.get_by_role('heading',name='First usable exact fixture').wait_for()
+  assert page.get_by_role('button',name='Download',exact=True).is_disabled()
+  page.locator('[data-role=early-choice]').check()
+  assert page.get_by_role('button',name='Download',exact=True).is_enabled()
+  if finalize_before_confirm:
+   page.evaluate('window.finishProgress()')
+   page.get_by_role('button',name='Show all qualities').wait_for()
+   assert page.locator('[data-role=early-choice]').is_checked()
+   assert page.locator('[data-role=quality]').count()==0
+  page.get_by_role('button',name='Download',exact=True).click()
+  page.wait_for_function("window.calls.some(([command])=>command==='queue_media_download_secure')")
+  receipt=page.evaluate("window.calls.find(([command])=>command==='queue_media_download_secure')[1]")
+  assert receipt['earlyChoiceToken']==token and receipt['outputMode']=='video_mp4'
+  assert receipt['formatSelector']=='' and receipt['url']=='https://example.org/progressive'
+  assert receipt['analysisRequestId']==page.evaluate('window.progressArgs.analysisRequestId')
  if os.environ.get('CDM_ANALYSIS_PROGRESS_ONLY') == '1':
   browser.close()
-  print('PASS: first usable projection visible, stale progress ignored, final options enabled')
+  print('PASS: first usable projection visible, stale progress ignored, final options enabled; exact choice confirmed before/after final without replacement')
   raise SystemExit(0)
  page.goto(base+'/app-ui/subwindow.html?preview=1&source=https%3A%2F%2Fexample.org%2Ffixture')
  page.get_by_role('radio',name='MP4').wait_for()

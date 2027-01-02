@@ -39,6 +39,7 @@ pub(crate) fn queue_media_download(
         None,
         destination_root,
         saved_media_session_for_db(&state.db_path),
+        None,
         state,
     )
 }
@@ -65,6 +66,7 @@ pub(crate) fn queue_media_download_named(
         filename,
         destination_root,
         saved_media_session_for_db(&state.db_path),
+        None,
         state,
     )
 }
@@ -94,6 +96,44 @@ pub(crate) fn queue_media_download_secure(
         filename,
         destination_root,
         session,
+        None,
+        state,
+    )
+}
+
+#[cfg(feature = "qa-media-performance")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn queue_verified_exact_download(
+    url: String,
+    title: String,
+    thumbnail: Option<String>,
+    expected_duration_seconds: Option<f64>,
+    filename: Option<String>,
+    destination_root: Option<PathBuf>,
+    proof: super::exact_choice::DurableChoice,
+    state: State<'_, LocalState>,
+) -> Result<MediaQueueReceipt, String> {
+    if !crate::is_test_edition() {
+        return Err(
+            "La confirmación anticipada sólo está disponible en la edición de prueba".into(),
+        );
+    }
+    let selector = proof
+        .choice
+        .selector()
+        .ok_or_else(|| "Selección exacta inválida".to_string())?;
+    let output_mode = proof.choice.mode.clone();
+    queue_media_download_with_filename(
+        url,
+        title,
+        thumbnail,
+        selector,
+        output_mode,
+        expected_duration_seconds,
+        filename,
+        destination_root,
+        MediaSessionOptions::default(),
+        Some(proof),
         state,
     )
 }
@@ -129,6 +169,7 @@ fn queue_media_download_with_filename(
     filename: Option<String>,
     destination_root: Option<PathBuf>,
     session: MediaSessionOptions,
+    exact_choice: Option<super::exact_choice::DurableChoice>,
     state: State<'_, LocalState>,
 ) -> Result<MediaQueueReceipt, String> {
     let runtime = state
@@ -205,33 +246,23 @@ fn queue_media_download_with_filename(
                 behavior.create_category_folders,
             )
         });
-    connection
-        .execute(
-            "INSERT INTO jobs(title,detail,progress,status,updated_at) VALUES(?1,'En cola multimedia',0,'queued',CURRENT_TIMESTAMP)",
-            params![display_title],
-        )
-        .map_err(|error| error.to_string())?;
-    let job_id = connection.last_insert_rowid();
-    let requested_filename = if custom_filename_supplied || behavior.use_original_file_names {
-        requested_filename
-    } else {
-        format!("descarga-{job_id}")
-    };
-    connection
-        .execute(
-            "INSERT INTO media_jobs(job_id,source_url,download_url,thumbnail,format_selector,output_mode,destination_dir,requested_filename,expected_duration_seconds,resolution_state) VALUES(?1,?2,?2,?3,?4,?5,?6,?7,?8,'download_queued')",
-            params![
-                job_id,
-                source_url,
-                thumbnail,
-                selector,
-                output_mode,
-                destination_dir.to_string_lossy().to_string(),
-                requested_filename,
-                expected_duration_seconds,
-            ],
-        )
-        .map_err(|error| error.to_string())?;
+    let exact_record = exact_choice
+        .as_ref()
+        .map(super::exact_choice_durable::encode_exact_job)
+        .transpose()?;
+    let job_id = insert_media_job_rows(
+        &connection,
+        &display_title,
+        &source_url,
+        &thumbnail,
+        &selector,
+        &output_mode,
+        &destination_dir,
+        requested_filename,
+        custom_filename_supplied || behavior.use_original_file_names,
+        expected_duration_seconds,
+        exact_record.as_deref(),
+    )?;
     drop(connection);
     run_media_worker_with_options(
         state.db_path.clone(),
@@ -246,4 +277,92 @@ fn queue_media_download_with_filename(
         title,
         sequential: false,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn insert_media_job_rows(
+    connection: &rusqlite::Connection,
+    display_title: &str,
+    source_url: &str,
+    thumbnail: &str,
+    selector: &str,
+    output_mode: &str,
+    destination_dir: &Path,
+    requested_filename: String,
+    preserve_filename: bool,
+    expected_duration_seconds: Option<f64>,
+    exact_record: Option<&str>,
+) -> Result<i64, String> {
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    transaction.execute(
+        "INSERT INTO jobs(title,detail,progress,status,updated_at) VALUES(?1,'En cola multimedia',0,'queued',CURRENT_TIMESTAMP)",
+        params![display_title]).map_err(|error|error.to_string())?;
+    let job_id = transaction.last_insert_rowid();
+    let requested_filename = if preserve_filename {
+        requested_filename
+    } else {
+        format!("descarga-{job_id}")
+    };
+    transaction.execute(
+        "INSERT INTO media_jobs(job_id,source_url,download_url,thumbnail,format_selector,output_mode,destination_dir,requested_filename,expected_duration_seconds,resolution_state,exact_choice) VALUES(?1,?2,?2,?3,?4,?5,?6,?7,?8,'download_queued',?9)",
+        params![job_id,source_url,thumbnail,selector,output_mode,destination_dir.to_string_lossy().to_string(),
+            requested_filename,expected_duration_seconds,exact_record]).map_err(|error|error.to_string())?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(job_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_media_metadata_insert_rolls_back_entire_job() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate(&connection).unwrap();
+        connection.execute_batch("CREATE TRIGGER fail_media_fixture BEFORE INSERT ON media_jobs BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
+        let result = insert_media_job_rows(
+            &connection,
+            "fixture",
+            "https://example.com/media",
+            "",
+            "best",
+            "video_mp4",
+            Path::new("fixture"),
+            String::new(),
+            true,
+            None,
+            Some("fixture-record"),
+        );
+        assert!(result.is_err());
+        let jobs: i64 = connection
+            .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(jobs, 0);
+        connection
+            .execute_batch("DROP TRIGGER fail_media_fixture;")
+            .unwrap();
+        let job = insert_media_job_rows(
+            &connection,
+            "fixture",
+            "https://example.com/media",
+            "",
+            "best",
+            "video_mp4",
+            Path::new("fixture"),
+            String::new(),
+            true,
+            None,
+            Some("fixture-record"),
+        )
+        .unwrap();
+        let stored: Option<String> = connection
+            .query_row(
+                "SELECT exact_choice FROM media_jobs WHERE job_id=?1",
+                [job],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some("fixture-record"));
+    }
 }

@@ -2066,3 +2066,32 @@ fn qa_folder_application_manager_real_runtime() {
     );
     println!("REAL_QA_FOLDER_COMPONENT_MANAGER_VERIFIED: signed generation lease, capability/search/job paths, restart and rollback");
 }
+
+#[cfg(all(
+    windows,
+    feature = "qa-media-folder-v3",
+    feature = "qa-media-performance"
+))]
+#[test]
+#[ignore = "requires real signed folder software and authored synthetic fixtures in isolated Windows CI"]
+fn qa_folder_exact_worker_real_runtime() {
+    let fixture = PathBuf::from(std::env::var_os("CDM_FOLDER_REAL_FIXTURE_DIR").unwrap());
+    let media_fixture = PathBuf::from(std::env::var_os("CDM_EXACT_MEDIA_FIXTURE_DIR").unwrap());
+    let root = tempdir().unwrap();
+    let (trust, proof, package) =
+        folder_v3::tests::application_real_fixture(root.path(), &fixture, 1);
+    let mut manager =
+        ComponentManager::new_with_trust(root.path().join("components"), fixture_pins(), trust)
+            .unwrap();
+    manager
+        .prepare_folder_session(
+            FolderStartup::Install {
+                proof: &proof,
+                package: &package,
+            },
+            1500,
+            folder_v3::tests::launch_folder_version,
+        )
+        .unwrap();
+    crate::media::qa_exact_media_worker_fixture(root.path(), &media_fixture, Arc::new(manager));
+}

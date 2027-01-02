@@ -114,3 +114,71 @@ redemption after destination selection, and output evidence. Verify older app
 downgrade behavior: an old version does not understand the new column and must
 not resume strict jobs using its legacy fallback policy. Keep early creation
 QA-only and isolated until a safe compatibility strategy is implemented.
+
+## Phase 2c: QA-only end-to-end candidate
+
+The test edition now requires an explicit `CDM_QA_EARLY_CHOICE=1` and the
+`qa-media-performance` feature, with the **verified signed folder generation**
+active, before native evidence can be emitted/redeemed. No public build,
+legacy standalone component, authenticated session, Linux package, playlist
+or unsupported format enables early confirmation. The previous final-only
+route remains available; production/catalog/release are not changed.
+
+At analysis start a native preparation registry records owner window,
+native generation, monotonic request ID and normalized source digest.
+Starting a later request invalidates the preceding proof before the new
+metadata exists. Only a successful contemporaneous anonymous extraction
+can attach evidence to the first usable projection; it binds the actual
+profile, verified generation, media ID, capture time and expiry. The evidence
+is skipped by serialization. Each eligible window observer issues independent
+OS CSPRNG tokens (ring), not shared-flight tokens. The frontend accepts only
+matching request/generation and syntactically valid token options, requires
+explicit selection, and retains that selection if a richer final result
+arrives; choosing “Show all qualities” explicitly abandons it. No raw format
+IDs, provider URLs, profiles or session material reach the renderer via
+this event. Expiry and cancellation are rechecked by native authority.
+
+Token redemption verifies the runtime again after destination prompt, validates
+the current context and consumes all tokens for that request exactly once.
+The receiver serializes the durable record from native proof, not renderer
+selector/profile, atomically inserts job and media rows in one SQLite transaction,
+and uses the existing dispatcher/worker. Strict worker reextracts the original
+profile and literal format IDs, passes a literal media-ID match filter, and
+checks reported ID before accepting output. It does not substitute other
+quality/profile/session/source, and still validates output A/V/container,
+height/FPS and minimum size. Previous legacy records remain NULL. Older
+binary downgrade is still a compatibility constraint: early jobs are restricted
+to isolated test edition; never downgrade a QA exact-job profile into the
+stable application.
+
+### Actual software evidence before desktop compilation
+
+Using official yt-dlp 2026.08.19 Python wheel and synthetic format JSON, a
+real defect was discovered: unquoted numeric `format_id=136` yields zero
+matches (numeric comparison). Quoted literal `format_id='136'` selects
+exactly 136, paired only with 140; absent ID, changed extension/FPS, changed
+content ID, and numeric ID with a different leading zero all reject. The
+corrected actual yt-dlp + local HTTP MPD + FFmpeg downloaded authored one-second
+720p/30fps test-pattern video and silent AAC, merged an MP4 of 63,691 bytes,
+and ffprobe confirmed video/audio. Negative wrong-ID and wrong-format
+paths produced no file. The fixture is original generated test pattern and
+silence, SHA-pinned as tiny text base64 sources, no external media.
+Local regressions: 65/65 frontend; 26/26 small Rust cargo harness importing
+actual selector/proof/JSON/evidence and network module with QA feature; web
+build. Added full desktop test filters for strict contract, component identity,
+DB migration/transaction rollback, process args, QA IPC token syntax,
+and signed real worker fixture.
+
+The combined Windows gate will reconstruct exact signed component software,
+decode the authored local fixture, extract native metadata, issue/redeem proof,
+write durable job through actual transaction helper, run real worker and check
+database status=completed/progress=100, ffprobe height/FPS and audio; negative
+wrong content ID, missing format and mismatched verified runtime must reject.
+This tests the native queue persistence + worker, not a fully installed
+Windows UI click. Debian gate will exercise actual rendered frontend with
+mock IPC, both early click and preserved token after final result, plus
+complete native library tests and existing packaging smoke. The native
+dispatcher/IPC-installed end-to-end QA and release-optimized latency comparison
+are still separate gates, as are production v3 distribution approval/signing
+and source/notices review. No final performance improvement claimed yet; a
+single observed first-usable trace motivates the feature, not a distribution.

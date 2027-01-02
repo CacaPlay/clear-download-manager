@@ -264,6 +264,38 @@ fn flat_playlist_ready(value: &Value) -> bool {
         })
 }
 
+type AnalysisToolPaths = (
+    std::path::PathBuf,
+    Option<std::path::PathBuf>,
+    Option<[u8; 32]>,
+);
+
+fn verified_analysis_tools(app: &AppHandle) -> Result<AnalysisToolPaths, String> {
+    #[cfg(feature = "qa-media-performance")]
+    if crate::is_test_edition() && !crate::media_e2e_acceptance_enabled() {
+        use tauri::Manager;
+        let state = app.state::<crate::LocalState>();
+        if !state.component_manager.has_folder_session() {
+            return media_search_tools(app).map(|(binary, deno)| (binary, deno, None));
+        }
+        let snapshot = state
+            .component_manager
+            .resolve_media_choice_snapshot()
+            .map_err(|error| match error {
+                crate::components::ComponentError::Missing(_) => {
+                    crate::components::media_tools_required_error()
+                }
+                other => other.to_string(),
+            })?;
+        return Ok((
+            snapshot.runtime.yt_dlp,
+            snapshot.deno,
+            Some(snapshot.identity),
+        ));
+    }
+    media_search_tools(app).map(|(binary, deno)| (binary, deno, None))
+}
+
 fn resolve_analysis_uncached(
     parsed: &Url,
     app: &AppHandle,
@@ -277,7 +309,7 @@ fn resolve_analysis_uncached(
         session,
         operation,
         flight,
-        || media_search_tools(app),
+        || verified_analysis_tools(app),
         AnalysisTrace::new,
         None,
         observer,
@@ -292,7 +324,7 @@ fn resolve_analysis_uncached_using(
     session: MediaSessionOptions,
     operation: Option<&Arc<WindowOperation>>,
     flight: &Arc<InFlight>,
-    mut resolve_tools: impl FnMut() -> Result<(std::path::PathBuf, Option<std::path::PathBuf>), String>,
+    mut resolve_tools: impl FnMut() -> Result<AnalysisToolPaths, String>,
     new_trace: impl FnOnce(&'static str, bool) -> AnalysisTrace,
     signed_fixture_deno: Option<&std::path::Path>,
     mut observer: Option<AnalysisObserver>,
@@ -320,6 +352,7 @@ fn resolve_analysis_uncached_using(
         };
     let mut trace = new_trace(trace_provider, likely_playlist);
     let mut timing = AnalysisPolicy::new(likely_playlist, provider);
+    let _requested_anonymous = !session.use_brave_cookies && session.cookies_path.is_none();
     let mut active_session = session;
     let mut selected: Option<AnalysisResolution> = None;
     let mut last_error = String::new();
@@ -340,7 +373,7 @@ fn resolve_analysis_uncached_using(
         let verification_started = Instant::now();
         let tools = resolve_tools();
         trace.runtime_verification(index, verification_started.elapsed(), tools.is_ok());
-        let (binary, verified_deno) = tools.inspect_err(|_| {
+        let (binary, verified_deno, _runtime_identity) = tools.inspect_err(|_| {
             trace.finish("component_unavailable");
         })?;
         if shared_operation_cancelled(flight, operation) {
@@ -539,8 +572,42 @@ fn resolve_analysis_uncached_using(
             timing.mark_usable(Instant::now());
         }
         let done = quality_discovery_complete(&merged.json, stable_attempts);
-        if usable && !done && publish_first_usable(flight, operation, &mut observer, &merged.json) {
-            trace.first_preview_published();
+        if usable && !done && flight.first_usable.get().is_none() {
+            let preview = super::analysis::first_usable_preview(&merged.json);
+            #[cfg(feature = "qa-media-performance")]
+            let preview = preview.map(|mut preview| {
+                // Never bind the current generation to metadata from a
+                // previous winner or silently changed authenticated session.
+                if selected_changed
+                    && _requested_anonymous
+                    && !active_session.use_brave_cookies
+                    && active_session.cookies_path.is_none()
+                    && verified_deno.is_some()
+                {
+                    if let (Some(identity), Some(artifact)) =
+                        (_runtime_identity, merged.artifacts.last())
+                    {
+                        preview.exact_evidence = super::exact_choice_artifact::early_evidence(
+                            parsed.as_str(),
+                            &artifact.profile,
+                            &artifact.raw_json,
+                            identity,
+                            artifact.captured_at,
+                            artifact.expires_at,
+                        );
+                    }
+                }
+                preview
+            });
+            if publish_first_usable_projection(
+                flight,
+                operation,
+                &mut observer,
+                &merged.json,
+                preview,
+            ) {
+                trace.first_preview_published();
+            }
         }
         trace.record(
             index,
@@ -581,7 +648,7 @@ fn resolve_analysis_uncached_using(
             let verification_started = Instant::now();
             let tools = resolve_tools();
             trace.runtime_verification(embed_index, verification_started.elapsed(), tools.is_ok());
-            let (binary, verified_deno) = tools.inspect_err(|_| {
+            let (binary, verified_deno, _runtime_identity) = tools.inspect_err(|_| {
                 trace.finish("component_unavailable");
             })?;
             if shared_operation_cancelled(flight, operation) {
@@ -964,11 +1031,28 @@ fn clone_resolution_result(
         .map_err(Clone::clone)
 }
 
+#[cfg(test)]
 fn publish_first_usable(
     flight: &Arc<InFlight>,
     operation: Option<&Arc<WindowOperation>>,
     observer: &mut Option<AnalysisObserver>,
     value: &Value,
+) -> bool {
+    publish_first_usable_projection(
+        flight,
+        operation,
+        observer,
+        value,
+        super::analysis::first_usable_preview(value),
+    )
+}
+
+fn publish_first_usable_projection(
+    flight: &Arc<InFlight>,
+    operation: Option<&Arc<WindowOperation>>,
+    observer: &mut Option<AnalysisObserver>,
+    value: &Value,
+    preview: Option<super::MediaAnalysisPreview>,
 ) -> bool {
     if !analysis_contract_complete(value)
         || value.get("entries").is_some()
@@ -979,7 +1063,7 @@ fn publish_first_usable(
     if flight.first_usable.get().is_some() || shared_operation_cancelled(flight, operation) {
         return false;
     }
-    let Some(preview) = super::analysis::first_usable_preview(value) else {
+    let Some(preview) = preview else {
         return false;
     };
     let Some(progress) = flight.first_usable.publish(preview) else {
@@ -2050,7 +2134,7 @@ pub(crate) fn qa_real_folder_metadata_trace(
         MediaSessionOptions::default(),
         None,
         &flight,
-        || Ok((binary.to_path_buf(), Some(deno.to_path_buf()))),
+        || Ok((binary.to_path_buf(), Some(deno.to_path_buf()), None)),
         |provider, playlist| {
             AnalysisTrace::with_path(Some(output.to_path_buf()), provider, playlist)
         },

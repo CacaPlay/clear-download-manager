@@ -77,6 +77,9 @@ pub(crate) struct MediaAnalysisPreview {
     pub(crate) duration_label: String,
     pub(crate) available_video_heights: Vec<u32>,
     pub(crate) audio_available: bool,
+    #[cfg(feature = "qa-media-performance")]
+    #[serde(skip)]
+    pub(super) exact_evidence: Option<super::exact_choice_artifact::EarlyEvidence>,
 }
 
 #[derive(Serialize)]
