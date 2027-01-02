@@ -1,7 +1,7 @@
 name: Media runtime refresh Windows compatibility
 on:
   push:
-    branches: ["work/cdm-consolidated-ci-20270102"]
+    branches: ["work/cdm-runtime-windows-path-qa-20270102"]
 permissions:
   contents: read
 concurrency:

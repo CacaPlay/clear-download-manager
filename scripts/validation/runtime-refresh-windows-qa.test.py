@@ -63,7 +63,9 @@ class RuntimeRefreshWindowsQaTest(unittest.TestCase):
                 target.write_bytes(b"synthetic")
             def fake_run(cwd, argv, timeout, env, *, diagnostic):
                 self.assertEqual(cwd, directory)
-                self.assertIn(argv[0], (gpg, gpg.with_name("gpgv.exe")))
+                # Windows may represent Temp with an 8.3 alias while the helper
+                # resolves the executable to its long path. Verify file identity.
+                self.assertIn(argv[0], (gpg.resolve(strict=True), gpg.with_name("gpgv.exe").resolve(strict=True)))
                 for operand in argv[1:]:
                     self.assertIsInstance(operand, str)
                     self.assertFalse(Path(operand).is_absolute())
