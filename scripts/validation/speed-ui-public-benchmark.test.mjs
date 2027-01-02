@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { summarize,paired,trialExpression } from './speed-ui-public-benchmark.mjs';
+import { summarize,paired,trialExpression,localSocketUrl,isAppTarget } from './speed-ui-public-benchmark.mjs';
 test('timing report compares first-visible pairs and only full 20-result completions',()=>{
  const rows=[
   {pair:1,mode:'public',outcome:'ok',count:20,firstVisibleMs:2200,firstTenMs:2200,allReadyMs:4300},
@@ -26,4 +26,16 @@ test('real DOM trial only enters search input and reads numeric UI readiness; no
  assert.match(script,/dm-suggestion-refresh/);
  assert.match(script,/firstVisibleMs/);
  assert.doesNotMatch(script,/queue_|\.click\(|analyze_media|download_media|open_external|play\(/);
+});
+
+test('only the actual local Tauri target and exact loopback socket port are accepted',()=>{
+ assert.equal(isAppTarget({type:'page',url:'http://tauri.localhost/index.html'}),true);
+ assert.equal(isAppTarget({type:'webview',url:'tauri://localhost/index.html'}),true);
+ assert.equal(isAppTarget({type:'page',url:'https://tauri.localhost.evil.example/'}),false);
+ assert.equal(isAppTarget({type:'page',url:'about:blank'}),false);
+ assert.equal(isAppTarget({type:'service_worker',url:'http://tauri.localhost/'}),false);
+ assert.equal(localSocketUrl('ws://localhost:49381/devtools/page/ABC123',49381),'ws://127.0.0.1:49381/devtools/page/ABC123');
+ assert.throws(()=>localSocketUrl('ws://localhost:49382/devtools/page/X',49381));
+ assert.throws(()=>localSocketUrl('ws://evil.example:49381/devtools/page/X',49381));
+ assert.throws(()=>localSocketUrl('ws://127.0.0.1:49381/other',49381));
 });

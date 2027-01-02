@@ -1,0 +1,111 @@
+name: CDM public UI benchmark recheck (no build)
+on:
+  push:
+    branches: ["work/media-speed-ui-recheck-20270101"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: media-speed-ui-recheck-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Test report and loopback target selection; parse UIA script without executing
+        shell: powershell
+        run: |
+          node --test scripts/validation/speed-ui-public-benchmark.test.mjs
+          if ($LASTEXITCODE -ne 0) {throw 'timing report tests failed'}
+          $tokens=$null;$errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/validation/speed-ui-uia.ps1').Path,[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'UIA script parse error'}
+      - name: Retrieve the exact release-optimized kit (no compilation)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers=@{Authorization=('Bearer ' + $env:GH_TOKEN);Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $asset=Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/CacaPlay/clear-download-manager/actions/artifacts/18433116719'
+          if ($asset.id -ne 18433116719 -or $asset.expired -or $asset.workflow_run.id -ne 53217498525 -or $asset.workflow_run.head_sha -ne '0abe24be0756b2637541019f730c7a460d569f06' -or $asset.digest -ne 'sha256:ec2ee5870cba498a775996fa33273306d7bbc378570f0520bfa624bb017520e6') {throw 'wrong existing optimized artifact'}
+          $archive=Join-Path $env:RUNNER_TEMP 'verified-release-speed-kit.zip'
+          # curl drops the authorization header on redirect to asset storage.
+          curl.exe --fail --silent --show-error --location --max-time 120 --header ("Authorization: Bearer " + $env:GH_TOKEN) --header 'Accept: application/vnd.github+json' --output $archive 'https://api.github.com/repos/CacaPlay/clear-download-manager/actions/artifacts/18433116719/zip'
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ec2ee5870cba498a775996fa33273306d7bbc378570f0520bfa624bb017520e6'){throw 'artifact ZIP digest mismatch'}
+          $kit=Join-Path $env:RUNNER_TEMP 'speed-demo-kit'
+          Expand-Archive -LiteralPath $archive -DestinationPath $kit
+          $receipt=Get-Content -LiteralPath (Join-Path $kit 'speed-proof-receipt.json') -Raw|ConvertFrom-Json
+          if(!$receipt.benchmarkOnly -or $receipt.productionDistributionApproved -or $receipt.files -ne 143 -or $receipt.fixturePublicKeySha256 -notmatch '^[a-f0-9]{64}$' -or $receipt.packageSha256 -ne '7322038b946089e57b0cd92fa3fa2b860f9d0ad51453d34d3e2bb9fafac0d1e4'){throw 'invalid existing benchmark proof receipt'}
+          foreach($line in (Get-Content -LiteralPath (Join-Path $kit 'SHA256SUMS.txt'))){
+            if($line -notmatch '^([a-f0-9]{64})  ([A-Za-z0-9._ -]+)$'){throw 'bad kit manifest'}
+            $sha=$Matches[1];$leaf=$Matches[2]
+            if($leaf -in @('.','..') -or (Get-FileHash -LiteralPath (Join-Path $kit $leaf) -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha){throw 'kit member digest mismatch'}
+          }
+      - name: Reproduce pinned component inputs and smoke the same optimized executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $kit=Join-Path $env:RUNNER_TEMP 'speed-demo-kit'
+          $receipt=Get-Content -LiteralPath (Join-Path $kit 'speed-proof-receipt.json') -Raw|ConvertFrom-Json
+          $inputs=Join-Path $env:RUNNER_TEMP 'speed-demo-inputs'
+          $testInputs=Join-Path (Join-Path $env:LOCALAPPDATA 'lat.cacaplay.cleardownloadmanager.qa.speed') ('inputs-ab-'+$receipt.fixturePublicKeySha256.Substring(0,16))
+          New-Item -ItemType Directory -Path $inputs,$testInputs -Force|Out-Null
+          $folder=Join-Path $testInputs 'yt-dlp_win.zip'
+          $legacy=Join-Path $testInputs 'media-tools-1.0.1.cdmcomponent'
+          curl.exe --fail --silent --show-error --location --max-time 120 --output $folder 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp_win.zip'
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $folder -Algorithm SHA256).Hash.ToLowerInvariant() -ne '30b4c14aafab6082becff7881e41b76df46dc43ea7633479410a91e29da492bf'){throw 'folder software pin mismatch'}
+          curl.exe --fail --silent --show-error --location --max-time 120 --output $legacy 'https://github.com/CacaPlay/clear-download-manager/releases/download/components-47742868613-1/media-tools-1.0.1.cdmcomponent'
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $legacy -Algorithm SHA256).Hash.ToLowerInvariant() -ne '179cb2578997240a8d4977a9880ec8d02a5ee5543fcd0381ad7fb9b42d78bf88'){throw 'legacy software pin mismatch'}
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'Launch.ps1') -Profile optimized -Smoke
+          if($LASTEXITCODE -ne 0){throw 'existing optimized app startup smoke failed'}
+          $readyPath=Join-Path (Join-Path (Join-Path $env:APPDATA 'lat.cacaplay.cleardownloadmanager.qa.speed') ('ab-'+$receipt.fixturePublicKeySha256.Substring(0,16))) 'B-optimizado/speed-demo-ready.json'
+          $ready=Get-Content -LiteralPath $readyPath -Raw|ConvertFrom-Json
+          if(!$ready.ready -or !$ready.folder -or $ready.debugAssertions -ne $false -or $ready.buildProfile -ne 'release'){throw 'unexpected optimized app marker'}
+          $package=Join-Path $testInputs 'speed-folder-v3.cdmcomponent'
+          if((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant() -ne $receipt.packageSha256){throw 'native proof digest mismatch'}
+          Copy-Item -LiteralPath $package -Destination (Join-Path $inputs 'speed-folder.cdmcomponent')
+      - name: Install verified public v1.1.6 in disposable runner and perform one UI smoke per build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $publicDir=Join-Path $env:RUNNER_TEMP 'speed-public-install'
+          $installer=Join-Path $env:RUNNER_TEMP 'speed-public-1.1.6.exe'
+          $report=Join-Path $env:RUNNER_TEMP 'speed-public-ui-report.json'
+          $env:CDM_SPEED_UI_REPORT=$report
+          $env:CDM_SPEED_KIT=Join-Path $env:RUNNER_TEMP 'speed-demo-kit'
+          $env:CDM_SPEED_INPUTS=Join-Path $env:RUNNER_TEMP 'speed-demo-inputs'
+          $env:CDM_PUBLIC_EXE=Join-Path $publicDir 'clear-download-manager.exe'
+          try{
+            curl.exe --fail --silent --show-error --location --max-time 90 --output $installer 'https://github.com/CacaPlay/clear-download-manager/releases/download/v1.1.6/ClearDownloadManagerSetup.exe'
+            if($LASTEXITCODE -ne 0){throw 'public-download-failed'}
+            if((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne '81e94744369120d30c7c209f42c8bb125c344def6935dbbf6cfc2360633ef623'){throw 'public-digest-failed'}
+            $setup=Start-Process -FilePath $installer -ArgumentList @('/S',('/D='+$publicDir)) -PassThru
+            if(!$setup.WaitForExit(120000)){Stop-Process -Id $setup.Id -Force;throw 'public-install-timeout'}
+            if($setup.ExitCode -ne 0 -or !(Test-Path -LiteralPath $env:CDM_PUBLIC_EXE)){throw 'public-install-failed'}
+            Get-Process -Name 'clear-download-manager' -ErrorAction SilentlyContinue|Where-Object {$_.Path -eq $env:CDM_PUBLIC_EXE}|Stop-Process -Force
+            Write-Host 'Verified published installer installed'
+          }catch{
+            $reason=$_.Exception.Message
+            if($reason -notin @('public-download-failed','public-digest-failed','public-install-timeout','public-install-failed')){$reason='public-setup-failed'}
+            Write-Warning $reason
+            $env:CDM_PUBLIC_EXE=Join-Path $env:RUNNER_TEMP 'no-verified-public-install.exe'
+          }
+          node scripts/validation/speed-ui-public-benchmark.mjs
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $report)){
+            '{"status":"inconclusive","reason":"benchmark-infrastructure-failure"}'|Set-Content -LiteralPath $report -Encoding utf8
+          }
+      - name: Upload sanitized diagnostic or paired metadata-only UI timings
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: CDM-Public-v1.1.6-vs-Optimized-UI-Recheck
+          path: ${{ runner.temp }}/speed-public-ui-report.json
+          if-no-files-found: error
+          retention-days: 14
