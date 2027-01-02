@@ -115,6 +115,10 @@ pub(super) fn assemble_with_cancel(
     let support_members = members(&mut support, &support_names, &BTreeSet::new())?;
 
     let opts = zip::write::SimpleFileOptions::default()
+        // ZIP central-directory platform defaults to DOS on Windows and
+        // Unix on Linux in zip 9.9.0. Pin this byte just like the timestamp
+        // so the same signed package digest is valid on both platforms.
+        .system(zip::System::Unix)
         .compression_method(zip::CompressionMethod::Stored)
         .last_modified_time(
             zip::DateTime::from_date_and_time(2020, 1, 1, 0, 0, 0)
@@ -265,6 +269,9 @@ mod tests {
         assert_eq!(a, b);
         let mut archive = zip::ZipArchive::new(Cursor::new(a)).unwrap();
         assert_eq!(archive.len(), manifest.files.len() + 1);
+        for i in 0..archive.len() {
+            assert_eq!(archive.by_index(i).unwrap().system(), zip::System::Unix);
+        }
         for pin in manifest.files {
             let mut bytes = Vec::new();
             archive

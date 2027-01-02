@@ -16,3 +16,10 @@ Goal: acquire exact publisher software directly, never mirror the new official b
 - Open: actual Windows CI, support reuse from existing verified installed files (currently the exact legacy support archive is acquired on a fresh direct install), production source/notice approval, trusted recipe key, endpoint and UI/restart wiring, install/update migration on final signed app. No commercial installer or release was produced. Current builds still use the old legacy media component until those gates pass.
 
 Linux harness: 21 passed, 5 opt-in ignored during ordinary run. Actual official software test separately passed in the optimized harness. Clippy with -D warnings reports two pre-existing constant assertions in historical Windows-only tests; do not classify those as newly introduced failures or suppress them.
+
+
+## Windows cross-platform byte identity correction
+
+First Windows run 53298008328: verified the exact publisher GPG signature, all 20 ordinary native Windows tests passed, and the real install rejected the reconstructed package before execution with `package digest`. The product library job independently passed 610 tests and its ignored real publisher download passed (exact 23,971,608 bytes). No stable runtime or pointer was affected.
+
+Root cause: the locked ZIP crate (9.9.0, `src/types.rs`, file metadata construction) chooses DOS on Windows and Unix otherwise when the entry system is unspecified. The central directory writer encodes that system in the version-made-by field. Identical input bytes thus had a different ZIP SHA on Windows. Specify Unix explicitly with the existing options API (the original Linux representation), and assert the platform in every synthetic output member. The signed Linux package digest is deliberately unchanged; no alternate digest or weakened check. The follow-up branch limits CI to the native harness because the product transport code is unchanged and its full job already passed. Native cross-platform verification is pending until the exact follow-up job succeeds.

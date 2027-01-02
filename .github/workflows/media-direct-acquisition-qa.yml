@@ -1,7 +1,7 @@
 name: Direct media acquisition QA
 on:
   push:
-    branches: ["work/cdm-direct-acquisition-20270102"]
+    branches: ["work/cdm-direct-acquisition-20270102", "work/cdm-direct-acquisition-native-fix-20270102"]
 permissions:
   contents: read
 concurrency:
@@ -75,6 +75,8 @@ jobs:
             Remove-Item -LiteralPath $inputs -Recurse -Force
           }
   windows-product-transport:
+    # The follow-up branch changes only the native ZIP host marker and its tests.
+    if: github.ref_name == 'work/cdm-direct-acquisition-20270102'
     runs-on: windows-latest
     timeout-minutes: 40
     env:
