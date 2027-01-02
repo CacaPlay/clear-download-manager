@@ -274,18 +274,13 @@ mod windows {
             assert!(mark(&alias).is_err());
             assert!(fs::read(stream(&target)).is_err());
             fs::remove_file(alias).unwrap();
-            let command = format!(
-                "mklink /J \"{}\" \"{}\"",
-                junction.display(),
-                target_dir.display()
-            );
-            assert!(
-                std::process::Command::new("cmd.exe")
-                    .args(["/C", &command])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            let status = std::process::Command::new("cmd.exe")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(&junction)
+                .arg(&target_dir)
+                .status()
+                .unwrap();
+            assert!(status.success(), "could not create synthetic junction");
             assert!(mark(&junction.join("data")).is_err());
             assert!(fs::read(stream(&target)).is_err());
             fs::remove_dir(junction).unwrap();
