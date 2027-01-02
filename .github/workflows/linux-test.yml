@@ -2,7 +2,7 @@ name: Debian Test
 
 on:
   push:
-    branches: [test/cdm-linux, test/cdm-1.1.5, test/cdm-1.1.5-debian, release-candidate/cdm-1.1.5, release-candidate/cdm-1.1.6, test/next-preview, "work/audit-hardening-*", "work/media-integrated-qa-20270101", "work/media-analysis-first-usable-20270101", "work/media-analysis-exact-sender-20270101"]
+    branches: [test/cdm-linux, test/cdm-1.1.5, test/cdm-1.1.5-debian, release-candidate/cdm-1.1.5, release-candidate/cdm-1.1.6, test/next-preview, "work/audit-hardening-*", "work/media-integrated-qa-20270101", "work/media-analysis-first-usable-20270101", "work/media-analysis-exact-sender-20270101", "work/cdm-consolidated-ci-20270102"]
 
 permissions:
   contents: read
@@ -78,11 +78,14 @@ jobs:
             linux_test_installs_exact_native_packages_and_runs_the_verified_tools -- --ignored
       - name: Stage the isolated Linux Chromium host
         run: |
+          cargo test --manifest-path extension/native-host/Cargo.toml --locked
+          cargo test --manifest-path extension/native-host/Cargo.toml --locked --features test-host-name
           cargo build --manifest-path extension/native-host/Cargo.toml --locked --features test-host-name
           python3 -B scripts/linux-test-extension.py stage "$PWD" \
             extension/native-host/target/debug/clear-download-manager-native-host output/linux-extension-test
           node scripts/validation/native-host-handshake.mjs output/linux-extension-test/clear-download-manager-test-native-host
           npm run check:browser-capture
+          npm run check:privacy-storage
       - name: Build an isolated Debian diagnostics package
         env:
           CDM_LINUX_TEST_PINS_FILE: output/linux-test/linux-test-component-pins.json

@@ -2,7 +2,7 @@ name: CDM exact desktop QA Windows
 
 on:
   push:
-    branches: ["work/media-exact-desktop-qa-20270102"]
+    branches: ["work/media-exact-desktop-qa-20270102", "work/cdm-consolidated-ci-20270102"]
 
 permissions:
   contents: read
@@ -39,8 +39,22 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          npm run check:manifest
+          if ($LASTEXITCODE -ne 0) { throw 'source manifest failed' }
           npm run build:web
           if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
+      - name: Full native-host tests and browser-capture security smoke
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          cargo test --manifest-path extension/native-host/Cargo.toml --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Windows native-host tests failed' }
+          npm run check:browser-capture
+          if ($LASTEXITCODE -ne 0) { throw 'browser capture security smoke failed' }
+          npm run check:privacy-storage
+          if ($LASTEXITCODE -ne 0) { throw 'privacy/storage contract failed' }
+          npm run test:release-artifacts
+          if ($LASTEXITCODE -ne 0) { throw 'release artifact contract tests failed' }
       - name: Full Windows release library suite with production catalog contract
         shell: pwsh
         timeout-minutes: 25
@@ -104,6 +118,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'source manifest failed' }
           npm run test:media-download-regressions
           if ($LASTEXITCODE -ne 0) { throw 'frontend regressions failed' }
+          npm run test:optional-component-flow
+          if ($LASTEXITCODE -ne 0) { throw 'optional component flow regressions failed' }
+          npm run test:identity-migrations
+          if ($LASTEXITCODE -ne 0) { throw 'identity migrations failed' }
+          npm run test:app-update-progress
+          if ($LASTEXITCODE -ne 0) { throw 'app-update progress regressions failed' }
           npm run build:web
           if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
           cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
@@ -169,6 +189,13 @@ jobs:
             'components::tests::qa_folder_application_manager_signed_selection_restart_and_rollback',
             'components::folder_v3::tests::process_lifetime_session_lease_prevents_update_and_detects_tampered_support',
             'dispatcher::tests::rejected_runtime_preflight_keeps_media_queued_and_does_not_run_while_idle',
+            'app::process::capture::tests',
+            'downloads::commands::browser_capture_security_tests',
+            'downloads::http::browser_referrer_tests',
+            'media::private_info::tests',
+            'media::private_info::windows::tests',
+            'media::online_embed_tests::missing_info_json_error_is_retriable',
+            'media::online_embed_tests::refreshed_metadata_is_private_and_invalid_output_leaves_no_artifact',
             'media::resolver::analysis_trace::tests',
             'media::resolver::first_usable_progress::tests',
             'media::resolver::tests',
