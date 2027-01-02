@@ -1,0 +1,34 @@
+name: CDM Windows origin marker harness
+on:
+  push:
+    branches: [work/windows-origin-marker-harness-20270102]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run exact native origin marker and no-clobber tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'cdm-zone-harness'
+          New-Item -ItemType Directory "$harness/src" -Force | Out-Null
+          Copy-Item src-tauri/src/download_origin.rs "$harness/src/download_origin.rs"
+          Copy-Item src-tauri/src/downloads/finalization.rs "$harness/src/downloads.rs"
+          @'
+          mod downloads;
+          mod download_origin;
+          '@ | Set-Content -Encoding utf8 "$harness/src/lib.rs"
+          @'
+          [package]
+          name = "cdm-zone-harness"
+          version = "0.1.0"
+          edition = "2024"
+          [dev-dependencies]
+          tempfile = "=3.27.0"
+          '@ | Set-Content -Encoding utf8 "$harness/Cargo.toml"
+          cargo test --manifest-path "$harness/Cargo.toml" -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
