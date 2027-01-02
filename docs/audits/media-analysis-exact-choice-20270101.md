@@ -117,8 +117,8 @@ QA-only and isolated until a safe compatibility strategy is implemented.
 
 ## Phase 2c: QA-only end-to-end candidate
 
-The test edition now requires an explicit `CDM_QA_EARLY_CHOICE=1` and the
-`qa-media-performance` feature, with the **verified signed folder generation**
+The isolated component-QA desktop now requires an explicit `CDM_QA_EARLY_CHOICE=1` and the
+`qa-media-performance` + folder QA features, with the **verified signed folder generation**
 active, before native evidence can be emitted/redeemed. No public build,
 legacy standalone component, authenticated session, Linux package, playlist
 or unsupported format enables early confirmation. The previous final-only
@@ -182,3 +182,27 @@ dispatcher/IPC-installed end-to-end QA and release-optimized latency comparison
 are still separate gates, as are production v3 distribution approval/signing
 and source/notices review. No final performance improvement claimed yet; a
 single observed first-usable trace motivates the feature, not a distribution.
+
+## Activation and Windows source-gate correction
+
+The ordinary CDM `.test` edition flag is not the identity of the component QA
+app. Startup now enables early choices only after validating the existing
+component QA configuration (exact `.qa` or `.qa.speed` identity, fixed QA
+catalog/key and no updater), the signed leased folder snapshot/Deno, and
+explicit flag. A startup marker `CDM_QA_EARLY_CHOICES_ENABLED` is emitted only
+after these gates, and the real signed-worker fixture asserts that activation.
+Pure tests reject ordinary .test, production, missing flag, non-QA build and
+legacy component combinations. No stable behavior or trust setting changes.
+
+Initial Windows CI stopped at manifest check: exactly the three new base64
+fixture text files were checked out with CRLF. Their source bytes are fixed
+to LF by scoped .gitattributes entries; decoded payload hashes remain exactly
+the same. This corrects a verified cross-platform source gate, not a bypass.
+
+The signed native fixture also calls the actual QA issuance/redemption boundary
+after activation: serialize preview without private evidence, issue a genuine
+OS-random option for request 1, begin request 2 and reject its obsolete token,
+issue a distinct fresh token, redeem exactly once, then use the native durable
+record for SQLite and real worker validation. This verifies the actual sender
+and receipt, not only a deterministic ledger test. The full desktop UI/dispatcher
+workflow remains a separate gate.

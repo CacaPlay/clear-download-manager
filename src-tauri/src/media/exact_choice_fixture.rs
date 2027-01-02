@@ -1,9 +1,7 @@
 //! Actual signed-runtime worker integration on authored synthetic media.
 //! Built only in the isolated Windows QA test process; no production path.
 use super::{
-    exact_choice::{PreparationRegistry, RequestOwner, Scope},
-    exact_choice_artifact::early_evidence,
-    exact_choice_durable::{encode_exact_job, source_digest},
+    exact_choice_artifact::early_evidence, exact_choice_durable::encode_exact_job,
     MediaSessionOptions,
 };
 use rusqlite::Connection;
@@ -128,39 +126,18 @@ pub(crate) fn qa_exact_media_worker_fixture(
     )
     .expect("exact pair in real synthetic metadata");
     assert_eq!(evidence.media_id, "fixture");
-    let choice = evidence
-        .choices
-        .iter()
-        .find(|choice| choice.mode == "video_mp4" && choice.height == 720 && choice.fps == Some(30))
-        .unwrap()
-        .clone();
-    let owner = RequestOwner {
-        window: "qa-fixture".into(),
-        generation: 1,
-        request: 1,
-        source_digest: source_digest(&source),
-        anonymous: true,
-    };
-    let scope = Scope {
-        window: owner.window.clone(),
-        generation: 1,
-        request: 1,
-        source_digest: owner.source_digest,
-        runtime_digest: snapshot.identity,
-        anonymous: true,
-        media_id: evidence.media_id,
-    };
-    let mut registry = PreparationRegistry::default();
-    assert!(registry.begin(owner.clone()));
-    let token = registry
-        .issue(&owner, scope, [42; 32], choice, 10, 100)
-        .unwrap();
-    let record = registry
-        .redeem(&owner, token, snapshot.identity, 11)
-        .unwrap();
-    assert!(registry
-        .redeem(&owner, token, snapshot.identity, 11)
-        .is_none());
+    let mut preview =
+        super::analysis::first_usable_preview(&json).expect("real synthetic first usable card");
+    preview.exact_evidence = Some(evidence);
+    let public = serde_json::to_string(&preview).unwrap();
+    assert!(
+        !public.contains("format_id")
+            && !public.contains("127.0.0.1")
+            && !public.contains("runtime_digest")
+    );
+    let record =
+        super::exact_choice_ipc::qa_fixture_issue_and_redeem(&source, &preview, snapshot.identity);
+    assert_eq!(record.media_id, "fixture");
     let db_path = root.join("exact-jobs.sqlite");
     let connection = Connection::open(&db_path).unwrap();
     crate::db::migrate(&connection).unwrap();

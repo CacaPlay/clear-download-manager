@@ -5,15 +5,63 @@ use crate::{window_operation_is_cancelled, LocalState, WindowOperation};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::State;
 
 static REGISTRY: OnceLock<Mutex<PreparationRegistry>> = OnceLock::new();
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
+static QA_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn activation_allowed(
+    qa_build: bool,
+    identifier: &str,
+    expected_qa_identifier: &str,
+    signed_folder: bool,
+    flag: Option<&str>,
+) -> bool {
+    qa_build
+        && signed_folder
+        && identifier == expected_qa_identifier
+        && matches!(
+            expected_qa_identifier,
+            "lat.cacaplay.cleardownloadmanager.qa" | "lat.cacaplay.cleardownloadmanager.qa.speed"
+        )
+        && flag == Some("1")
+}
+
+pub(crate) fn initialize_qa_exact_choices(
+    config: &tauri::Config,
+    manager: &crate::components::ComponentManager,
+) {
+    #[cfg(all(feature = "qa-component-manager", feature = "qa-media-folder-v3"))]
+    if activation_allowed(
+        true,
+        &config.identifier,
+        crate::qa_build::APPLICATION_IDENTIFIER,
+        manager.has_folder_session(),
+        std::env::var("CDM_QA_EARLY_CHOICE").ok().as_deref(),
+    ) && crate::qa_build::validate_runtime_configuration(config).is_ok()
+        && manager
+            .resolve_media_choice_snapshot()
+            .is_ok_and(|snapshot| snapshot.deno.is_some())
+    {
+        QA_ACTIVE.store(true, Ordering::SeqCst);
+        println!("CDM_QA_EARLY_CHOICES_ENABLED: verified isolated QA folder generation");
+    }
+    #[cfg(not(all(feature = "qa-component-manager", feature = "qa-media-folder-v3")))]
+    let _ = (config, manager);
+}
+
+pub(crate) fn qa_exact_choices_active() -> bool {
+    QA_ACTIVE.load(Ordering::SeqCst)
+}
 fn enabled() -> bool {
-    crate::is_test_edition() && std::env::var("CDM_QA_EARLY_CHOICE").as_deref() == Ok("1")
+    qa_exact_choices_active()
 }
 fn now() -> u64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_secs()
@@ -198,15 +246,7 @@ pub(crate) fn redeem_exact_preparation(
     if runtime.deno.is_none() {
         return Err(invalid());
     }
-    let record = {
-        let mut registry = registry().lock().map_err(|_| invalid())?;
-        if window_operation_is_cancelled(operation) {
-            return Err(invalid());
-        }
-        registry
-            .redeem(&owner, token, runtime.identity, now())
-            .ok_or_else(invalid)?
-    };
+    let record = redeem_current(&owner, operation, token, runtime.identity)?;
     if record.choice.mode != output_mode {
         return Err(invalid());
     }
@@ -222,6 +262,62 @@ pub(crate) fn redeem_exact_preparation(
     )
 }
 
+fn redeem_current(
+    owner: &RequestOwner,
+    operation: &Arc<WindowOperation>,
+    token: [u8; 32],
+    runtime_identity: [u8; 32],
+) -> Result<super::exact_choice::DurableChoice, String> {
+    let invalid =
+        || "La opción anticipada ya no es válida; vuelve a analizar el enlace".to_string();
+    let mut registry = registry().lock().map_err(|_| invalid())?;
+    if !enabled() || window_operation_is_cancelled(operation) {
+        return Err(invalid());
+    }
+    registry
+        .redeem(owner, token, runtime_identity, now())
+        .ok_or_else(invalid)
+}
+
+#[cfg(all(test, windows, feature = "qa-media-folder-v3"))]
+pub(super) fn qa_fixture_issue_and_redeem(
+    source: &str,
+    preview: &MediaAnalysisPreview,
+    runtime_identity: [u8; 32],
+) -> super::exact_choice::DurableChoice {
+    let operations: crate::WindowOperationRegistry =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let label = "qa-fixture-preparation";
+    let operation = crate::begin_window_operation(&operations, label);
+    let old = begin_exact_preparation(label, &operation, 1, source, false, None)
+        .expect("actual QA request activation");
+    let previous = issue_exact_preparation_options(&old, &operation, preview)
+        .into_iter()
+        .find(|option| {
+            option.output_mode == "video_mp4"
+                && option.height == 720
+                && option.frame_rate == Some(30)
+        })
+        .expect("actual QA option token");
+    let old_token = parse_token(&previous.token).unwrap();
+    let owner = begin_exact_preparation(label, &operation, 2, source, false, None)
+        .expect("new QA request must invalidate prior token");
+    assert!(redeem_current(&old.0, &operation, old_token, runtime_identity).is_err());
+    let option = issue_exact_preparation_options(&owner, &operation, preview)
+        .into_iter()
+        .find(|option| {
+            option.output_mode == "video_mp4"
+                && option.height == 720
+                && option.frame_rate == Some(30)
+        })
+        .expect("fresh QA option");
+    let token = parse_token(&option.token).unwrap();
+    assert_ne!(token, old_token);
+    let record = redeem_current(&owner.0, &operation, token, runtime_identity).unwrap();
+    assert!(redeem_current(&owner.0, &operation, token, runtime_identity).is_err());
+    record
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +328,22 @@ mod tests {
         assert!(parse_token("not-a-token").is_none());
         assert!(parse_token(&"é".repeat(32)).is_none());
         assert!(parse_token(&"z".repeat(64)).is_none());
+    }
+    #[test]
+    fn isolated_qa_identity_not_test_edition_or_production_controls_activation() {
+        let qa = "lat.cacaplay.cleardownloadmanager.qa";
+        let speed = "lat.cacaplay.cleardownloadmanager.qa.speed";
+        let test = "lat.cacaplay.cacatools.downloadmanager.test";
+        let prod = "lat.cacaplay.cacatools.downloadmanager";
+        assert!(activation_allowed(true, qa, qa, true, Some("1")));
+        assert!(activation_allowed(true, speed, speed, true, Some("1")));
+        for identifier in [test, prod, speed] {
+            assert!(!activation_allowed(true, identifier, qa, true, Some("1")));
+        }
+        assert!(!activation_allowed(false, qa, qa, true, Some("1")));
+        assert!(!activation_allowed(true, qa, qa, false, Some("1")));
+        assert!(!activation_allowed(true, qa, qa, true, None));
+        assert!(!activation_allowed(true, qa, qa, true, Some("true")));
+        assert!(!activation_allowed(true, prod, prod, true, Some("1")));
     }
 }

@@ -272,7 +272,7 @@ type AnalysisToolPaths = (
 
 fn verified_analysis_tools(app: &AppHandle) -> Result<AnalysisToolPaths, String> {
     #[cfg(feature = "qa-media-performance")]
-    if crate::is_test_edition() && !crate::media_e2e_acceptance_enabled() {
+    if super::qa_exact_choices_active() && !crate::media_e2e_acceptance_enabled() {
         use tauri::Manager;
         let state = app.state::<crate::LocalState>();
         if !state.component_manager.has_folder_session() {

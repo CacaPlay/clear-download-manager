@@ -2093,5 +2093,14 @@ fn qa_folder_exact_worker_real_runtime() {
             folder_v3::tests::launch_folder_version,
         )
         .unwrap();
+    std::env::set_var("CDM_QA_EARLY_CHOICE", "1");
+    let config: tauri::Config =
+        serde_json::from_str(include_str!("../../tauri.qa.conf.json")).unwrap();
+    crate::media::initialize_qa_exact_choices(&config, &manager);
+    assert!(
+        crate::media::qa_exact_choices_active(),
+        "actual verified isolated QA configuration must activate"
+    );
     crate::media::qa_exact_media_worker_fixture(root.path(), &media_fixture, Arc::new(manager));
+    std::env::remove_var("CDM_QA_EARLY_CHOICE");
 }

@@ -22,3 +22,6 @@
 # Pinned C++ torrent sidecar source
 *.cpp text eol=lf
 CMakeLists.txt text eol=lf
+
+# Authored synthetic media fixtures are source text with pinned LF bytes.
+/scripts/validation/fixtures/exact-media-*.b64 text eol=lf

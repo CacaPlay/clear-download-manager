@@ -1580,6 +1580,8 @@ fn run_app() {
             };
             let component_manager = Arc::new(component_manager);
             components::install_global(component_manager.clone());
+            #[cfg(feature = "qa-media-performance")]
+            media::initialize_qa_exact_choices(app.config(), &component_manager);
             let media_runtime = Arc::new(Mutex::new(
                 media_e2e_runtime_paths().or_else(|| component_manager.media_runtime_paths()),
             ));

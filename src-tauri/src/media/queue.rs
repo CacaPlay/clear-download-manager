@@ -113,7 +113,7 @@ pub(super) fn queue_verified_exact_download(
     proof: super::exact_choice::DurableChoice,
     state: State<'_, LocalState>,
 ) -> Result<MediaQueueReceipt, String> {
-    if !crate::is_test_edition() {
+    if !super::qa_exact_choices_active() || !state.component_manager.has_folder_session() {
         return Err(
             "La confirmación anticipada sólo está disponible en la edición de prueba".into(),
         );

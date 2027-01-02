@@ -20,7 +20,8 @@ mod exact_choice_artifact;
 mod exact_choice_ipc;
 #[cfg(feature = "qa-media-performance")]
 pub(crate) use exact_choice_ipc::{
-    begin_exact_preparation, issue_exact_preparation_options, redeem_exact_preparation,
+    begin_exact_preparation, initialize_qa_exact_choices, issue_exact_preparation_options,
+    qa_exact_choices_active, redeem_exact_preparation,
 };
 mod exact_choice_durable;
 #[cfg(all(
