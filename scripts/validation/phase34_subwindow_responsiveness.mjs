@@ -7,6 +7,7 @@ const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
 const source = {
   lib: read('src-tauri/src/lib.rs'),
   process: read('src-tauri/src/app/process.rs'),
+  capture: read('src-tauri/src/app/process/capture.rs'),
   state: read('src-tauri/src/app/state.rs'),
   playerWindow: read('src-tauri/src/windows/player.rs'),
   media: read('src-tauri/src/media/mod.rs'),
@@ -23,13 +24,27 @@ const source = {
   playerJs: read('app-ui/player/player.js')
 };
 
+// Inspect the actual finite-capture owner and cleanup functions rather than
+// depending on the former helper's textual call order. Native runtime tests
+// exercise cancellation, timeouts and inherited pipes on each platform.
+const ownedCapture = source.process.slice(source.process.indexOf('pub(crate) fn command_output_with_timeout_cancelable_owned'));
+const finiteCapture = source.capture.slice(source.capture.indexOf('pub(crate) fn capture_finite_command_output'), source.capture.indexOf('#[cfg(test)]\nmod tests'));
+const captureTermination = source.capture.slice(source.capture.indexOf('fn terminate(&mut self) -> bool'), source.capture.indexOf('impl Drop for CapturedChild'));
 const checks = [
   ['analysis commands are async', /pub\(crate\) async fn analyze_media_url[\s\S]*spawn_blocking/.test(source.mediaCommands)],
   ['HTTP inspection is async', /pub\(crate\) async fn inspect_download_url[\s\S]*spawn_blocking/.test(source.downloadCommands)],
   ['manager refreshes cold thumbnail fields periodically', /VISIBLE_FULL_SNAPSHOT_REFRESH_MS\s*=\s*5_000/.test(source.runtime) && /const fullSnapshotRefreshMs = managerVisible[\s\S]*needsFullSnapshot/.test(source.runtime)],
   ['single media analysis keeps playlist policy in current owners', /let likely_playlist\s*=/.test(source.resolver) && /run_analysis_attempt\([\s\S]*likely_playlist/.test(source.resolver) && /if likely_playlist[\s\S]*arg\("--flat-playlist"\)[\s\S]*arg\("--playlist-end"\)[\s\S]*else[\s\S]*arg\("--no-playlist"\)/.test(source.extraction) && /queue_playlist_selection/.test(source.playlist)],
   ['window analysis has an explicit owner operation', /analyze_media_url_with_session_for_window[\s\S]*window_label[\s\S]*current_window_operation/.test(source.mediaCommands)],
-  ['owned external processes are registered and tree-killed', /command_output_with_timeout_cancelable_owned[\s\S]*register_window_process[\s\S]*kill_process_tree/.test(source.process)],
+  ['owned external processes are registered and tree-killed',
+    /capture_finite_command_output\([\s\S]*Some\(owner\) => register_window_process\(owner, pid\)/.test(ownedCapture)
+    && /CapturedChild::spawn\(command, context\)\?[\s\S]*let _owner = register\(capture\.child\.id\(\)\)\?[\s\S]*pump_capture_pipe/.test(finiteCapture)
+    && /Err\(error\) => \{\s*let reaped = capture\.terminate\(\)/.test(finiteCapture)
+    && /command\.process_group\(0\)/.test(source.capture)
+    && /if self\.identity_valid[\s\S]*libc::kill\(-pid, libc::SIGKILL\)/.test(captureTermination)
+    && /if self\.assigned \{\s*self\.job\.terminate\(\)/.test(captureTermination)
+    && /JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE/.test(source.capture)
+    && /impl Drop for CapturedChild[\s\S]*self\.terminate\(\)/.test(source.capture)],
   ['owner cancellation has generation and late-work guards', /pub\(crate\) struct WindowOperation[\s\S]*generation:[\s\S]*closed:[\s\S]*window_operation_is_cancelled/.test(source.state)],
   ['preparation CloseRequested invalidates before native close', /WindowEvent::CloseRequested[\s\S]*invalidate_window_operation[\s\S]*WindowEvent::Destroyed/.test(source.subwindows)],
   ['player CloseRequested invalidates before native close', /build_media_player_window[\s\S]*WindowEvent::CloseRequested[\s\S]*invalidate_window_operation/.test(source.playerWindow)],

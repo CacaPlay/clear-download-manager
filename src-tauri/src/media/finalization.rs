@@ -233,7 +233,12 @@ fn verify_intent(path: &Path, intent: &Finalization) -> Result<(), String> {
     Ok(())
 }
 
-fn commit_completion(tx: &Transaction<'_>, id: i64, intent: &Finalization) -> Result<(), String> {
+fn commit_completion(
+    tx: &Transaction<'_>,
+    id: i64,
+    intent: &Finalization,
+    origin_available: bool,
+) -> Result<(), String> {
     let output = path_text(&intent.destination)?;
     let filename = intent
         .destination
@@ -241,8 +246,8 @@ fn commit_completion(tx: &Transaction<'_>, id: i64, intent: &Finalization) -> Re
         .and_then(|value| value.to_str())
         .ok_or("Nombre final no válido")?;
     let changed = tx.execute(
-        "UPDATE jobs SET status='completed',progress=100,detail='Completada',updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('running','queued','failed')",
-        params![id],
+        "UPDATE jobs SET status='completed',progress=100,detail=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('running','queued','failed')",
+        params![id, crate::downloads::origin::completion_detail("Completada", origin_available)],
     ).map_err(|error| error.to_string())?;
     if changed != 1 {
         return Err("media_job_stopped".into());
@@ -291,7 +296,12 @@ fn recover_moved(connection: &Connection, id: i64, intent: &Finalization) -> Res
     sync_parent(&intent.destination)?;
     let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
-    commit_completion(&tx, id, intent)?;
+    commit_completion(
+        &tx,
+        id,
+        intent,
+        crate::downloads::origin::check_recovered_download(&intent.destination),
+    )?;
     tx.commit().map_err(|error| error.to_string())?;
     Ok(true)
 }
@@ -326,6 +336,7 @@ fn finish_intent(
         }
         verify_intent(&intent.source, &intent)?;
     }
+    let origin_marked = crate::downloads::origin::mark_staged_download(&intent.source);
     for _ in 0..32 {
         let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
             .map_err(|error| error.to_string())?;
@@ -339,7 +350,9 @@ fn finish_intent(
                 }
                 sync_parent(&intent.source)?;
                 sync_parent(&intent.destination)?;
-                commit_completion(&tx, id, &intent)?;
+                let origin_available = origin_marked
+                    && crate::downloads::origin::check_recovered_download(&intent.destination);
+                commit_completion(&tx, id, &intent, origin_available)?;
                 tx.commit().map_err(|error| error.to_string())?;
                 return Ok(intent.size as u64);
             }
@@ -463,6 +476,8 @@ mod tests {
 
     fn assert_complete(connection: &Connection, id: i64, bytes: &[u8]) -> PathBuf {
         let path = output(connection, id).unwrap();
+        #[cfg(windows)]
+        assert!(crate::downloads::origin::check_recovered_download(&path));
         assert_eq!(status(connection, id), "completed");
         assert_eq!(fs::read(&path).unwrap(), bytes);
         let media: (i64,i64,String) = connection.query_row(
