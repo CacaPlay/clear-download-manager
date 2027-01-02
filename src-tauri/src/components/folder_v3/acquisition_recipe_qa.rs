@@ -515,7 +515,8 @@ fn ambiguous_json_oversized_recipe_and_missing_or_wrong_file_are_rejected() {
 mod windows_native {
     use super::*;
 
-    const CHILD: &str = "folder_v3::acquisition_recipe_qa::windows_native::windows_december_reopen_child";
+    const CHILD: &str =
+        "folder_v3::acquisition_recipe_qa::windows_native::windows_december_reopen_child";
 
     fn read_ephemeral_key(path: &Path) -> SigningKey {
         assert_eq!(metadata(path, false).unwrap().len(), 32);
@@ -537,13 +538,28 @@ mod windows_native {
             let encoded = STANDARD.encode(public);
             assert_ne!(encoded, "zysvJaYHVxSS5rFZ8FOdCM29HZVjmANqXE1wQG/RvcY=");
             assert_ne!(encoded, "VmFFlBFPcTFAsUDbjFQTDJA40vvEHMe9MWfmcCCB2fw=");
-            assert_ne!(public, SigningKey::from_bytes(&[0x63; 32]).verifying_key().to_bytes());
-            assert_ne!(public, SigningKey::from_bytes(&[0x64; 32]).verifying_key().to_bytes());
-            assert_ne!(public, SigningKey::from_bytes(&[0x91; 32]).verifying_key().to_bytes());
+            assert_ne!(
+                public,
+                SigningKey::from_bytes(&[0x63; 32])
+                    .verifying_key()
+                    .to_bytes()
+            );
+            assert_ne!(
+                public,
+                SigningKey::from_bytes(&[0x64; 32])
+                    .verifying_key()
+                    .to_bytes()
+            );
+            assert_ne!(
+                public,
+                SigningKey::from_bytes(&[0x91; 32])
+                    .verifying_key()
+                    .to_bytes()
+            );
         }
-        let trust = TrustedKeys::from_public_key_bytes([
-            (RECIPE_KEY.into(), rp), (PROOF_KEY.into(), pp),
-        ]).unwrap();
+        let trust =
+            TrustedKeys::from_public_key_bytes([(RECIPE_KEY.into(), rp), (PROOF_KEY.into(), pp)])
+                .unwrap();
         (recipe, proof, trust)
     }
 
@@ -551,13 +567,24 @@ mod windows_native {
         let mut input = open_verified_file(source, bytes, sha).unwrap();
         input.rewind().unwrap();
         check_dirs(target.parent().unwrap()).unwrap();
-        let mut output = OpenOptions::new().create_new(true).write(true).open(target).unwrap();
-        assert_eq!(hash_reader(&mut input, bytes, &mut output).unwrap(), (bytes, sha.into()));
+        let mut output = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(target)
+            .unwrap();
+        assert_eq!(
+            hash_reader(&mut input, bytes, &mut output).unwrap(),
+            (bytes, sha.into())
+        );
         output.sync_all().unwrap();
     }
 
     fn flip_first_byte(path: &Path) {
-        let mut file = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
         let mut byte = [0u8; 1];
         file.read_exact(&mut byte).unwrap();
         file.rewind().unwrap();
@@ -566,15 +593,18 @@ mod windows_native {
     }
 
     fn check_builder_receipt(dir: &Path) {
-        let report: serde_json::Value = serde_json::from_slice(
-            &bounded(&dir.join("prepare-report.json"), MAX_PROOF).unwrap()
-        ).unwrap();
+        let report: serde_json::Value =
+            serde_json::from_slice(&bounded(&dir.join("prepare-report.json"), MAX_PROOF).unwrap())
+                .unwrap();
         assert_eq!(report["candidateOnly"], true);
         assert_eq!(report["distributionApproval"], PENDING);
         assert_eq!(report["fixtureSignaturesGenerated"], false);
         assert_eq!(report["notAnActivationProof"], true);
         assert_eq!(report["upstreamVersion"], "2026.12.12");
-        assert_eq!(report["upstreamFolderSha256"], expected_upstream().folder.sha256);
+        assert_eq!(
+            report["upstreamFolderSha256"],
+            expected_upstream().folder.sha256
+        );
         assert_eq!(report["legacyPackageSha256"], expected_support().sha256);
         assert_eq!(report["compression"], "ZIP_STORED");
         for sequence in [1, 2] {
@@ -606,11 +636,21 @@ mod windows_native {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", CHILD, "--nocapture"])
             .env("CDM_DECEMBER_REOPEN_ROOT", root)
-            .env("CDM_DECEMBER_REOPEN_RECIPE_PUBLIC", STANDARD.encode(recipe_public))
-            .env("CDM_DECEMBER_REOPEN_PROOF_PUBLIC", STANDARD.encode(proof_public))
+            .env(
+                "CDM_DECEMBER_REOPEN_RECIPE_PUBLIC",
+                STANDARD.encode(recipe_public),
+            )
+            .env(
+                "CDM_DECEMBER_REOPEN_PROOF_PUBLIC",
+                STANDARD.encode(proof_public),
+            )
             .env("CDM_DECEMBER_REOPEN_SEQUENCE", sequence.to_string())
-            .output().unwrap();
-        assert!(output.status.success(), "independent December reopen failed");
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "independent December reopen failed"
+        );
         assert!(String::from_utf8_lossy(&output.stdout).contains("DECEMBER_NATIVE_CHILD_VERIFIED"));
     }
 
@@ -619,15 +659,34 @@ mod windows_native {
     fn windows_december_reopen_child() {
         let root = PathBuf::from(std::env::var_os("CDM_DECEMBER_REOPEN_ROOT").unwrap());
         assert_eq!(root.file_name().unwrap(), "component-store");
-        assert!(root.parent().unwrap().file_name().unwrap().to_str().unwrap()
+        assert!(root
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
             .starts_with("cdm-december-native-qa-"));
-        assert_eq!(fs::read(root.join("media-tools/active.json")).unwrap(), b"legacy namespace sentinel");
-        let sequence: u64 = std::env::var("CDM_DECEMBER_REOPEN_SEQUENCE").unwrap().parse().unwrap();
+        assert_eq!(
+            fs::read(root.join("media-tools/active.json")).unwrap(),
+            b"legacy namespace sentinel"
+        );
+        let sequence: u64 = std::env::var("CDM_DECEMBER_REOPEN_SEQUENCE")
+            .unwrap()
+            .parse()
+            .unwrap();
         let expected = expected_generation(sequence).unwrap();
         let trust = TrustedKeys::from_public_key_bytes([
-            (RECIPE_KEY.into(), child_public("CDM_DECEMBER_REOPEN_RECIPE_PUBLIC")),
-            (PROOF_KEY.into(), child_public("CDM_DECEMBER_REOPEN_PROOF_PUBLIC")),
-        ]).unwrap();
+            (
+                RECIPE_KEY.into(),
+                child_public("CDM_DECEMBER_REOPEN_RECIPE_PUBLIC"),
+            ),
+            (
+                PROOF_KEY.into(),
+                child_public("CDM_DECEMBER_REOPEN_PROOF_PUBLIC"),
+            ),
+        ])
+        .unwrap();
         let store = Store::new(&root, trust).unwrap();
         let state = store.state().unwrap().unwrap();
         let (verified, paths) = store.open_ref(&state.active).unwrap();
@@ -650,7 +709,10 @@ mod windows_native {
         let (rk, pk, trust) = ephemeral_keys(&external);
         let rp = rk.verifying_key().to_bytes();
         let pp = pk.verifying_key().to_bytes();
-        let staging = tempfile::Builder::new().prefix("cdm-december-native-qa-").tempdir().unwrap();
+        let staging = tempfile::Builder::new()
+            .prefix("cdm-december-native-qa-")
+            .tempdir()
+            .unwrap();
         let root = staging.path();
         let inputs = expected_upstream();
         for (name, pin) in [
@@ -660,14 +722,23 @@ mod windows_native {
             ("public.key", inputs.publisher_key),
             ("media-tools-1.0.1.cdmcomponent", expected_support()),
         ] {
-            copy_verified(&external.join(name), &root.join(name), pin.bytes, &pin.sha256);
+            copy_verified(
+                &external.join(name),
+                &root.join(name),
+                pin.bytes,
+                &pin.sha256,
+            );
         }
         fs::create_dir(root.join("candidate")).unwrap();
         for sequence in [1, 2] {
             let e = expected_generation(sequence).unwrap();
             let name = format!("media-tools-{}.unsigned.cdmcomponent", e.version);
-            copy_verified(&external.join("candidate").join(&name), &root.join("candidate").join(&name),
-                          202_153_083, e.package_sha256);
+            copy_verified(
+                &external.join("candidate").join(&name),
+                &root.join("candidate").join(&name),
+                202_153_083,
+                e.package_sha256,
+            );
         }
         let component_root = root.join("component-store");
         fs::create_dir(&component_root).unwrap();
@@ -678,10 +749,13 @@ mod windows_native {
         let (p1, proof1) = fixture(1, &pk);
         let raw1 = sign_recipe(p1, &rk);
         assert!(Verified::parse(&proof1, &TrustedKeys::empty(), Some(1500)).is_err());
-        let v1 = VerifiedRecipe::parse(&raw1, &proof1, &trust, 1500, 0).unwrap()
-            .verify_local_inputs(&staging).unwrap();
+        let v1 = VerifiedRecipe::parse(&raw1, &proof1, &trust, 1500, 0)
+            .unwrap()
+            .verify_local_inputs(&staging)
+            .unwrap();
         let store = Store::new(&component_root, trust.clone()).unwrap();
-        v1.install_verified_reconstruction(&store, 1500, launch_version).unwrap();
+        v1.install_verified_reconstruction(&store, 1500, launch_version)
+            .unwrap();
         let old = store.resolve().unwrap().unwrap();
         assert!(old.ffmpeg.is_file() && old.ffprobe.is_file() && old.deno.is_file());
         reopen_child(&component_root, rp, pp, 1);
@@ -690,24 +764,42 @@ mod windows_native {
         let raw2 = sign_recipe(p2, &rk);
         let support_path = root.join("media-tools-1.0.1.cdmcomponent");
         flip_first_byte(&support_path);
-        assert!(VerifiedRecipe::parse(&raw2, &proof2, &trust, 1500, 1).unwrap()
-            .verify_local_inputs(&staging).is_err());
+        assert!(VerifiedRecipe::parse(&raw2, &proof2, &trust, 1500, 1)
+            .unwrap()
+            .verify_local_inputs(&staging)
+            .is_err());
         flip_first_byte(&support_path);
-        let v2 = VerifiedRecipe::parse(&raw2, &proof2, &trust, 1500, 1).unwrap()
-            .verify_local_inputs(&staging).unwrap();
-        let package2 = root.join("candidate/media-tools-1.0.3-folder-refresh-qa.2.unsigned.cdmcomponent");
+        let v2 = VerifiedRecipe::parse(&raw2, &proof2, &trust, 1500, 1)
+            .unwrap()
+            .verify_local_inputs(&staging)
+            .unwrap();
+        let package2 =
+            root.join("candidate/media-tools-1.0.3-folder-refresh-qa.2.unsigned.cdmcomponent");
         flip_first_byte(&package2);
-        assert!(v2.install_verified_reconstruction(&store, 1500, |_, _| panic!("changed package reached health")).is_err());
+        assert!(v2
+            .install_verified_reconstruction(&store, 1500, |_, _| panic!(
+                "changed package reached health"
+            ))
+            .is_err());
         flip_first_byte(&package2);
         assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, old.yt_dlp);
 
         let lease = store.open_session().unwrap().unwrap();
         let store = Store::new(&component_root, trust.clone()).unwrap();
-        assert!(v2.install_verified_reconstruction(&store, 1500, |_, _| panic!("active lease permitted update")).is_err());
+        assert!(v2
+            .install_verified_reconstruction(&store, 1500, |_, _| panic!(
+                "active lease permitted update"
+            ))
+            .is_err());
         drop(lease);
-        assert!(v2.install_verified_reconstruction(&store, 1500, |_, _| Err(invalid("injected health failure"))).is_err());
+        assert!(v2
+            .install_verified_reconstruction(&store, 1500, |_, _| Err(invalid(
+                "injected health failure"
+            )))
+            .is_err());
         assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, old.yt_dlp);
-        v2.install_verified_reconstruction(&store, 1500, launch_version).unwrap();
+        v2.install_verified_reconstruction(&store, 1500, launch_version)
+            .unwrap();
         let new = store.resolve().unwrap().unwrap();
         assert_ne!(new.yt_dlp, old.yt_dlp);
         assert!(old.yt_dlp.is_file());
@@ -723,8 +815,13 @@ mod windows_native {
         store.rollback().unwrap();
         assert_eq!(store.resolve().unwrap().unwrap().yt_dlp, old.yt_dlp);
         reopen_child(&component_root, rp, pp, 1);
-        assert!(v1.install_verified_reconstruction(&store, 1500, |_, _| panic!("replay reached health")).is_err());
-        assert_eq!(fs::read(legacy.join("active.json")).unwrap(), b"legacy namespace sentinel");
+        assert!(v1
+            .install_verified_reconstruction(&store, 1500, |_, _| panic!("replay reached health"))
+            .is_err());
+        assert_eq!(
+            fs::read(legacy.join("active.json")).unwrap(),
+            b"legacy namespace sentinel"
+        );
 
         // Numeric/hash/boolean receipt only. Neither key nor proof is exported.
         let report = serde_json::json!({
